@@ -5,11 +5,12 @@
     "noEmit": true,
     "strict": true,
     "target": "ES2022",
+    "lib": ["ES2022", "DOM"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "skipLibCheck": true,
     "types": ["node"]
   },
   "include": ["packages/**/*.js"],
-  "exclude": ["node_modules"]
+  "exclude": ["node_modules", "packages/web/dist"]
 }

@@ -548,10 +548,17 @@ export function createCli(io = {}) {
         return;
       }
       try {
+        const webDistDir = resolve(
+          dirname(fileURLToPath(import.meta.url)),
+          "../../web/dist",
+        );
+        const staticDir = existsSync(webDistDir) ? webDistDir : undefined;
         const handle = await startServer({
           dbPath,
+          repoPath: resolve(repo),
           port,
           host: opts.host,
+          staticDir,
         });
         emitResult(
           opts.json,

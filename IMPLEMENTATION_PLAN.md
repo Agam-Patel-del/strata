@@ -76,11 +76,15 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 7 — Web interface (M6)
 
+**Status: Complete**
+
 **Build:** Add the symbol timeline and diff, co-change graph, dependency explorer, evidence display, and partial-data indicators using the query API.
 
 **Review together:** One coherent end-to-end symbol-history flow, data loading/error states, long-history virtualization, graph caps, and evidence/partial-data presentation.
 
 **Exit check:** UI behavior is verified against indexed sample data; 10k-commit histories remain responsive; graph limits and partial-data indicators are tested.
+
+**Verification:** `pnpm --filter @strata/web build` produces the Vite bundle cleanly. `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including 10,000-commit timeline virtualization, graph node-cap enforcement, symbol-only line diff, partial-data badge rendering, and end-to-end rendering against live query API data). `pnpm eval` passes with no regressions.
 
 ## Stage 8 — Reliability, incremental operation, and scale (M7)
 

@@ -118,7 +118,7 @@ describe("HTTP query API server", () => {
       rwDb.close();
     }
 
-    const handle = await startServer({ dbPath, port: 0 });
+    const handle = await startServer({ dbPath, repoPath: repoDir, port: 0 });
     const baseUrl = `http://127.0.0.1:${handle.port}`;
 
     try {
@@ -199,7 +199,7 @@ describe("HTTP query API server", () => {
         (await fetch(`${baseUrl}/api/commit/${"0".repeat(40)}`)).status,
       ).toBe(404);
 
-      // 7. Dependency graph
+      // 7. Dependency graph & commits & symbol diff
       const depRes = await fetch(
         `${baseUrl}/api/graph/dependencies?commit=${c3}`,
       );
@@ -207,6 +207,22 @@ describe("HTTP query API server", () => {
       const depBody = await depRes.json();
       expect(depBody.edges).toEqual([{ from: "src/a.js", to: "src/b.js" }]);
       expect(depBody.nodes).toEqual(["src/a.js", "src/b.js"]);
+
+      const commitsRes = await fetch(
+        `${baseUrl}/api/commits?cursor=0&limit=10`,
+      );
+      expect(commitsRes.status).toBe(200);
+      const commitsBody = await commitsRes.json();
+      expect(commitsBody.commits).toHaveLength(3);
+
+      const latestVersionId = hp2.versions[0].id;
+      const diffRes = await fetch(
+        `${baseUrl}/api/symbol/${symbolId}/diff?toVersion=${latestVersionId}`,
+      );
+      expect(diffRes.status).toBe(200);
+      const diffBody = await diffRes.json();
+      expect(diffBody.beforeSource).toContain("x + 2");
+      expect(diffBody.afterSource).toContain("x + 3");
 
       // 8. Query latency check (p95 well under 200ms / 300ms targets)
       const histLatencies = [];

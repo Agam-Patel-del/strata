@@ -1,5 +1,6 @@
 // @ts-check
 
+import { spawn } from "node:child_process";
 import express from "express";
 import { z } from "zod";
 import { getIndexStatus, openReadOnlyDatabase } from "@strata/core";
@@ -41,6 +42,66 @@ const dependenciesQuerySchema = paginationSchema.extend({
     .regex(/^[0-9a-f]{40}$/i, "commit must be a 40-character hex OID")
     .optional(),
 });
+const diffQuerySchema = z.object({
+  fromVersion: z.coerce.number().int().positive().optional(),
+  toVersion: z.coerce.number().int().positive(),
+});
+
+/**
+ * Read a bounded slice of lines for a symbol version from Git using `spawn` (never `exec`).
+ * @param {string} repoPath
+ * @param {string} commitOid
+ * @param {string} filePath
+ * @param {number} startLine
+ * @param {number} endLine
+ * @returns {Promise<string|null>}
+ */
+function readSymbolSliceFromGit(
+  repoPath,
+  commitOid,
+  filePath,
+  startLine,
+  endLine,
+) {
+  return new Promise((resolve) => {
+    const child = spawn("git", ["show", `${commitOid}:${filePath}`], {
+      cwd: repoPath,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const chunks = /** @type {Buffer[]} */ ([]);
+    let totalBytes = 0;
+    const maxBytes = 1_048_576;
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolve(null);
+    }, 3_000);
+
+    child.stdout.on("data", (chunk) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (totalBytes < maxBytes) {
+        const remaining = maxBytes - totalBytes;
+        chunks.push(buf.length <= remaining ? buf : buf.subarray(0, remaining));
+        totalBytes += Math.min(buf.length, remaining);
+      }
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        resolve(null);
+        return;
+      }
+      const text = Buffer.concat(chunks).toString("utf8");
+      const lines = text.split(/\r?\n/);
+      const from = Math.max(0, startLine - 1);
+      const to = Math.min(lines.length, endLine);
+      resolve(lines.slice(from, to).join("\n"));
+    });
+  });
+}
 
 /**
  * Send a JSON response enforcing a hard byte cap; trims `listKey` if needed and sets `partial: true`.
@@ -89,11 +150,11 @@ function sendBoundedJson(res, payload, listKey, maxBytes) {
 
 /**
  * Create the Express query API app backed by a read-only SQLite database.
- * @param {{ db: import("better-sqlite3").Database, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
+ * @param {{ db: import("better-sqlite3").Database, repoPath?: string, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
  * @returns {import("express").Express}
  */
 export function createApp(options) {
-  const { db } = options;
+  const { db, repoPath } = options;
   const queryBudgetMs = options.queryBudgetMs ?? DEFAULT_QUERY_BUDGET_MS;
   const maxResponseBytes =
     options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
@@ -454,6 +515,147 @@ export function createApp(options) {
     );
   });
 
+  // GET /api/commits?cursor=&limit=
+  app.get("/api/commits", (req, res) => {
+    const start = Date.now();
+    const parsed = paginationSchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid commits pagination parameters",
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const { cursor, limit } = parsed.data;
+    const rows =
+      /** @type {Array<{ oid: string, seq: number, author_name: string|null, authored_at: number, message: string|null, file_count: number, skipped_reason: string|null }>} */ (
+        db
+          .prepare(
+            `
+            SELECT oid, seq, author_name, authored_at, message, file_count, skipped_reason
+            FROM commits
+            ORDER BY seq ASC
+            LIMIT ? OFFSET ?
+          `,
+          )
+          .all(limit + 1, cursor)
+      );
+
+    const hasMore = rows.length > limit;
+    const items = hasMore ? rows.slice(0, limit) : rows;
+    const nextCursor = hasMore ? String(cursor + items.length) : null;
+    const partial = Date.now() - start > queryBudgetMs;
+
+    sendBoundedJson(
+      res,
+      {
+        commits: items,
+        cursor: String(cursor),
+        nextCursor,
+        hasMore,
+        partial,
+      },
+      "commits",
+      maxResponseBytes,
+    );
+  });
+
+  // GET /api/symbol/:id/diff?fromVersion=&toVersion=
+  app.get("/api/symbol/:id/diff", async (req, res) => {
+    const start = Date.now();
+    const idParsed = symbolIdSchema.safeParse(req.params.id);
+    const queryParsed = diffQuerySchema.safeParse(req.query);
+    if (!idParsed.success || !queryParsed.success) {
+      res.status(400).json({
+        error: "Invalid symbol diff parameters",
+        details: {
+          id: idParsed.success ? undefined : idParsed.error.flatten(),
+          query: queryParsed.success ? undefined : queryParsed.error.flatten(),
+        },
+      });
+      return;
+    }
+
+    const symbolId = idParsed.data;
+    const { fromVersion, toVersion } = queryParsed.data;
+
+    const selectVersion = db.prepare(`
+      SELECT id, symbol_id, commit_oid, commit_seq, path, qualified_name, kind,
+             start_line, end_line, change_class
+      FROM symbol_versions
+      WHERE id = ? AND symbol_id = ?
+    `);
+    const toRow =
+      /** @type {{ id: number, symbol_id: number, commit_oid: string, commit_seq: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number, change_class: string|null }|undefined} */ (
+        selectVersion.get(toVersion, symbolId)
+      );
+    if (!toRow) {
+      res.status(404).json({ error: `Target version ${toVersion} not found` });
+      return;
+    }
+
+    let fromRow = null;
+    if (fromVersion) {
+      fromRow =
+        /** @type {typeof toRow} */ (
+          selectVersion.get(fromVersion, symbolId)
+        ) ?? null;
+    } else {
+      fromRow =
+        /** @type {typeof toRow} */ (
+          db
+            .prepare(
+              `
+              SELECT id, symbol_id, commit_oid, commit_seq, path, qualified_name, kind,
+                     start_line, end_line, change_class
+              FROM symbol_versions
+              WHERE symbol_id = ? AND commit_seq < ?
+              ORDER BY commit_seq DESC, id DESC
+              LIMIT 1
+            `,
+            )
+            .get(symbolId, toRow.commit_seq)
+        ) ?? null;
+    }
+
+    let beforeSource = null;
+    let afterSource = null;
+    if (repoPath) {
+      afterSource = await readSymbolSliceFromGit(
+        repoPath,
+        toRow.commit_oid,
+        toRow.path,
+        toRow.start_line,
+        toRow.end_line,
+      );
+      if (fromRow) {
+        beforeSource = await readSymbolSliceFromGit(
+          repoPath,
+          fromRow.commit_oid,
+          fromRow.path,
+          fromRow.start_line,
+          fromRow.end_line,
+        );
+      }
+    }
+
+    const partial = Date.now() - start > queryBudgetMs;
+    sendBoundedJson(
+      res,
+      {
+        symbolId,
+        fromVersion: fromRow,
+        toVersion: toRow,
+        beforeSource,
+        afterSource,
+        partial,
+      },
+      null,
+      maxResponseBytes,
+    );
+  });
+
   if (options.staticDir) {
     app.use(express.static(options.staticDir));
   }
@@ -463,13 +665,14 @@ export function createApp(options) {
 
 /**
  * Start the Strata HTTP query API server backed by a read-only SQLite connection.
- * @param {{ dbPath: string, port?: number, host?: string, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
+ * @param {{ dbPath: string, repoPath?: string, port?: number, host?: string, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
  * @returns {Promise<{ server: import("node:http").Server, port: number, close: () => Promise<void> }>}
  */
 export async function startServer(options) {
   const db = openReadOnlyDatabase(options.dbPath);
   const app = createApp({
     db,
+    repoPath: options.repoPath,
     queryBudgetMs: options.queryBudgetMs,
     maxResponseBytes: options.maxResponseBytes,
     staticDir: options.staticDir,

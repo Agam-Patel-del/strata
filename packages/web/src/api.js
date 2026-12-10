@@ -1,0 +1,87 @@
+// @ts-check
+
+/**
+ * Fetch JSON from the Strata API and throw structured errors on non-OK responses.
+ * @template T
+ * @param {string} url
+ * @returns {Promise<T>}
+ */
+async function fetchJson(url) {
+  const res = await fetch(url);
+  const body = await res.json();
+  if (!res.ok) {
+    throw new Error(body?.error ?? `Request failed with status ${res.status}`);
+  }
+  return /** @type {T} */ (body);
+}
+
+/**
+ * @param {string} path
+ * @param {number} line
+ * @param {string} [commit]
+ */
+export function resolveSymbol(path, line, commit) {
+  const params = new URLSearchParams({ path, line: String(line) });
+  if (commit) params.set("commit", commit);
+  return fetchJson(`/api/symbol?${params.toString()}`);
+}
+
+/**
+ * @param {number} symbolId
+ * @param {number} [cursor]
+ * @param {number} [limit]
+ */
+export function fetchSymbolHistory(symbolId, cursor = 0, limit = 200) {
+  return fetchJson(
+    `/api/symbol/${symbolId}/history?cursor=${cursor}&limit=${limit}`,
+  );
+}
+
+/**
+ * @param {number} symbolId
+ * @param {number} toVersion
+ * @param {number|null} [fromVersion]
+ */
+export function fetchSymbolDiff(symbolId, toVersion, fromVersion = null) {
+  const params = new URLSearchParams({ toVersion: String(toVersion) });
+  if (fromVersion !== null) params.set("fromVersion", String(fromVersion));
+  return fetchJson(`/api/symbol/${symbolId}/diff?${params.toString()}`);
+}
+
+/**
+ * @param {number} symbolId
+ * @param {number} [limit]
+ */
+export function fetchCochange(symbolId, limit = 150) {
+  return fetchJson(`/api/symbol/${symbolId}/cochange?cursor=0&limit=${limit}`);
+}
+
+/**
+ * @param {number} symbolId
+ * @param {number} [limit]
+ */
+export function fetchSuspects(symbolId, limit = 50) {
+  return fetchJson(`/api/symbol/${symbolId}/suspects?cursor=0&limit=${limit}`);
+}
+
+/**
+ * @param {string} [commitOid]
+ * @param {number} [limit]
+ */
+export function fetchDependencies(commitOid, limit = 150) {
+  const params = new URLSearchParams({ cursor: "0", limit: String(limit) });
+  if (commitOid) params.set("commit", commitOid);
+  return fetchJson(`/api/graph/dependencies?${params.toString()}`);
+}
+
+/**
+ * @param {number} [cursor]
+ * @param {number} [limit]
+ */
+export function fetchCommits(cursor = 0, limit = 200) {
+  return fetchJson(`/api/commits?cursor=${cursor}&limit=${limit}`);
+}
+
+export function fetchStatus() {
+  return fetchJson("/api/status");
+}
