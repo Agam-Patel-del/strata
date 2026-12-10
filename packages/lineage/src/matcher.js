@@ -1,0 +1,1701 @@
+// @ts-check
+
+import { isExcluded, languageForPath } from "@strata/core";
+import {
+  encodeSketch,
+  estimateContainment,
+  scoreSymbolPair,
+} from "./scoring.js";
+
+const MIN_SPLIT_MERGE_TOKENS = 8;
+const MIN_SPLIT_MERGE_CONTAINMENT = 0.6;
+const MIN_SPLIT_MERGE_JACCARD = 0.2;
+const LSH_PAIR_THRESHOLD = 1000;
+const LSH_BAND_SLOTS = 8;
+
+/**
+ * @typedef {import("./scoring.js").SymbolSnapshot} SymbolSnapshot
+ * @typedef {import("./scoring.js").ActiveSymbol} ActiveSymbol
+ */
+
+/**
+ * @typedef {object} CommitInput
+ * @property {string} oid
+ * @property {number} seq
+ * @property {string|null} skippedReason
+ */
+
+/**
+ * @typedef {object} FileChangeInput
+ * @property {string} path
+ * @property {string|null} oldPath
+ * @property {string} status
+ * @property {number|null} similarity
+ * @property {string|null} oldBlob
+ * @property {string|null} newBlob
+ */
+
+/**
+ * @typedef {object} BlobLoadResult
+ * @property {"ok"|"partial"|"skipped"|"failed"|"missing"} status
+ * @property {SymbolSnapshot[]} symbols
+ * @property {string|null} skipKind
+ */
+
+/**
+ * @typedef {object} CommitMutations
+ * @property {Array<{ id: number, kind: string, firstCommitSeq: number }>} newSymbols
+ * @property {Array<{ symbolId: number, lastCommitSeq: number }>} closedSymbols
+ * @property {Array<{ id: number, symbolId: number, commitOid: string, commitSeq: number, path: string, qualifiedName: string, kind: string, startLine: number, endLine: number, signatureHash: string, bodyHash: string, normalizedHash: string }>} newVersions
+ * @property {Array<{ fromVersion: number, toVersion: number, type: string, score: number, reason: string }>} newEdges
+ * @property {Array<ActiveSymbol & { encodedSketch: Buffer }>} stateUpserts
+ * @property {number[]} stateDeletes
+ * @property {Array<{ commitOid: string, path: string, blobOid: string|null, kind: string, detail: string }>} issues
+ */
+
+/**
+ * @param {SymbolSnapshot} a
+ * @param {SymbolSnapshot} b
+ * @returns {number}
+ */
+function compareSnapshots(a, b) {
+  return (
+    a.startLine - b.startLine ||
+    a.qualifiedName.localeCompare(b.qualifiedName) ||
+    a.kind.localeCompare(b.kind)
+  );
+}
+
+/**
+ * @param {string} kindA
+ * @param {string} kindB
+ * @returns {boolean}
+ */
+function kindsCompatibleForSplitMerge(kindA, kindB) {
+  if (kindA === kindB) return true;
+  return (
+    (kindA === "function" || kindA === "method") &&
+    (kindB === "function" || kindB === "method")
+  );
+}
+
+/**
+ * @param {SymbolSnapshot[]} list
+ * @returns {number}
+ */
+function maxEndLine(list) {
+  let max = 1;
+  for (const item of list) {
+    if (item.endLine > max) max = item.endLine;
+  }
+  return max;
+}
+
+/**
+ * Build a deterministic candidate index over old symbols using the first LSH_BAND_SLOTS MinHash slots.
+ * @param {Array<{ idx: number, sym: SymbolSnapshot }>} oldEntries
+ * @param {Array<{ idx: number, sym: SymbolSnapshot }>} newEntries
+ * @returns {Array<[number, number]>}
+ */
+function generateBucketCandidateIndices(oldEntries, newEntries) {
+  /** @type {Array<[number, number]>} */
+  const pairs = [];
+  if (oldEntries.length * newEntries.length <= LSH_PAIR_THRESHOLD) {
+    for (const oldEntry of oldEntries) {
+      for (const newEntry of newEntries) {
+        pairs.push([oldEntry.idx, newEntry.idx]);
+      }
+    }
+    return pairs;
+  }
+
+  /** @type {Array<Map<number, number[]>>} */
+  const slotMaps = Array.from({ length: LSH_BAND_SLOTS }, () => new Map());
+  for (const oldEntry of oldEntries) {
+    for (let slot = 0; slot < LSH_BAND_SLOTS; slot += 1) {
+      const value = oldEntry.sym.sketch[slot];
+      if (value === undefined) continue;
+      let bucket = slotMaps[slot].get(value);
+      if (!bucket) {
+        bucket = [];
+        slotMaps[slot].set(value, bucket);
+      }
+      bucket.push(oldEntry.idx);
+    }
+  }
+
+  for (const newEntry of newEntries) {
+    /** @type {Set<number>} */
+    const seenOld = new Set();
+    for (let slot = 0; slot < LSH_BAND_SLOTS; slot += 1) {
+      const value = newEntry.sym.sketch[slot];
+      if (value === undefined) continue;
+      const matches = slotMaps[slot].get(value);
+      if (!matches) continue;
+      for (const oldIdx of matches) seenOld.add(oldIdx);
+    }
+    const sortedOld = Array.from(seenOld).sort((a, b) => a - b);
+    for (const oldIdx of sortedOld) {
+      pairs.push([oldIdx, newEntry.idx]);
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Compute similarity candidate scores for unmatched old/new symbols bucketed by kind.
+ * @param {Array<{ idx: number, sym: SymbolSnapshot }>} oldItems
+ * @param {Array<{ idx: number, sym: SymbolSnapshot }>} newItems
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ crossFile: boolean, oldMaxLine?: number, newMaxLine?: number }} options
+ * @returns {{ limitExceeded: boolean, potentialPairs: number, candidates: Array<{ oldIdx: number, newIdx: number, breakdown: import("./scoring.js").ScoreBreakdown }> }}
+ */
+function findSimilarityCandidates(oldItems, newItems, config, options) {
+  /** @type {Map<string, Array<{ idx: number, sym: SymbolSnapshot }>>} */
+  const oldByKind = new Map();
+  /** @type {Map<string, Array<{ idx: number, sym: SymbolSnapshot }>>} */
+  const newByKind = new Map();
+
+  for (const item of oldItems) {
+    let list = oldByKind.get(item.sym.kind);
+    if (!list) {
+      list = [];
+      oldByKind.set(item.sym.kind, list);
+    }
+    list.push(item);
+  }
+  for (const item of newItems) {
+    let list = newByKind.get(item.sym.kind);
+    if (!list) {
+      list = [];
+      newByKind.set(item.sym.kind, list);
+    }
+    list.push(item);
+  }
+
+  let potentialPairs = 0;
+  for (const [kind, oldList] of oldByKind) {
+    const newList = newByKind.get(kind);
+    if (newList) potentialPairs += oldList.length * newList.length;
+  }
+
+  if (
+    !options.crossFile &&
+    potentialPairs > config.limits.maxCandidatePairsPerFile
+  ) {
+    return { limitExceeded: true, potentialPairs, candidates: [] };
+  }
+
+  const weights = config.lineage.weights;
+  const threshold = config.lineage.similarityThreshold;
+  const activeOtherWeight = options.crossFile
+    ? weights.signature + weights.context
+    : weights.signature + weights.position + weights.context;
+  const totalWeight = options.crossFile
+    ? weights.body + activeOtherWeight
+    : weights.body + activeOtherWeight;
+  const minBodySimilarity =
+    weights.body > 0
+      ? Math.max(
+          0,
+          (threshold * totalWeight - activeOtherWeight) / weights.body,
+        )
+      : 0;
+
+  /** @type {Array<{ oldIdx: number, newIdx: number, breakdown: import("./scoring.js").ScoreBreakdown }>} */
+  const candidates = [];
+  let evaluatedPairs = 0;
+
+  const kinds = Array.from(oldByKind.keys()).sort();
+  for (const kind of kinds) {
+    const oldList = oldByKind.get(kind);
+    const newList = newByKind.get(kind);
+    if (!oldList || !newList) continue;
+
+    const indexPairs = generateBucketCandidateIndices(oldList, newList);
+    if (
+      options.crossFile &&
+      evaluatedPairs + indexPairs.length >
+        config.limits.maxCandidatePairsPerFile
+    ) {
+      return {
+        limitExceeded: true,
+        potentialPairs: evaluatedPairs + indexPairs.length,
+        candidates: [],
+      };
+    }
+    evaluatedPairs += indexPairs.length;
+
+    /** @type {Map<number, SymbolSnapshot>} */
+    const oldLookup = new Map(oldList.map((entry) => [entry.idx, entry.sym]));
+    /** @type {Map<number, SymbolSnapshot>} */
+    const newLookup = new Map(newList.map((entry) => [entry.idx, entry.sym]));
+
+    for (const [oldIdx, newIdx] of indexPairs) {
+      const oldSym = oldLookup.get(oldIdx);
+      const newSym = newLookup.get(newIdx);
+      if (!oldSym || !newSym) continue;
+
+      if (oldSym.tokenCount >= 5 && newSym.tokenCount >= 5) {
+        const minTok = Math.min(oldSym.tokenCount, newSym.tokenCount);
+        const maxTok = Math.max(oldSym.tokenCount, newSym.tokenCount);
+        if (minTok / maxTok < minBodySimilarity * 0.75) continue;
+      }
+
+      const breakdown = scoreSymbolPair(oldSym, newSym, weights, options);
+      if (breakdown.score >= threshold) {
+        candidates.push({ oldIdx, newIdx, breakdown });
+      }
+    }
+  }
+
+  return { limitExceeded: false, potentialPairs, candidates };
+}
+
+/**
+ * Match symbols for a single commit and update `currentState` deterministically.
+ * @param {CommitInput} commit
+ * @param {FileChangeInput[]} changes
+ * @param {Map<string, ActiveSymbol[]>} currentState
+ * @param {(blobOid: string, path: string) => BlobLoadResult} loadBlob
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ nextSymbolId: () => number, nextVersionId: () => number }} allocIds
+ * @returns {CommitMutations}
+ */
+export function matchCommit(
+  commit,
+  changes,
+  currentState,
+  loadBlob,
+  config,
+  allocIds,
+) {
+  /** @type {CommitMutations} */
+  const mutations = {
+    newSymbols: [],
+    closedSymbols: [],
+    newVersions: [],
+    newEdges: [],
+    stateUpserts: [],
+    stateDeletes: [],
+    issues: [],
+  };
+
+  if (commit.skippedReason !== null) {
+    /** @type {Map<string, ActiveSymbol[]>} */
+    const renamedTargets = new Map();
+    /** @type {Set<string>} */
+    const consumedPaths = new Set();
+
+    for (const change of changes) {
+      if (change.status === "D") {
+        const oldSymbols = currentState.get(change.path) ?? [];
+        consumedPaths.add(change.path);
+        for (const oldSym of oldSymbols) {
+          mutations.closedSymbols.push({
+            symbolId: oldSym.symbolId,
+            lastCommitSeq: commit.seq,
+          });
+          mutations.stateDeletes.push(oldSym.symbolId);
+        }
+      } else if (change.status === "R" && change.oldPath) {
+        const oldSymbols = currentState.get(change.oldPath) ?? [];
+        consumedPaths.add(change.oldPath);
+        if (oldSymbols.length > 0) {
+          const moved = oldSymbols.map((sym) => ({
+            ...sym,
+            path: change.path,
+          }));
+          renamedTargets.set(change.path, moved);
+          for (const sym of moved) {
+            mutations.stateUpserts.push({
+              ...sym,
+              encodedSketch: encodeSketch(sym.sketch),
+            });
+          }
+        }
+      }
+    }
+
+    for (const path of consumedPaths) currentState.delete(path);
+    for (const [path, syms] of renamedTargets) currentState.set(path, syms);
+    return mutations;
+  }
+
+  /**
+   * @typedef {object} FileContext
+   * @property {string} oldPath
+   * @property {string} newPath
+   * @property {string} status
+   * @property {boolean} isFileRename
+   * @property {boolean} isCopy
+   * @property {ActiveSymbol[]} oldSymbols
+   * @property {SymbolSnapshot[]} newSymbols
+   * @property {boolean[]} oldMatched
+   * @property {boolean[]} newMatched
+   * @property {Array<{ oi: number, ni: number }>} unchangedPairs
+   * @property {Array<{ oi: number, ni: number, type: string, score: number, reason: string, tier: number }>} primaryMatches
+   * @property {Array<{ oi: number, ni: number, type: string, score: number, reason: string }>} extraEdges
+   * @property {boolean} candidateLimitExceeded
+   */
+
+  /** @type {Set<string>} */
+  const consumedOldPaths = new Set();
+  /** @type {Map<string, ActiveSymbol[]>} */
+  const preservedPaths = new Map();
+  /** @type {FileContext[]} */
+  const fileContexts = [];
+
+  for (const change of changes) {
+    const oldPath =
+      (change.status === "R" || change.status === "C") && change.oldPath
+        ? change.oldPath
+        : change.path;
+
+    /** @type {ActiveSymbol[]} */
+    let oldSymbols = [];
+    if (change.status === "A") {
+      oldSymbols = [];
+    } else if (change.status === "C") {
+      oldSymbols = currentState.get(oldPath) ?? [];
+    } else {
+      oldSymbols = currentState.get(oldPath) ?? [];
+      consumedOldPaths.add(oldPath);
+    }
+
+    /** @type {SymbolSnapshot[]} */
+    let newSymbols = [];
+    let preserveOld = false;
+
+    if (change.status !== "D" && change.newBlob !== null) {
+      const supported =
+        languageForPath(change.path) !== null &&
+        !isExcluded(change.path, config.exclude);
+      if (supported) {
+        const blobResult = loadBlob(change.newBlob, change.path);
+        const shouldPreserve =
+          blobResult.status === "failed" ||
+          blobResult.status === "missing" ||
+          (blobResult.status === "skipped" &&
+            blobResult.skipKind === "blob_too_large");
+
+        if (shouldPreserve) {
+          if (
+            change.status === "M" ||
+            change.status === "T" ||
+            change.status === "R"
+          ) {
+            preserveOld = true;
+            if (oldSymbols.length > 0) {
+              const updatedOld = oldSymbols.map((sym) => ({
+                ...sym,
+                path: change.path,
+              }));
+              preservedPaths.set(change.path, updatedOld);
+              if (oldPath !== change.path) {
+                for (const sym of updatedOld) {
+                  mutations.stateUpserts.push({
+                    ...sym,
+                    encodedSketch: encodeSketch(sym.sketch),
+                  });
+                }
+              }
+            }
+            mutations.issues.push({
+              commitOid: commit.oid,
+              path: change.path,
+              blobOid: change.newBlob,
+              kind: "unparseable_blob_preserved_state",
+              detail: `Preserved ${oldSymbols.length} prior symbol(s) at ${change.path} because blob ${change.newBlob} had status '${blobResult.status}'`,
+            });
+          }
+        } else if (
+          blobResult.status === "ok" ||
+          blobResult.status === "partial"
+        ) {
+          newSymbols = blobResult.symbols.slice().sort(compareSnapshots);
+        }
+      }
+    }
+
+    if (preserveOld) continue;
+
+    fileContexts.push({
+      oldPath,
+      newPath: change.path,
+      status: change.status,
+      isFileRename: change.status === "R" && oldPath !== change.path,
+      isCopy: change.status === "C",
+      oldSymbols,
+      newSymbols,
+      oldMatched: new Array(oldSymbols.length).fill(false),
+      newMatched: new Array(newSymbols.length).fill(false),
+      unchangedPairs: [],
+      primaryMatches: [],
+      extraEdges: [],
+      candidateLimitExceeded: false,
+    });
+  }
+
+  // Phase 2: Per-file Tiers 1, 2, 3 and in-file Splits/Merges
+  for (const ctx of fileContexts) {
+    const oldMaxLine = maxEndLine(ctx.oldSymbols);
+    const newMaxLine = maxEndLine(ctx.newSymbols);
+
+    // Tier 1: Exact identity (same kind + qualifiedName)
+    /** @type {Map<string, number[]>} */
+    const oldByIdentity = new Map();
+    /** @type {Map<string, number[]>} */
+    const newByIdentity = new Map();
+
+    ctx.oldSymbols.forEach((sym, oi) => {
+      const key = `${sym.kind}\u0000${sym.qualifiedName}`;
+      let list = oldByIdentity.get(key);
+      if (!list) {
+        list = [];
+        oldByIdentity.set(key, list);
+      }
+      list.push(oi);
+    });
+    ctx.newSymbols.forEach((sym, ni) => {
+      const key = `${sym.kind}\u0000${sym.qualifiedName}`;
+      let list = newByIdentity.get(key);
+      if (!list) {
+        list = [];
+        newByIdentity.set(key, list);
+      }
+      list.push(ni);
+    });
+
+    const identityKeys = Array.from(oldByIdentity.keys()).sort();
+    for (const key of identityKeys) {
+      const oldIndices = oldByIdentity.get(key);
+      const newIndices = newByIdentity.get(key);
+      if (!oldIndices || !newIndices) continue;
+
+      // Pass 1a: Exact hash equality
+      for (const oi of oldIndices) {
+        if (ctx.oldMatched[oi]) continue;
+        const oldSym = ctx.oldSymbols[oi];
+        for (const ni of newIndices) {
+          if (ctx.newMatched[ni]) continue;
+          const newSym = ctx.newSymbols[ni];
+          if (
+            oldSym.signatureHash === newSym.signatureHash &&
+            oldSym.bodyHash === newSym.bodyHash &&
+            oldSym.normalizedHash === newSym.normalizedHash
+          ) {
+            ctx.oldMatched[oi] = true;
+            ctx.newMatched[ni] = true;
+            if (!ctx.isFileRename && !ctx.isCopy) {
+              ctx.unchangedPairs.push({ oi, ni });
+            } else {
+              const verb = ctx.isCopy ? "copied" : "moved";
+              ctx.primaryMatches.push({
+                oi,
+                ni,
+                type: ctx.isCopy ? "moved" : "moved",
+                score: 1,
+                reason: `exact match, ${verb} ${ctx.oldPath} -> ${ctx.newPath}`,
+                tier: 1,
+              });
+            }
+            break;
+          }
+        }
+      }
+
+      // Pass 1b: Same qualifiedName + kind, hashes differ
+      const remOld = oldIndices.filter((oi) => !ctx.oldMatched[oi]);
+      const remNew = newIndices.filter((ni) => !ctx.newMatched[ni]);
+      if (remOld.length > 0 && remNew.length > 0) {
+        /** @type {Array<{ oi: number, ni: number, breakdown: import("./scoring.js").ScoreBreakdown }>} */
+        const pairs = [];
+        for (const oi of remOld) {
+          for (const ni of remNew) {
+            pairs.push({
+              oi,
+              ni,
+              breakdown: scoreSymbolPair(
+                ctx.oldSymbols[oi],
+                ctx.newSymbols[ni],
+                config.lineage.weights,
+                { crossFile: false, oldMaxLine, newMaxLine },
+              ),
+            });
+          }
+        }
+        pairs.sort(
+          (a, b) =>
+            b.breakdown.score - a.breakdown.score || a.oi - b.oi || a.ni - b.ni,
+        );
+        for (const pair of pairs) {
+          if (ctx.oldMatched[pair.oi] || ctx.newMatched[pair.ni]) continue;
+          ctx.oldMatched[pair.oi] = true;
+          ctx.newMatched[pair.ni] = true;
+          const oldSym = ctx.oldSymbols[pair.oi];
+          const newSym = ctx.newSymbols[pair.ni];
+          const b = pair.breakdown;
+          let reason;
+          if (ctx.isFileRename) {
+            reason = `same qualified name and kind, moved ${ctx.oldPath} -> ${ctx.newPath}, body similarity ${b.bodySimilarity.toFixed(2)}`;
+          } else if (oldSym.normalizedHash === newSym.normalizedHash) {
+            reason = `same qualified name and kind in ${ctx.newPath}; formatting/comments only (normalized hash unchanged)`;
+          } else if (oldSym.signatureHash === newSym.signatureHash) {
+            reason = `same qualified name and kind in ${ctx.newPath}; signature unchanged, body similarity ${b.bodySimilarity.toFixed(2)}`;
+          } else {
+            reason = `same qualified name and kind in ${ctx.newPath}; signature changed, body similarity ${b.bodySimilarity.toFixed(2)}`;
+          }
+          ctx.primaryMatches.push({
+            oi: pair.oi,
+            ni: pair.ni,
+            type: ctx.isFileRename || ctx.isCopy ? "moved" : "modified",
+            score:
+              oldSym.normalizedHash === newSym.normalizedHash ? 0.99 : b.score,
+            reason,
+            tier: 1,
+          });
+        }
+      }
+    }
+
+    // Tier 2: Identical bodyHash among remaining unmatched
+    /** @type {Map<string, number[]>} */
+    const oldByBody = new Map();
+    /** @type {Map<string, number[]>} */
+    const newByBody = new Map();
+    ctx.oldSymbols.forEach((sym, oi) => {
+      if (ctx.oldMatched[oi] || !sym.bodyHash) return;
+      let list = oldByBody.get(sym.bodyHash);
+      if (!list) {
+        list = [];
+        oldByBody.set(sym.bodyHash, list);
+      }
+      list.push(oi);
+    });
+    ctx.newSymbols.forEach((sym, ni) => {
+      if (ctx.newMatched[ni] || !sym.bodyHash) return;
+      let list = newByBody.get(sym.bodyHash);
+      if (!list) {
+        list = [];
+        newByBody.set(sym.bodyHash, list);
+      }
+      list.push(ni);
+    });
+
+    const bodyHashes = Array.from(oldByBody.keys()).sort();
+    for (const hash of bodyHashes) {
+      const oldIndices = oldByBody.get(hash);
+      const newIndices = newByBody.get(hash);
+      if (!oldIndices || !newIndices) continue;
+
+      /** @type {Array<{ oi: number, ni: number, sameKind: number, score: number }>} */
+      const pairs = [];
+      for (const oi of oldIndices) {
+        for (const ni of newIndices) {
+          const oldSym = ctx.oldSymbols[oi];
+          const newSym = ctx.newSymbols[ni];
+          const breakdown = scoreSymbolPair(
+            oldSym,
+            newSym,
+            config.lineage.weights,
+            { crossFile: false, oldMaxLine, newMaxLine },
+          );
+          pairs.push({
+            oi,
+            ni,
+            sameKind: oldSym.kind === newSym.kind ? 1 : 0,
+            score: breakdown.score,
+          });
+        }
+      }
+      pairs.sort(
+        (a, b) =>
+          b.sameKind - a.sameKind ||
+          b.score - a.score ||
+          a.oi - b.oi ||
+          a.ni - b.ni,
+      );
+      for (const pair of pairs) {
+        if (ctx.oldMatched[pair.oi] || ctx.newMatched[pair.ni]) continue;
+        ctx.oldMatched[pair.oi] = true;
+        ctx.newMatched[pair.ni] = true;
+        const oldSym = ctx.oldSymbols[pair.oi];
+        const newSym = ctx.newSymbols[pair.ni];
+        const type = ctx.isFileRename || ctx.isCopy ? "moved" : "renamed";
+        const movePart =
+          ctx.isFileRename || ctx.isCopy
+            ? `, moved ${ctx.oldPath} -> ${ctx.newPath}`
+            : ` in ${ctx.newPath}`;
+        ctx.primaryMatches.push({
+          oi: pair.oi,
+          ni: pair.ni,
+          type,
+          score: 1,
+          reason: `identical body hash${movePart}, renamed ${oldSym.qualifiedName} -> ${newSym.qualifiedName}`,
+          tier: 2,
+        });
+      }
+    }
+
+    // Tier 3: Similarity among remaining same-kind symbols
+    const unmatchedOldEntries = ctx.oldSymbols
+      .map((sym, idx) => ({ idx, sym }))
+      .filter((entry) => !ctx.oldMatched[entry.idx]);
+    const unmatchedNewEntries = ctx.newSymbols
+      .map((sym, idx) => ({ idx, sym }))
+      .filter((entry) => !ctx.newMatched[entry.idx]);
+
+    const tier3 = findSimilarityCandidates(
+      unmatchedOldEntries,
+      unmatchedNewEntries,
+      config,
+      { crossFile: false, oldMaxLine, newMaxLine },
+    );
+
+    if (tier3.limitExceeded) {
+      ctx.candidateLimitExceeded = true;
+      mutations.issues.push({
+        commitOid: commit.oid,
+        path: ctx.newPath,
+        blobOid: null,
+        kind: "candidate_limit_exceeded",
+        detail: `Tier 3 similarity skipped for ${ctx.newPath}: ${tier3.potentialPairs} candidate pairs exceeds maxCandidatePairsPerFile (${config.limits.maxCandidatePairsPerFile})`,
+      });
+      continue;
+    }
+
+    tier3.candidates.sort(
+      (a, b) =>
+        b.breakdown.score - a.breakdown.score ||
+        a.oldIdx - b.oldIdx ||
+        a.newIdx - b.newIdx,
+    );
+
+    for (const candidate of tier3.candidates) {
+      if (
+        ctx.oldMatched[candidate.oldIdx] ||
+        ctx.newMatched[candidate.newIdx]
+      ) {
+        continue;
+      }
+      ctx.oldMatched[candidate.oldIdx] = true;
+      ctx.newMatched[candidate.newIdx] = true;
+      const oldSym = ctx.oldSymbols[candidate.oldIdx];
+      const newSym = ctx.newSymbols[candidate.newIdx];
+      const b = candidate.breakdown;
+      const type =
+        ctx.isFileRename || ctx.isCopy
+          ? "moved"
+          : oldSym.qualifiedName === newSym.qualifiedName
+            ? "modified"
+            : "renamed";
+      const parts = [
+        `body similarity ${b.bodySimilarity.toFixed(2)}`,
+        `signature similarity ${b.signatureSimilarity.toFixed(2)}`,
+      ];
+      if (ctx.isFileRename || ctx.isCopy) {
+        parts.push(`moved ${ctx.oldPath} -> ${ctx.newPath}`);
+      }
+      if (oldSym.qualifiedName !== newSym.qualifiedName) {
+        parts.push(
+          `renamed ${oldSym.qualifiedName} -> ${newSym.qualifiedName}`,
+        );
+      }
+      ctx.primaryMatches.push({
+        oi: candidate.oldIdx,
+        ni: candidate.newIdx,
+        type,
+        score: b.score,
+        reason: parts.join(", "),
+        tier: 3,
+      });
+    }
+
+    // Tier 6 (in-file): Splits & Merges
+    if (ctx.isCopy) continue;
+
+    /** @type {Map<number, { idx: number, match: typeof ctx.primaryMatches[number] }>} */
+    const primaryByOld = new Map();
+    /** @type {Map<number, { idx: number, match: typeof ctx.primaryMatches[number] }>} */
+    const primaryByNew = new Map();
+    ctx.primaryMatches.forEach((match, idx) => {
+      primaryByOld.set(match.oi, { idx, match });
+      primaryByNew.set(match.ni, { idx, match });
+    });
+
+    // 6a. In-file splits: one old symbol -> 2+ new symbols (or modified shrunk old -> extracted new)
+    /** @type {Map<number, Array<{ oi: number, score: number, containment: number, jaccard: number }>>} */
+    const splitSourcesForNew = new Map();
+    for (let ni = 0; ni < ctx.newSymbols.length; ni += 1) {
+      if (ctx.newMatched[ni]) continue;
+      const newSym = ctx.newSymbols[ni];
+      if (newSym.tokenCount < MIN_SPLIT_MERGE_TOKENS) continue;
+
+      for (let oi = 0; oi < ctx.oldSymbols.length; oi += 1) {
+        const oldSym = ctx.oldSymbols[oi];
+        if (!kindsCompatibleForSplitMerge(oldSym.kind, newSym.kind)) continue;
+        if (oldSym.tokenCount <= newSym.tokenCount) continue;
+
+        const existingPrimary = primaryByOld.get(oi);
+        if (existingPrimary) {
+          const primaryNew = ctx.newSymbols[existingPrimary.match.ni];
+          if (primaryNew.tokenCount >= oldSym.tokenCount) continue;
+        } else if (ctx.oldMatched[oi]) {
+          // Matched in Tier 1 exact-unchanged or Tier 2 identical-body: cannot have split
+          continue;
+        }
+
+        const { jaccard, containment } = estimateContainment(
+          newSym.sketch,
+          newSym.tokenCount,
+          oldSym.sketch,
+          oldSym.tokenCount,
+        );
+        const breakdown = scoreSymbolPair(
+          oldSym,
+          newSym,
+          config.lineage.weights,
+          { crossFile: false, oldMaxLine, newMaxLine },
+        );
+        const isSplitCandidate =
+          breakdown.score >= config.lineage.similarityThreshold ||
+          (containment >= MIN_SPLIT_MERGE_CONTAINMENT &&
+            jaccard >= MIN_SPLIT_MERGE_JACCARD);
+        if (!isSplitCandidate) continue;
+
+        let list = splitSourcesForNew.get(ni);
+        if (!list) {
+          list = [];
+          splitSourcesForNew.set(ni, list);
+        }
+        list.push({
+          oi,
+          score: Math.max(breakdown.score, containment),
+          containment,
+          jaccard,
+        });
+      }
+    }
+
+    // Group eligible split targets by best source oi
+    /** @type {Map<number, Array<{ ni: number, score: number, containment: number, jaccard: number }>>} */
+    const splitTargetsByOld = new Map();
+    for (const [ni, sources] of splitSourcesForNew) {
+      sources.sort((a, b) => b.score - a.score || a.oi - b.oi);
+      const best = sources[0];
+      let list = splitTargetsByOld.get(best.oi);
+      if (!list) {
+        list = [];
+        splitTargetsByOld.set(best.oi, list);
+      }
+      list.push({
+        ni,
+        score: best.score,
+        containment: best.containment,
+        jaccard: best.jaccard,
+      });
+    }
+
+    for (const oi of Array.from(splitTargetsByOld.keys()).sort(
+      (a, b) => a - b,
+    )) {
+      const targets = splitTargetsByOld.get(oi);
+      if (!targets) continue;
+      const existingPrimary = primaryByOld.get(oi);
+      const oldSym = ctx.oldSymbols[oi];
+
+      if (!existingPrimary && targets.length < 2) {
+        // Need 2+ targets if old symbol wasn't already matched to a shrunk version
+        continue;
+      }
+
+      targets.sort((a, b) => b.score - a.score || a.ni - b.ni);
+      for (const target of targets) {
+        ctx.newMatched[target.ni] = true;
+      }
+
+      if (!existingPrimary) {
+        ctx.oldMatched[oi] = true;
+        const [best, ...rest] = targets;
+        const bestNew = ctx.newSymbols[best.ni];
+        ctx.primaryMatches.push({
+          oi,
+          ni: best.ni,
+          type: "split",
+          score: best.score,
+          reason: `split from ${oldSym.qualifiedName} into ${bestNew.qualifiedName} (containment ${best.containment.toFixed(2)}, body similarity ${best.jaccard.toFixed(2)})`,
+          tier: 6,
+        });
+        for (const extra of rest) {
+          const extraNew = ctx.newSymbols[extra.ni];
+          ctx.extraEdges.push({
+            oi,
+            ni: extra.ni,
+            type: "split",
+            score: extra.score,
+            reason: `split from ${oldSym.qualifiedName} into ${extraNew.qualifiedName} (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      } else {
+        if (existingPrimary.match.tier === 3) {
+          existingPrimary.match.type = "split";
+          existingPrimary.match.reason = `split from ${oldSym.qualifiedName}; ${existingPrimary.match.reason}`;
+        }
+        for (const extra of targets) {
+          const extraNew = ctx.newSymbols[extra.ni];
+          ctx.extraEdges.push({
+            oi,
+            ni: extra.ni,
+            type: "split",
+            score: extra.score,
+            reason: `split from ${oldSym.qualifiedName} into ${extraNew.qualifiedName} (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      }
+    }
+
+    // 6b. In-file merges: 2+ old symbols -> one new symbol (or deleted old absorbed into grown new)
+    /** @type {Map<number, Array<{ ni: number, score: number, containment: number, jaccard: number }>>} */
+    const mergeTargetsForOld = new Map();
+    for (let oi = 0; oi < ctx.oldSymbols.length; oi += 1) {
+      if (ctx.oldMatched[oi]) continue;
+      const oldSym = ctx.oldSymbols[oi];
+      if (oldSym.tokenCount < MIN_SPLIT_MERGE_TOKENS) continue;
+
+      for (let ni = 0; ni < ctx.newSymbols.length; ni += 1) {
+        const newSym = ctx.newSymbols[ni];
+        if (!kindsCompatibleForSplitMerge(oldSym.kind, newSym.kind)) continue;
+        if (newSym.tokenCount <= oldSym.tokenCount) continue;
+
+        const existingPrimary = primaryByNew.get(ni);
+        if (existingPrimary) {
+          const primaryOld = ctx.oldSymbols[existingPrimary.match.oi];
+          if (primaryOld.tokenCount >= newSym.tokenCount) continue;
+        } else if (ctx.newMatched[ni]) {
+          continue;
+        }
+
+        const { jaccard, containment } = estimateContainment(
+          oldSym.sketch,
+          oldSym.tokenCount,
+          newSym.sketch,
+          newSym.tokenCount,
+        );
+        const breakdown = scoreSymbolPair(
+          oldSym,
+          newSym,
+          config.lineage.weights,
+          { crossFile: false, oldMaxLine, newMaxLine },
+        );
+        const isMergeCandidate =
+          breakdown.score >= config.lineage.similarityThreshold ||
+          (containment >= MIN_SPLIT_MERGE_CONTAINMENT &&
+            jaccard >= MIN_SPLIT_MERGE_JACCARD);
+        if (!isMergeCandidate) continue;
+
+        let list = mergeTargetsForOld.get(oi);
+        if (!list) {
+          list = [];
+          mergeTargetsForOld.set(oi, list);
+        }
+        list.push({
+          ni,
+          score: Math.max(breakdown.score, containment),
+          containment,
+          jaccard,
+        });
+      }
+    }
+
+    /** @type {Map<number, Array<{ oi: number, score: number, containment: number, jaccard: number }>>} */
+    const mergeSourcesByNew = new Map();
+    for (const [oi, targets] of mergeTargetsForOld) {
+      targets.sort((a, b) => b.score - a.score || a.ni - b.ni);
+      const best = targets[0];
+      let list = mergeSourcesByNew.get(best.ni);
+      if (!list) {
+        list = [];
+        mergeSourcesByNew.set(best.ni, list);
+      }
+      list.push({
+        oi,
+        score: best.score,
+        containment: best.containment,
+        jaccard: best.jaccard,
+      });
+    }
+
+    for (const ni of Array.from(mergeSourcesByNew.keys()).sort(
+      (a, b) => a - b,
+    )) {
+      const sources = mergeSourcesByNew.get(ni);
+      if (!sources) continue;
+      const existingPrimary = primaryByNew.get(ni);
+      const newSym = ctx.newSymbols[ni];
+
+      if (!existingPrimary && sources.length < 2) {
+        continue;
+      }
+
+      sources.sort((a, b) => b.score - a.score || a.oi - b.oi);
+      for (const source of sources) {
+        ctx.oldMatched[source.oi] = true;
+      }
+
+      if (!existingPrimary) {
+        ctx.newMatched[ni] = true;
+        const [best, ...rest] = sources;
+        const bestOld = ctx.oldSymbols[best.oi];
+        ctx.primaryMatches.push({
+          oi: best.oi,
+          ni,
+          type: "merged",
+          score: best.score,
+          reason: `merged ${bestOld.qualifiedName} into ${newSym.qualifiedName} (containment ${best.containment.toFixed(2)}, body similarity ${best.jaccard.toFixed(2)})`,
+          tier: 6,
+        });
+        for (const extra of rest) {
+          const extraOld = ctx.oldSymbols[extra.oi];
+          ctx.extraEdges.push({
+            oi: extra.oi,
+            ni,
+            type: "merged",
+            score: extra.score,
+            reason: `merged ${extraOld.qualifiedName} into ${newSym.qualifiedName} (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      } else {
+        if (existingPrimary.match.tier === 3) {
+          existingPrimary.match.type = "merged";
+          existingPrimary.match.reason = `merged into ${newSym.qualifiedName}; ${existingPrimary.match.reason}`;
+        }
+        for (const extra of sources) {
+          const extraOld = ctx.oldSymbols[extra.oi];
+          ctx.extraEdges.push({
+            oi: extra.oi,
+            ni,
+            type: "merged",
+            score: extra.score,
+            reason: `merged ${extraOld.qualifiedName} into ${newSym.qualifiedName} (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      }
+    }
+  }
+
+  // Phase 3: Cross-file Moves, Splits, and Merges (Tier 4 + cross-file Tier 6)
+  /** @type {Array<{ fi: number, oi: number, sym: ActiveSymbol }>} */
+  const crossOld = [];
+  /** @type {Array<{ fi: number, ni: number, sym: SymbolSnapshot, path: string }>} */
+  const crossNew = [];
+
+  fileContexts.forEach((ctx, fi) => {
+    if (!ctx.isCopy) {
+      ctx.oldSymbols.forEach((sym, oi) => {
+        if (!ctx.oldMatched[oi]) crossOld.push({ fi, oi, sym });
+      });
+    }
+    ctx.newSymbols.forEach((sym, ni) => {
+      if (!ctx.newMatched[ni]) {
+        crossNew.push({ fi, ni, sym, path: ctx.newPath });
+      }
+    });
+  });
+
+  const hasCrossFilePairs =
+    crossOld.length > 0 &&
+    crossNew.length > 0 &&
+    crossOld.some((o) => crossNew.some((n) => n.fi !== o.fi));
+
+  /** @type {Array<{ oldFi: number, oi: number, newFi: number, ni: number, type: string, score: number, reason: string }>} */
+  const crossPrimaryMatches = [];
+  /** @type {Array<{ oldFi: number, oi: number, newFi: number, ni: number, type: string, score: number, reason: string }>} */
+  const crossExtraEdges = [];
+  /** @type {Set<string>} */
+  const crossOldUsed = new Set();
+  /** @type {Set<string>} */
+  const crossNewUsed = new Set();
+
+  if (hasCrossFilePairs) {
+    // Tier 4a: Cross-file identical bodyHash
+    /** @type {Map<string, number[]>} */
+    const crossOldByBody = new Map();
+    /** @type {Map<string, number[]>} */
+    const crossNewByBody = new Map();
+
+    crossOld.forEach((item, idx) => {
+      if (!item.sym.bodyHash) return;
+      let list = crossOldByBody.get(item.sym.bodyHash);
+      if (!list) {
+        list = [];
+        crossOldByBody.set(item.sym.bodyHash, list);
+      }
+      list.push(idx);
+    });
+    crossNew.forEach((item, idx) => {
+      if (!item.sym.bodyHash) return;
+      let list = crossNewByBody.get(item.sym.bodyHash);
+      if (!list) {
+        list = [];
+        crossNewByBody.set(item.sym.bodyHash, list);
+      }
+      list.push(idx);
+    });
+
+    for (const hash of Array.from(crossOldByBody.keys()).sort()) {
+      const oldIndices = crossOldByBody.get(hash);
+      const newIndices = crossNewByBody.get(hash);
+      if (!oldIndices || !newIndices) continue;
+
+      /** @type {Array<{ oIdx: number, nIdx: number, sameKind: number, score: number }>} */
+      const pairs = [];
+      for (const oIdx of oldIndices) {
+        for (const nIdx of newIndices) {
+          const oItem = crossOld[oIdx];
+          const nItem = crossNew[nIdx];
+          if (oItem.fi === nItem.fi) continue;
+          const breakdown = scoreSymbolPair(
+            oItem.sym,
+            nItem.sym,
+            config.lineage.weights,
+            { crossFile: true },
+          );
+          pairs.push({
+            oIdx,
+            nIdx,
+            sameKind: oItem.sym.kind === nItem.sym.kind ? 1 : 0,
+            score: breakdown.score,
+          });
+        }
+      }
+      pairs.sort(
+        (a, b) =>
+          b.sameKind - a.sameKind ||
+          b.score - a.score ||
+          a.oIdx - b.oIdx ||
+          a.nIdx - b.nIdx,
+      );
+      for (const pair of pairs) {
+        const oItem = crossOld[pair.oIdx];
+        const nItem = crossNew[pair.nIdx];
+        const oKey = `${oItem.fi}:${oItem.oi}`;
+        const nKey = `${nItem.fi}:${nItem.ni}`;
+        if (crossOldUsed.has(oKey) || crossNewUsed.has(nKey)) continue;
+        crossOldUsed.add(oKey);
+        crossNewUsed.add(nKey);
+        fileContexts[oItem.fi].oldMatched[oItem.oi] = true;
+        fileContexts[nItem.fi].newMatched[nItem.ni] = true;
+        const renameNote =
+          oItem.sym.qualifiedName !== nItem.sym.qualifiedName
+            ? `, renamed ${oItem.sym.qualifiedName} -> ${nItem.sym.qualifiedName}`
+            : "";
+        crossPrimaryMatches.push({
+          oldFi: oItem.fi,
+          oi: oItem.oi,
+          newFi: nItem.fi,
+          ni: nItem.ni,
+          type: "moved",
+          score: 1,
+          reason: `identical body hash, moved ${oItem.sym.path} -> ${nItem.path}${renameNote}`,
+        });
+      }
+    }
+
+    // Tier 4b: Cross-file similarity
+    const remCrossOld = crossOld
+      .filter((item) => !crossOldUsed.has(`${item.fi}:${item.oi}`))
+      .map((item, idx) => ({ idx, sym: item.sym, item }));
+    const remCrossNew = crossNew
+      .filter((item) => !crossNewUsed.has(`${item.fi}:${item.ni}`))
+      .map((item, idx) => ({ idx, sym: item.sym, item }));
+
+    if (remCrossOld.length > 0 && remCrossNew.length > 0) {
+      const tier4 = findSimilarityCandidates(
+        remCrossOld.map(({ idx, sym }) => ({ idx, sym })),
+        remCrossNew.map(({ idx, sym }) => ({ idx, sym })),
+        config,
+        { crossFile: true },
+      );
+
+      if (tier4.limitExceeded) {
+        mutations.issues.push({
+          commitOid: commit.oid,
+          path: "(cross-file)",
+          blobOid: null,
+          kind: "candidate_limit_exceeded",
+          detail: `Cross-file Tier 4 similarity skipped: ${tier4.potentialPairs} candidate pairs exceeds maxCandidatePairsPerFile (${config.limits.maxCandidatePairsPerFile})`,
+        });
+      } else {
+        tier4.candidates.sort(
+          (a, b) =>
+            b.breakdown.score - a.breakdown.score ||
+            a.oldIdx - b.oldIdx ||
+            a.newIdx - b.newIdx,
+        );
+        for (const candidate of tier4.candidates) {
+          const oEntry = remCrossOld[candidate.oldIdx].item;
+          const nEntry = remCrossNew[candidate.newIdx].item;
+          if (oEntry.fi === nEntry.fi) continue;
+          const oKey = `${oEntry.fi}:${oEntry.oi}`;
+          const nKey = `${nEntry.fi}:${nEntry.ni}`;
+          if (crossOldUsed.has(oKey) || crossNewUsed.has(nKey)) continue;
+          crossOldUsed.add(oKey);
+          crossNewUsed.add(nKey);
+          fileContexts[oEntry.fi].oldMatched[oEntry.oi] = true;
+          fileContexts[nEntry.fi].newMatched[nEntry.ni] = true;
+          const b = candidate.breakdown;
+          const parts = [
+            `body similarity ${b.bodySimilarity.toFixed(2)}`,
+            `signature similarity ${b.signatureSimilarity.toFixed(2)}`,
+            `moved ${oEntry.sym.path} -> ${nEntry.path}`,
+          ];
+          if (oEntry.sym.qualifiedName !== nEntry.sym.qualifiedName) {
+            parts.push(
+              `renamed ${oEntry.sym.qualifiedName} -> ${nEntry.sym.qualifiedName}`,
+            );
+          }
+          crossPrimaryMatches.push({
+            oldFi: oEntry.fi,
+            oi: oEntry.oi,
+            newFi: nEntry.fi,
+            ni: nEntry.ni,
+            type: "moved",
+            score: b.score,
+            reason: parts.join(", "),
+          });
+        }
+      }
+    }
+  }
+
+  // Cross-file Split & Merge detection (bounded)
+  const crossSplitCandidatesOld = [];
+  for (let fi = 0; fi < fileContexts.length; fi += 1) {
+    const ctx = fileContexts[fi];
+    if (ctx.isCopy) continue;
+    for (let oi = 0; oi < ctx.oldSymbols.length; oi += 1) {
+      const oldSym = ctx.oldSymbols[oi];
+      if (!ctx.oldMatched[oi]) {
+        crossSplitCandidatesOld.push({ fi, oi, sym: oldSym, isPrimary: false });
+      } else {
+        const primary = ctx.primaryMatches.find((m) => m.oi === oi);
+        if (
+          primary &&
+          ctx.newSymbols[primary.ni].tokenCount < oldSym.tokenCount
+        ) {
+          crossSplitCandidatesOld.push({
+            fi,
+            oi,
+            sym: oldSym,
+            isPrimary: true,
+          });
+        }
+      }
+    }
+  }
+  const crossSplitCandidatesNew = [];
+  for (let fi = 0; fi < fileContexts.length; fi += 1) {
+    const ctx = fileContexts[fi];
+    for (let ni = 0; ni < ctx.newSymbols.length; ni += 1) {
+      if (!ctx.newMatched[ni]) {
+        const newSym = ctx.newSymbols[ni];
+        if (newSym.tokenCount >= MIN_SPLIT_MERGE_TOKENS) {
+          crossSplitCandidatesNew.push({
+            fi,
+            ni,
+            sym: newSym,
+            path: ctx.newPath,
+          });
+        }
+      }
+    }
+  }
+
+  if (
+    crossSplitCandidatesOld.length * crossSplitCandidatesNew.length <=
+    config.limits.maxCandidatePairsPerFile
+  ) {
+    /** @type {Map<string, Array<{ oldIdx: number, score: number, containment: number, jaccard: number }>>} */
+    const sourcesByNewKey = new Map();
+    for (const newItem of crossSplitCandidatesNew) {
+      const newKey = `${newItem.fi}:${newItem.ni}`;
+      for (
+        let oldIdx = 0;
+        oldIdx < crossSplitCandidatesOld.length;
+        oldIdx += 1
+      ) {
+        const oldItem = crossSplitCandidatesOld[oldIdx];
+        if (oldItem.fi === newItem.fi) continue;
+        if (!kindsCompatibleForSplitMerge(oldItem.sym.kind, newItem.sym.kind)) {
+          continue;
+        }
+        if (oldItem.sym.tokenCount <= newItem.sym.tokenCount) continue;
+
+        const { jaccard, containment } = estimateContainment(
+          newItem.sym.sketch,
+          newItem.sym.tokenCount,
+          oldItem.sym.sketch,
+          oldItem.sym.tokenCount,
+        );
+        if (
+          containment >= MIN_SPLIT_MERGE_CONTAINMENT &&
+          jaccard >= MIN_SPLIT_MERGE_JACCARD
+        ) {
+          let list = sourcesByNewKey.get(newKey);
+          if (!list) {
+            list = [];
+            sourcesByNewKey.set(newKey, list);
+          }
+          list.push({ oldIdx, score: containment, containment, jaccard });
+        }
+      }
+    }
+
+    /** @type {Map<number, Array<{ fi: number, ni: number, path: string, score: number, containment: number, jaccard: number }>>} */
+    const groupedByOldIdx = new Map();
+    for (const newItem of crossSplitCandidatesNew) {
+      const newKey = `${newItem.fi}:${newItem.ni}`;
+      const sources = sourcesByNewKey.get(newKey);
+      if (!sources || sources.length === 0) continue;
+      sources.sort((a, b) => b.score - a.score || a.oldIdx - b.oldIdx);
+      const best = sources[0];
+      let list = groupedByOldIdx.get(best.oldIdx);
+      if (!list) {
+        list = [];
+        groupedByOldIdx.set(best.oldIdx, list);
+      }
+      list.push({
+        fi: newItem.fi,
+        ni: newItem.ni,
+        path: newItem.path,
+        score: best.score,
+        containment: best.containment,
+        jaccard: best.jaccard,
+      });
+    }
+
+    for (const oldIdx of Array.from(groupedByOldIdx.keys()).sort(
+      (a, b) => a - b,
+    )) {
+      const oldItem = crossSplitCandidatesOld[oldIdx];
+      const targets = groupedByOldIdx.get(oldIdx);
+      if (!targets) continue;
+      if (!oldItem.isPrimary && targets.length < 2) continue;
+
+      targets.sort((a, b) => b.score - a.score || a.fi - b.fi || a.ni - b.ni);
+      for (const target of targets) {
+        fileContexts[target.fi].newMatched[target.ni] = true;
+      }
+
+      if (!oldItem.isPrimary) {
+        fileContexts[oldItem.fi].oldMatched[oldItem.oi] = true;
+        const [best, ...rest] = targets;
+        const bestSym = fileContexts[best.fi].newSymbols[best.ni];
+        crossPrimaryMatches.push({
+          oldFi: oldItem.fi,
+          oi: oldItem.oi,
+          newFi: best.fi,
+          ni: best.ni,
+          type: "split",
+          score: best.score,
+          reason: `split from ${oldItem.sym.qualifiedName} (${oldItem.sym.path}) into ${bestSym.qualifiedName} (${best.path}) (containment ${best.containment.toFixed(2)}, body similarity ${best.jaccard.toFixed(2)})`,
+        });
+        for (const extra of rest) {
+          const extraSym = fileContexts[extra.fi].newSymbols[extra.ni];
+          crossExtraEdges.push({
+            oldFi: oldItem.fi,
+            oi: oldItem.oi,
+            newFi: extra.fi,
+            ni: extra.ni,
+            type: "split",
+            score: extra.score,
+            reason: `split from ${oldItem.sym.qualifiedName} (${oldItem.sym.path}) into ${extraSym.qualifiedName} (${extra.path}) (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      } else {
+        for (const extra of targets) {
+          const extraSym = fileContexts[extra.fi].newSymbols[extra.ni];
+          crossExtraEdges.push({
+            oldFi: oldItem.fi,
+            oi: oldItem.oi,
+            newFi: extra.fi,
+            ni: extra.ni,
+            type: "split",
+            score: extra.score,
+            reason: `split from ${oldItem.sym.qualifiedName} (${oldItem.sym.path}) into ${extraSym.qualifiedName} (${extra.path}) (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      }
+    }
+  }
+
+  // Cross-file Merge detection (bounded)
+  const crossMergeOld = [];
+  for (let fi = 0; fi < fileContexts.length; fi += 1) {
+    const ctx = fileContexts[fi];
+    if (ctx.isCopy) continue;
+    for (let oi = 0; oi < ctx.oldSymbols.length; oi += 1) {
+      if (!ctx.oldMatched[oi]) {
+        const oldSym = ctx.oldSymbols[oi];
+        if (oldSym.tokenCount >= MIN_SPLIT_MERGE_TOKENS) {
+          crossMergeOld.push({ fi, oi, sym: oldSym });
+        }
+      }
+    }
+  }
+  const crossMergeNew = [];
+  for (let fi = 0; fi < fileContexts.length; fi += 1) {
+    const ctx = fileContexts[fi];
+    for (let ni = 0; ni < ctx.newSymbols.length; ni += 1) {
+      const newSym = ctx.newSymbols[ni];
+      if (!ctx.newMatched[ni]) {
+        crossMergeNew.push({
+          fi,
+          ni,
+          sym: newSym,
+          path: ctx.newPath,
+          isPrimary: false,
+        });
+      } else {
+        const primary = ctx.primaryMatches.find((m) => m.ni === ni);
+        if (
+          primary &&
+          ctx.oldSymbols[primary.oi].tokenCount < newSym.tokenCount
+        ) {
+          crossMergeNew.push({
+            fi,
+            ni,
+            sym: newSym,
+            path: ctx.newPath,
+            isPrimary: true,
+          });
+        }
+      }
+    }
+  }
+
+  if (
+    crossMergeOld.length * crossMergeNew.length <=
+    config.limits.maxCandidatePairsPerFile
+  ) {
+    /** @type {Map<string, Array<{ newIdx: number, score: number, containment: number, jaccard: number }>>} */
+    const targetsByOldKey = new Map();
+    for (const oldItem of crossMergeOld) {
+      const oldKey = `${oldItem.fi}:${oldItem.oi}`;
+      for (let newIdx = 0; newIdx < crossMergeNew.length; newIdx += 1) {
+        const newItem = crossMergeNew[newIdx];
+        if (oldItem.fi === newItem.fi) continue;
+        if (!kindsCompatibleForSplitMerge(oldItem.sym.kind, newItem.sym.kind)) {
+          continue;
+        }
+        if (newItem.sym.tokenCount <= oldItem.sym.tokenCount) continue;
+
+        const { jaccard, containment } = estimateContainment(
+          oldItem.sym.sketch,
+          oldItem.sym.tokenCount,
+          newItem.sym.sketch,
+          newItem.sym.tokenCount,
+        );
+        if (
+          containment >= MIN_SPLIT_MERGE_CONTAINMENT &&
+          jaccard >= MIN_SPLIT_MERGE_JACCARD
+        ) {
+          let list = targetsByOldKey.get(oldKey);
+          if (!list) {
+            list = [];
+            targetsByOldKey.set(oldKey, list);
+          }
+          list.push({ newIdx, score: containment, containment, jaccard });
+        }
+      }
+    }
+
+    /** @type {Map<number, Array<{ fi: number, oi: number, sym: ActiveSymbol, score: number, containment: number, jaccard: number }>>} */
+    const groupedByNewIdx = new Map();
+    for (const oldItem of crossMergeOld) {
+      const oldKey = `${oldItem.fi}:${oldItem.oi}`;
+      const targets = targetsByOldKey.get(oldKey);
+      if (!targets || targets.length === 0) continue;
+      targets.sort((a, b) => b.score - a.score || a.newIdx - b.newIdx);
+      const best = targets[0];
+      let list = groupedByNewIdx.get(best.newIdx);
+      if (!list) {
+        list = [];
+        groupedByNewIdx.set(best.newIdx, list);
+      }
+      list.push({
+        fi: oldItem.fi,
+        oi: oldItem.oi,
+        sym: oldItem.sym,
+        score: best.score,
+        containment: best.containment,
+        jaccard: best.jaccard,
+      });
+    }
+
+    for (const newIdx of Array.from(groupedByNewIdx.keys()).sort(
+      (a, b) => a - b,
+    )) {
+      const newItem = crossMergeNew[newIdx];
+      const sources = groupedByNewIdx.get(newIdx);
+      if (!sources) continue;
+      if (!newItem.isPrimary && sources.length < 2) continue;
+
+      sources.sort((a, b) => b.score - a.score || a.fi - b.fi || a.oi - b.oi);
+      for (const source of sources) {
+        fileContexts[source.fi].oldMatched[source.oi] = true;
+      }
+
+      if (!newItem.isPrimary) {
+        fileContexts[newItem.fi].newMatched[newItem.ni] = true;
+        const [best, ...rest] = sources;
+        crossPrimaryMatches.push({
+          oldFi: best.fi,
+          oi: best.oi,
+          newFi: newItem.fi,
+          ni: newItem.ni,
+          type: "merged",
+          score: best.score,
+          reason: `merged ${best.sym.qualifiedName} (${best.sym.path}) into ${newItem.sym.qualifiedName} (${newItem.path}) (containment ${best.containment.toFixed(2)}, body similarity ${best.jaccard.toFixed(2)})`,
+        });
+        for (const extra of rest) {
+          crossExtraEdges.push({
+            oldFi: extra.fi,
+            oi: extra.oi,
+            newFi: newItem.fi,
+            ni: newItem.ni,
+            type: "merged",
+            score: extra.score,
+            reason: `merged ${extra.sym.qualifiedName} (${extra.sym.path}) into ${newItem.sym.qualifiedName} (${newItem.path}) (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      } else {
+        for (const extra of sources) {
+          crossExtraEdges.push({
+            oldFi: extra.fi,
+            oi: extra.oi,
+            newFi: newItem.fi,
+            ni: newItem.ni,
+            type: "merged",
+            score: extra.score,
+            reason: `merged ${extra.sym.qualifiedName} (${extra.sym.path}) into ${newItem.sym.qualifiedName} (${newItem.path}) (containment ${extra.containment.toFixed(2)}, body similarity ${extra.jaccard.toFixed(2)})`,
+          });
+        }
+      }
+    }
+  }
+
+  // Phase 4: Materialize deterministic symbol IDs, version IDs, edges, and currentState
+  /** @type {Map<string, { symbolId: number, versionId: number }>} */
+  const newNodeMaterialized = new Map();
+  /** @type {Map<string, ActiveSymbol[]>} */
+  const nextPathStates = new Map();
+
+  /**
+   * @param {number} fi
+   * @param {number} ni
+   * @param {number} symbolId
+   * @param {number} versionId
+   */
+  const recordNewVersion = (fi, ni, symbolId, versionId) => {
+    const ctx = fileContexts[fi];
+    const newSym = ctx.newSymbols[ni];
+    newNodeMaterialized.set(`${fi}:${ni}`, { symbolId, versionId });
+    mutations.newVersions.push({
+      id: versionId,
+      symbolId,
+      commitOid: commit.oid,
+      commitSeq: commit.seq,
+      path: ctx.newPath,
+      qualifiedName: newSym.qualifiedName,
+      kind: newSym.kind,
+      startLine: newSym.startLine,
+      endLine: newSym.endLine,
+      signatureHash: newSym.signatureHash,
+      bodyHash: newSym.bodyHash,
+      normalizedHash: newSym.normalizedHash,
+    });
+    const active = {
+      ...newSym,
+      symbolId,
+      versionId,
+      path: ctx.newPath,
+    };
+    let list = nextPathStates.get(ctx.newPath);
+    if (!list) {
+      list = [];
+      nextPathStates.set(ctx.newPath, list);
+    }
+    list.push(active);
+    mutations.stateUpserts.push({
+      ...active,
+      encodedSketch: encodeSketch(active.sketch),
+    });
+  };
+
+  // 4a. Per-file unchanged and primary matches
+  fileContexts.forEach((ctx, fi) => {
+    for (const pair of ctx.unchangedPairs) {
+      const oldSym = ctx.oldSymbols[pair.oi];
+      const newSym = ctx.newSymbols[pair.ni];
+      const active = {
+        ...newSym,
+        symbolId: oldSym.symbolId,
+        versionId: oldSym.versionId,
+        path: ctx.newPath,
+      };
+      newNodeMaterialized.set(`${fi}:${pair.ni}`, {
+        symbolId: oldSym.symbolId,
+        versionId: oldSym.versionId,
+      });
+      let list = nextPathStates.get(ctx.newPath);
+      if (!list) {
+        list = [];
+        nextPathStates.set(ctx.newPath, list);
+      }
+      list.push(active);
+      if (
+        oldSym.startLine !== newSym.startLine ||
+        oldSym.endLine !== newSym.endLine
+      ) {
+        mutations.stateUpserts.push({
+          ...active,
+          encodedSketch: encodeSketch(active.sketch),
+        });
+      }
+    }
+
+    const sortedPrimaries = ctx.primaryMatches
+      .slice()
+      .sort((a, b) => a.ni - b.ni || a.oi - b.oi);
+    for (const match of sortedPrimaries) {
+      const oldSym = ctx.oldSymbols[match.oi];
+      const versionId = allocIds.nextVersionId();
+      const symbolId = ctx.isCopy ? allocIds.nextSymbolId() : oldSym.symbolId;
+      if (ctx.isCopy) {
+        mutations.newSymbols.push({
+          id: symbolId,
+          kind: ctx.newSymbols[match.ni].kind,
+          firstCommitSeq: commit.seq,
+        });
+      }
+      recordNewVersion(fi, match.ni, symbolId, versionId);
+      mutations.newEdges.push({
+        fromVersion: oldSym.versionId,
+        toVersion: versionId,
+        type: match.type,
+        score: match.score,
+        reason: match.reason,
+      });
+    }
+  });
+
+  // 4b. Cross-file primary matches
+  crossPrimaryMatches.sort(
+    (a, b) =>
+      a.newFi - b.newFi || a.ni - b.ni || a.oldFi - b.oldFi || a.oi - b.oi,
+  );
+  for (const match of crossPrimaryMatches) {
+    const oldSym = fileContexts[match.oldFi].oldSymbols[match.oi];
+    const versionId = allocIds.nextVersionId();
+    recordNewVersion(match.newFi, match.ni, oldSym.symbolId, versionId);
+    mutations.newEdges.push({
+      fromVersion: oldSym.versionId,
+      toVersion: versionId,
+      type: match.type,
+      score: match.score,
+      reason: match.reason,
+    });
+  }
+
+  // 4c. Leftover added new symbols (need IDs before extra merge edges can reference them)
+  fileContexts.forEach((ctx, fi) => {
+    ctx.newSymbols.forEach((newSym, ni) => {
+      const key = `${fi}:${ni}`;
+      if (newNodeMaterialized.has(key)) return;
+      const symbolId = allocIds.nextSymbolId();
+      const versionId = allocIds.nextVersionId();
+      mutations.newSymbols.push({
+        id: symbolId,
+        kind: newSym.kind,
+        firstCommitSeq: commit.seq,
+      });
+      recordNewVersion(fi, ni, symbolId, versionId);
+    });
+  });
+
+  // 4d. Extra split and merge edges (both in-file and cross-file)
+  const allExtras = [
+    ...fileContexts.flatMap((ctx, fi) =>
+      ctx.extraEdges.map((edge) => ({
+        oldFi: fi,
+        oi: edge.oi,
+        newFi: fi,
+        ni: edge.ni,
+        type: edge.type,
+        score: edge.score,
+        reason: edge.reason,
+      })),
+    ),
+    ...crossExtraEdges,
+  ];
+  allExtras.sort(
+    (a, b) =>
+      a.newFi - b.newFi ||
+      a.ni - b.ni ||
+      a.oldFi - b.oldFi ||
+      a.oi - b.oi ||
+      a.type.localeCompare(b.type),
+  );
+
+  /** @type {Set<number>} */
+  const closedByMerge = new Set();
+  for (const extra of allExtras) {
+    const oldSym = fileContexts[extra.oldFi].oldSymbols[extra.oi];
+    const target = newNodeMaterialized.get(`${extra.newFi}:${extra.ni}`);
+    if (!target) continue;
+    mutations.newEdges.push({
+      fromVersion: oldSym.versionId,
+      toVersion: target.versionId,
+      type: extra.type,
+      score: extra.score,
+      reason: extra.reason,
+    });
+    if (extra.type === "merged" && !closedByMerge.has(oldSym.symbolId)) {
+      closedByMerge.add(oldSym.symbolId);
+      mutations.closedSymbols.push({
+        symbolId: oldSym.symbolId,
+        lastCommitSeq: commit.seq,
+      });
+      mutations.stateDeletes.push(oldSym.symbolId);
+    }
+  }
+
+  // 4e. Leftover deleted old symbols
+  fileContexts.forEach((ctx) => {
+    if (ctx.isCopy) return;
+    ctx.oldSymbols.forEach((oldSym, oi) => {
+      if (ctx.oldMatched[oi]) return;
+      mutations.closedSymbols.push({
+        symbolId: oldSym.symbolId,
+        lastCommitSeq: commit.seq,
+      });
+      mutations.stateDeletes.push(oldSym.symbolId);
+    });
+  });
+
+  // 4f. Update currentState atomically for this commit
+  for (const oldPath of consumedOldPaths) {
+    currentState.delete(oldPath);
+  }
+  for (const [path, syms] of preservedPaths) {
+    currentState.set(path, syms);
+  }
+  for (const [path, syms] of nextPathStates) {
+    syms.sort(compareSnapshots);
+    currentState.set(path, syms);
+  }
+
+  return mutations;
+}

@@ -1,0 +1,145 @@
+{
+  "milestone": "M3",
+  "totalTransitions": 110,
+  "totalRenameMove": 57,
+  "strata": {
+    "overall": {
+      "tp": 109,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1,
+      "recall": 0.990909090909091,
+      "f1": 0.995433789954338
+    },
+    "renameMove": {
+      "tp": 56,
+      "fp": 0,
+      "fn": 1,
+      "precision": 1,
+      "recall": 0.9824561403508771,
+      "f1": 0.9911504424778761
+    },
+    "byType": {
+      "modified": {
+        "tp": 27,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "renamed": {
+        "tp": 15,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1,
+        "recall": 0.9375,
+        "f1": 0.967741935483871
+      },
+      "moved": {
+        "tp": 41,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "split": {
+        "tp": 13,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "merged": {
+        "tp": 13,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      }
+    },
+    "nonLinkChecks": {
+      "total": 4,
+      "violations": 0
+    }
+  },
+  "baselines": {
+    "gitLogL": {
+      "overallRecall": 0.7818181818181819,
+      "renameMoveRecall": 0.6140350877192983,
+      "matched": 86,
+      "renameMoveMatched": 35
+    },
+    "gitLogFollow": {
+      "overallRecall": 0.8090909090909091,
+      "renameMoveRecall": 0.631578947368421,
+      "matched": 89,
+      "renameMoveMatched": 36
+    }
+  },
+  "repos": [
+    {
+      "name": "small-lib",
+      "headOid": "ae35085cd4fa19c173acb240556b67adcebe7260",
+      "transitions": 20,
+      "strata": {
+        "tp": 19,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1,
+        "recall": 0.95,
+        "f1": 0.9743589743589743
+      },
+      "gitLogLRecall": 0.7,
+      "gitFollowRecall": 0.85
+    },
+    {
+      "name": "mid-app",
+      "headOid": "e8628a3f514599f6a6acabc530ddecfaf47e215e",
+      "transitions": 13,
+      "strata": {
+        "tp": 13,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "gitLogLRecall": 1,
+      "gitFollowRecall": 1
+    },
+    {
+      "name": "ts-refactor",
+      "headOid": "f0cfa02918670ec1be967733ad9cc6da5da30149",
+      "transitions": 13,
+      "strata": {
+        "tp": 13,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "gitLogLRecall": 0.8461538461538461,
+      "gitFollowRecall": 0.8461538461538461
+    },
+    {
+      "name": "modular-core",
+      "headOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+      "transitions": 64,
+      "strata": {
+        "tp": 64,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1,
+        "recall": 1,
+        "f1": 1
+      },
+      "gitLogLRecall": 0.75,
+      "gitFollowRecall": 0.75
+    }
+  ]
+}

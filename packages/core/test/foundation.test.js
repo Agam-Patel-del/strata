@@ -32,16 +32,20 @@ describe("foundation", () => {
           .all()
       ).map((row) => row.name);
 
-      expect(applied).toEqual([{ version: 1, name: "initial-schema" }]);
+      expect(applied).toEqual([
+        { version: 1, name: "initial-schema" },
+        { version: 2, name: "lineage-state" },
+      ]);
       expect(tables).toContain("commits");
       expect(tables).toContain("symbol_versions");
+      expect(tables).toContain("lineage_state");
       expect(tables).toContain("index_issues");
 
       migrateDatabase(db);
       const migrationCount = /** @type {{ count: number }} */ (
         db.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
       ).count;
-      expect(migrationCount).toBe(1);
+      expect(migrationCount).toBe(2);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     } finally {
       db.close();

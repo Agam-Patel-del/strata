@@ -1,0 +1,646 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { indexRepository, openDatabase, parseConfig } from "@strata/core";
+import {
+  buildLineage,
+  getLineageStats,
+  getSymbolHistory,
+  resolveSymbolAtLocation,
+} from "../src/index.js";
+import {
+  FixtureRepoBuilder,
+  buildDeleteAndReaddFixture,
+  buildEditsAndReformatFixture,
+  buildMergeCommitFixture,
+  buildRenamesAndMovesFixture,
+  buildSplitsAndMergesFixture,
+} from "../../../fixtures/build-lineage-fixtures.js";
+
+/** @type {Array<{ repo: string, db: import("better-sqlite3").Database }>} */
+const resources = [];
+
+afterEach(() => {
+  for (const resource of resources.splice(0)) {
+    resource.db.close();
+    rmSync(resource.repo, { recursive: true, force: true });
+  }
+});
+
+/**
+ * @param {string} prefix
+ * @param {(repoPath: string) => { repoPath: string, commits: string[] }} builderFn
+ */
+function setupFixture(prefix, builderFn) {
+  const repo = mkdtempSync(join(tmpdir(), prefix));
+  const db = openDatabase(":memory:");
+  resources.push({ repo, db });
+  const fixture = builderFn(repo);
+  return { repo, db, fixture };
+}
+
+/**
+ * @param {import("better-sqlite3").Database} db
+ */
+function dumpLineageTables(db) {
+  return {
+    symbols: db.prepare("SELECT * FROM symbols ORDER BY id").all(),
+    versions: db.prepare("SELECT * FROM symbol_versions ORDER BY id").all(),
+    edges: db
+      .prepare(
+        "SELECT * FROM lineage_edges ORDER BY from_version, to_version, type",
+      )
+      .all(),
+    state: db.prepare("SELECT * FROM lineage_state ORDER BY symbol_id").all(),
+  };
+}
+
+describe("symbol identity and lineage matching", () => {
+  it("tracks edits and formatting-only changes while skipping unchanged line shifts", async () => {
+    const { repo, db, fixture } = setupFixture(
+      "strata-lineage-edits-",
+      buildEditsAndReformatFixture,
+    );
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    const summary = buildLineage(db, config);
+
+    expect(summary.commitsProcessed).toBe(3);
+    expect(summary.symbolsCreated).toBe(2);
+
+    const addVersions =
+      /** @type {Array<{ commit_oid: string, start_line: number, symbol_id: number }>} */ (
+        db
+          .prepare(
+            "SELECT commit_oid, start_line, symbol_id FROM symbol_versions WHERE qualified_name = 'add' ORDER BY commit_seq",
+          )
+          .all()
+      );
+    // Commit 2 shifted `add` down by 2 lines without changing it -> no version row at commit 2!
+    expect(addVersions).toHaveLength(2);
+    expect(addVersions.map((v) => v.commit_oid)).toEqual([
+      fixture.commits[0],
+      fixture.commits[2],
+    ]);
+    expect(addVersions[0].symbol_id).toBe(addVersions[1].symbol_id);
+
+    const multiplyEdges =
+      /** @type {Array<{ type: string, score: number, reason: string }>} */ (
+        db
+          .prepare(
+            `
+            SELECT e.type, e.score, e.reason
+            FROM lineage_edges e
+            JOIN symbol_versions sv ON sv.id = e.to_version
+            WHERE sv.qualified_name = 'multiply'
+          `,
+          )
+          .all()
+      );
+    expect(multiplyEdges).toHaveLength(1);
+    expect(multiplyEdges[0].type).toBe("modified");
+    expect(multiplyEdges[0].reason).toContain("normalized hash unchanged");
+  });
+
+  it("tracks in-file renames, cross-file moves, and whole-file renames under one symbol identity", async () => {
+    const { repo, db } = setupFixture(
+      "strata-lineage-moves-",
+      buildRenamesAndMovesFixture,
+    );
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const renderMoneyHistory =
+      /** @type {Array<{ symbol_id: number, path: string, qualified_name: string, commit_seq: number }>} */ (
+        db
+          .prepare(
+            `
+            SELECT symbol_id, path, qualified_name, commit_seq
+            FROM symbol_versions
+            WHERE symbol_id = (
+              SELECT symbol_id FROM symbol_versions
+              WHERE qualified_name = 'formatCurrency' AND commit_seq = 1
+            )
+            ORDER BY commit_seq
+          `,
+          )
+          .all()
+      );
+    expect(renderMoneyHistory).toHaveLength(4);
+    expect(
+      renderMoneyHistory.map((row) => [
+        row.commit_seq,
+        row.path,
+        row.qualified_name,
+      ]),
+    ).toEqual([
+      [1, "helpers.js", "formatCurrency"],
+      [2, "helpers.js", "renderMoney"],
+      [3, "money.js", "renderMoney"],
+      [4, "billing/currency.js", "renderMoney"],
+    ]);
+
+    const edges =
+      /** @type {Array<{ type: string, score: number, reason: string }>} */ (
+        db
+          .prepare(
+            `
+            SELECT e.type, e.score, e.reason
+            FROM lineage_edges e
+            JOIN symbol_versions sv ON sv.id = e.to_version
+            WHERE sv.symbol_id = ?
+            ORDER BY sv.commit_seq
+          `,
+          )
+          .all(renderMoneyHistory[0].symbol_id)
+      );
+    expect(edges.map((e) => e.type)).toEqual(["renamed", "moved", "moved"]);
+    for (const edge of edges) {
+      expect(edge.score).toBeGreaterThanOrEqual(0.7);
+      expect(edge.reason.length).toBeGreaterThan(10);
+    }
+
+    const discountHistory =
+      /** @type {Array<{ qualified_name: string, commit_seq: number }>} */ (
+        db
+          .prepare(
+            `
+            SELECT qualified_name, commit_seq
+            FROM symbol_versions
+            WHERE symbol_id = (
+              SELECT symbol_id FROM symbol_versions
+              WHERE qualified_name = 'computeDiscount' AND commit_seq = 1
+            )
+            ORDER BY commit_seq
+          `,
+          )
+          .all()
+      );
+    expect(discountHistory.map((r) => r.qualified_name)).toEqual([
+      "computeDiscount",
+      "calculateDiscount",
+    ]);
+  });
+
+  it("detects symmetric splits, extract-function splits, and merges", async () => {
+    const { repo, db } = setupFixture(
+      "strata-lineage-splits-",
+      buildSplitsAndMergesFixture,
+    );
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const splitEdges =
+      /** @type {Array<{ from_name: string, to_name: string, to_path: string, score: number, reason: string }>} */ (
+        db
+          .prepare(
+            `
+            SELECT src.qualified_name AS from_name, dst.qualified_name AS to_name,
+                   dst.path AS to_path, e.score, e.reason
+            FROM lineage_edges e
+            JOIN symbol_versions src ON src.id = e.from_version
+            JOIN symbol_versions dst ON dst.id = e.to_version
+            WHERE e.type = 'split'
+            ORDER BY dst.commit_seq, dst.qualified_name
+          `,
+          )
+          .all()
+      );
+    expect(
+      splitEdges.map((edge) => [edge.from_name, edge.to_name, edge.to_path]),
+    ).toEqual([
+      ["processOrder", "calculateOrderTotal", "orders.js"],
+      ["processOrder", "validateOrder", "orders.js"],
+      ["calculateOrderTotal", "computeDiscountAmount", "discounts.js"],
+    ]);
+
+    const mergeEdges =
+      /** @type {Array<{ from_name: string, to_name: string }>} */ (
+        db
+          .prepare(
+            `
+            SELECT src.qualified_name AS from_name, dst.qualified_name AS to_name
+            FROM lineage_edges e
+            JOIN symbol_versions src ON src.id = e.from_version
+            JOIN symbol_versions dst ON dst.id = e.to_version
+            WHERE e.type = 'merged'
+            ORDER BY src.qualified_name
+          `,
+          )
+          .all()
+      );
+    expect(mergeEdges.map((e) => [e.from_name, e.to_name])).toEqual([
+      ["parseFooter", "parseRecord"],
+      ["parseHeader", "parseRecord"],
+    ]);
+  });
+
+  it("creates a distinct symbol identity on delete followed by re-add", async () => {
+    const { repo, db } = setupFixture(
+      "strata-lineage-delreadd-",
+      buildDeleteAndReaddFixture,
+    );
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const symbols =
+      /** @type {Array<{ id: number, first_commit_seq: number, last_commit_seq: number|null }>} */ (
+        db.prepare("SELECT * FROM symbols ORDER BY id").all()
+      );
+    expect(symbols).toHaveLength(2);
+    expect(symbols[0]).toMatchObject({
+      first_commit_seq: 1,
+      last_commit_seq: 2,
+    });
+    expect(symbols[1]).toMatchObject({
+      first_commit_seq: 3,
+      last_commit_seq: null,
+    });
+    expect(db.prepare("SELECT COUNT(*) AS c FROM lineage_edges").get()).toEqual(
+      {
+        c: 0,
+      },
+    );
+  });
+
+  it("tracks net changes across first-parent merge commits", async () => {
+    const { repo, db } = setupFixture(
+      "strata-lineage-merge-",
+      buildMergeCommitFixture,
+    );
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const versions =
+      /** @type {Array<{ symbol_id: number, qualified_name: string, commit_seq: number }>} */ (
+        db
+          .prepare(
+            "SELECT symbol_id, qualified_name, commit_seq FROM symbol_versions ORDER BY commit_seq",
+          )
+          .all()
+      );
+    expect(versions).toHaveLength(2);
+    expect(versions[0].symbol_id).toBe(versions[1].symbol_id);
+    expect(versions.map((v) => v.qualified_name)).toEqual([
+      "fetchItem",
+      "loadItem",
+    ]);
+  });
+
+  it("produces identical tables across interrupted checkpoint/resume and uninterrupted runs", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-resume-"));
+    const dbFull = openDatabase(":memory:");
+    const dbResumed = openDatabase(":memory:");
+    resources.push({ repo, db: dbFull }, { repo, db: dbResumed });
+
+    buildRenamesAndMovesFixture(repo);
+    const config = parseConfig({ pipeline: { batchCommits: 2 } });
+
+    await indexRepository(dbFull, repo, config);
+    buildLineage(dbFull, config);
+
+    await indexRepository(dbResumed, repo, config);
+    const firstHalf = buildLineage(dbResumed, config, { stopAfterSeq: 2 });
+    expect(firstHalf.lastSeq).toBe(2);
+    expect(firstHalf.commitsProcessed).toBe(2);
+
+    const secondHalf = buildLineage(dbResumed, config);
+    expect(secondHalf.lastSeq).toBe(4);
+    expect(secondHalf.commitsProcessed).toBe(2);
+
+    expect(dumpLineageTables(dbResumed)).toEqual(dumpLineageTables(dbFull));
+  });
+
+  it("supports incremental commits and rebuilds when lineage config changes", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-incr-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write(
+      "app.js",
+      "export function runJob(n) {\n  const val = n + 1;\n  return val * 2;\n}\n",
+    );
+    builder.commit("c1");
+
+    const config1 = parseConfig({});
+    await indexRepository(db, repo, config1);
+    const first = buildLineage(db, config1);
+    expect(first.commitsProcessed).toBe(1);
+
+    builder.write(
+      "app.js",
+      "export function executeJob(n) {\n  const val = n + 1;\n  return val * 2;\n}\n",
+    );
+    builder.commit("c2");
+
+    await indexRepository(db, repo, config1);
+    const incremental = buildLineage(db, config1);
+    expect(incremental.commitsProcessed).toBe(1);
+    expect(incremental.rebuilt).toBe(false);
+    expect(getLineageStats(db).symbols).toBe(1);
+
+    // Changing similarity threshold triggers lineage rebuild without re-parsing blobs
+    const config2 = parseConfig({ lineage: { similarityThreshold: 0.75 } });
+    const rebuilt = buildLineage(db, config2);
+    expect(rebuilt.rebuilt).toBe(true);
+    expect(rebuilt.commitsProcessed).toBe(2);
+    expect(getLineageStats(db).symbols).toBe(1);
+  });
+
+  it("falls back to tiers 1 and 2 and records an issue when candidate pairs exceed limit", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-limit-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write(
+      "many.js",
+      [
+        "export function alpha(x) { return x + 1 + 2; }",
+        "export function beta(x) { return x + 3 + 4; }",
+        "export function gamma(x) { return x + 5 + 6; }",
+      ].join("\n") + "\n",
+    );
+    builder.commit("c1");
+
+    builder.write(
+      "many.js",
+      [
+        "export function alpha2(x) { return x + 1 + 2 + 0; }",
+        "export function beta2(x) { return x + 3 + 4 + 0; }",
+        "export function gamma2(x) { return x + 5 + 6 + 0; }",
+      ].join("\n") + "\n",
+    );
+    builder.commit("c2");
+
+    const config = parseConfig({ limits: { maxCandidatePairsPerFile: 2 } });
+    await indexRepository(db, repo, config);
+    const result = buildLineage(db, config);
+
+    expect(result.issueCount).toBe(1);
+    const issue = db
+      .prepare("SELECT kind, path FROM index_issues WHERE stage = 'lineage'")
+      .get();
+    expect(issue).toEqual({
+      kind: "candidate_limit_exceeded",
+      path: "many.js",
+    });
+  });
+
+  it("preserves last good symbol set on failed blobs and continues across skipped commits", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-degrade-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("core.js", "export function stable() { return 42; }\n");
+    builder.commit("c1");
+
+    builder.write("core.js", "export function stable() { return 43; }\n");
+    const c2 = builder.commit("c2");
+
+    builder.write("core.js", "export function stable() { return 44; }\n");
+    builder.commit("c3");
+
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+
+    // Simulate a failed parse for commit 2's blob
+    const c2Blob = /** @type {{ new_blob: string }} */ (
+      db
+        .prepare("SELECT new_blob FROM file_changes WHERE commit_oid = ?")
+        .get(c2)
+    ).new_blob;
+    db.prepare(
+      "UPDATE blob_symbols SET status = 'failed', symbols_json = NULL WHERE blob_oid = ?",
+    ).run(c2Blob);
+
+    buildLineage(db, config);
+
+    const symbols = db.prepare("SELECT id, last_commit_seq FROM symbols").all();
+    // Should still be 1 continuous symbol, never deleted at c2!
+    expect(symbols).toEqual([{ id: 1, last_commit_seq: null }]);
+    const issue = db
+      .prepare("SELECT kind FROM index_issues WHERE stage = 'lineage'")
+      .get();
+    expect(issue).toEqual({ kind: "unparseable_blob_preserved_state" });
+  });
+
+  it("resolves innermost symbol at location and walks bounded history with cycle guard", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-query-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write(
+      "svc.js",
+      [
+        "export class Service {",
+        "  handle(req, ctx) {",
+        "    if (!req || !req.id) return null;",
+        "    const user = ctx.users.get(req.id);",
+        "    if (!user) return null;",
+        "    return { id: req.id, role: user.role };",
+        "  }",
+        "}",
+      ].join("\n") + "\n",
+    );
+    const c1 = builder.commit("c1");
+
+    builder.write(
+      "svc.js",
+      [
+        "export class Service {",
+        "  process(req, ctx) {",
+        "    if (!req || !req.id) return null;",
+        "    const user = ctx.users.get(req.id);",
+        "    if (!user) return null;",
+        "    return { id: req.id, role: user.role, active: true };",
+        "  }",
+        "}",
+      ].join("\n") + "\n",
+    );
+    builder.commit("c2");
+
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    // At HEAD, line 3 is inside both Service and Service.process -> innermost is Service.process
+    const headResolved = resolveSymbolAtLocation(db, {
+      path: "svc.js",
+      line: 3,
+    });
+    expect(headResolved.symbol?.qualifiedName).toBe("Service.process");
+    expect(headResolved.matches.map((m) => m.qualifiedName)).toEqual([
+      "Service.process",
+      "Service",
+    ]);
+
+    // At c1, line 3 resolves to Service.handle
+    const c1Resolved = resolveSymbolAtLocation(db, {
+      path: "svc.js",
+      line: 3,
+      commitOid: c1,
+    });
+    expect(c1Resolved.symbol?.qualifiedName).toBe("Service.handle");
+    expect(c1Resolved.symbol?.symbolId).toBe(headResolved.symbol?.symbolId);
+
+    const symbolId = headResolved.symbol?.symbolId;
+    if (symbolId === undefined) throw new Error("Expected resolved symbol");
+    const history = getSymbolHistory(db, symbolId, {
+      maxDepth: 50,
+    });
+    expect(history?.versions).toHaveLength(2);
+    expect(history?.edges).toHaveLength(1);
+    expect(history?.edges[0].type).toBe("renamed");
+  });
+
+  it("preserves lineage continuity across too_many_files skipped commits", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-toomany-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("a.js", "export function keepAlive() { return 1; }\n");
+    builder.commit("c1");
+
+    // Exceed maxFilesPerCommitForSymbols = 2
+    builder.write("a.js", "export function keepAlive() { return 2; }\n");
+    builder.write("b.js", "export const b = 1;\n");
+    builder.write("c.js", "export const c = 1;\n");
+    builder.commit("c2 mass commit");
+
+    builder.write("a.js", "export function keepAlive() { return 3; }\n");
+    builder.commit("c3");
+
+    const config = parseConfig({ limits: { maxFilesPerCommitForSymbols: 2 } });
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const versions =
+      /** @type {Array<{ symbol_id: number, commit_seq: number }>} */ (
+        db
+          .prepare(
+            "SELECT symbol_id, commit_seq FROM symbol_versions WHERE qualified_name = 'keepAlive' ORDER BY commit_seq",
+          )
+          .all()
+      );
+    expect(versions).toHaveLength(2);
+    expect(versions[0].symbol_id).toBe(versions[1].symbol_id);
+    expect(versions.map((v) => v.commit_seq)).toEqual([1, 3]);
+  });
+
+  it("detects absorb merges and exercises LSH candidate bucketing on large files", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-absorb-lsh-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    const builder = new FixtureRepoBuilder(repo);
+    // 35 functions -> 35 * 35 = 1225 > 1000 LSH threshold when unmatched, plus absorb merge pair
+    const bulkFuncsV1 = Array.from(
+      { length: 35 },
+      (_, idx) =>
+        `export function fn_${idx}(v) { const x = v + ${idx}; return x * 2 + ${idx}; }`,
+    );
+    builder.write(
+      "bulk.js",
+      [
+        ...bulkFuncsV1,
+        "export function normalizeKey(raw) {",
+        "  const trimmed = raw.trim().toLowerCase();",
+        "  return trimmed.replace(/\\s+/g, '-');",
+        "}",
+        "export function lookupEntry(map, raw) {",
+        "  const key = normalizeKey(raw);",
+        "  return map.get(key) ?? null;",
+        "}",
+      ].join("\n") + "\n",
+    );
+    builder.commit("c1");
+
+    const bulkFuncsV2 = Array.from(
+      { length: 35 },
+      (_, idx) =>
+        `export function fnRenamed_${idx}(v) { const x = v + ${idx}; const y = x * 2 + ${idx}; return y; }`,
+    );
+    builder.write(
+      "bulk.js",
+      [
+        ...bulkFuncsV2,
+        "export function lookupEntry(map, raw) {",
+        "  const trimmed = raw.trim().toLowerCase();",
+        "  const key = trimmed.replace(/\\s+/g, '-');",
+        "  return map.get(key) ?? null;",
+        "}",
+      ].join("\n") + "\n",
+    );
+    builder.commit("c2");
+
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const absorbMerge = db
+      .prepare(
+        `
+        SELECT src.qualified_name AS from_name, dst.qualified_name AS to_name, e.type
+        FROM lineage_edges e
+        JOIN symbol_versions src ON src.id = e.from_version
+        JOIN symbol_versions dst ON dst.id = e.to_version
+        WHERE src.qualified_name = 'normalizeKey'
+      `,
+      )
+      .all();
+    expect(absorbMerge).toEqual([
+      { from_name: "normalizeKey", to_name: "lookupEntry", type: "merged" },
+    ]);
+  });
+
+  it("enforces maxDepth and cycle guard in recursive symbol history queries", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-cycleguard-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("loop.js", "export function step(x) { return x + 1; }\n");
+    builder.commit("c1");
+    builder.write("loop.js", "export function step(x) { return x + 2; }\n");
+    builder.commit("c2");
+    builder.write("loop.js", "export function step(x) { return x + 3; }\n");
+    builder.commit("c3");
+
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const versions = /** @type {Array<{ id: number, symbol_id: number }>} */ (
+      db
+        .prepare(
+          "SELECT id, symbol_id FROM symbol_versions ORDER BY commit_seq",
+        )
+        .all()
+    );
+    // Inject a synthetic cycle in lineage_edges to verify the recursive CTE cycle guard terminates safely
+    db.prepare(
+      "INSERT INTO lineage_edges (from_version, to_version, type, score, reason) VALUES (?, ?, 'modified', 1.0, 'synthetic cycle')",
+    ).run(versions[2].id, versions[0].id);
+
+    const boundedDepth1 = getSymbolHistory(db, versions[0].symbol_id, {
+      maxDepth: 1,
+    });
+    expect(boundedDepth1?.edges.length).toBeGreaterThanOrEqual(1);
+    expect(boundedDepth1?.edges.every((edge) => edge.depth <= 1)).toBe(true);
+
+    const fullGuarded = getSymbolHistory(db, versions[0].symbol_id, {
+      maxDepth: 50,
+    });
+    expect(fullGuarded?.edges.length).toBe(3);
+  });
+});

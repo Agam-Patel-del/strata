@@ -1,0 +1,864 @@
+{
+  "name": "modular-core",
+  "headOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+  "transitions": [
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "validateInput0"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "checkInput0"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "transformRecord0"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "transformRecord0"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "summarizeBatch0"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "summarizeBatch0"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "validateInput1"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "checkInput1"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "transformRecord1"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "transformRecord1"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "summarizeBatch1"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "summarizeBatch1"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "validateInput2"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "checkInput2"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "transformRecord2"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "transformRecord2"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "summarizeBatch2"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "summarizeBatch2"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "validateInput3"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "checkInput3"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "transformRecord3"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "transformRecord3"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "summarizeBatch3"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "summarizeBatch3"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "validateInput4"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "checkInput4"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "transformRecord4"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "transformRecord4"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "summarizeBatch4"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "summarizeBatch4"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "validateInput5"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "checkInput5"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "transformRecord5"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "transformRecord5"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "summarizeBatch5"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "summarizeBatch5"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "validateInput6"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "checkInput6"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "transformRecord6"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "transformRecord6"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "summarizeBatch6"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "summarizeBatch6"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "validateInput7"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "checkInput7"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "transformRecord7"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "transformRecord7"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "1db9389a74c9e1ce01554e648b81f16220ff2992",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "summarizeBatch7"
+      },
+      "to": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "summarizeBatch7"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "checkInput0"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-0/validators.js",
+        "qualifiedName": "checkInput0"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "checkInput1"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-1/validators.js",
+        "qualifiedName": "checkInput1"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "checkInput2"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-2/validators.js",
+        "qualifiedName": "checkInput2"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "checkInput3"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-3/validators.js",
+        "qualifiedName": "checkInput3"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "checkInput4"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-4/validators.js",
+        "qualifiedName": "checkInput4"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "checkInput5"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-5/validators.js",
+        "qualifiedName": "checkInput5"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "checkInput6"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-6/validators.js",
+        "qualifiedName": "checkInput6"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "checkInput7"
+      },
+      "to": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-7/validators.js",
+        "qualifiedName": "checkInput7"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-0/validators.js",
+        "qualifiedName": "checkInput0"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-0.js",
+        "qualifiedName": "checkInput0"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-1/validators.js",
+        "qualifiedName": "checkInput1"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-1.js",
+        "qualifiedName": "checkInput1"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-2/validators.js",
+        "qualifiedName": "checkInput2"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-2.js",
+        "qualifiedName": "checkInput2"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-3/validators.js",
+        "qualifiedName": "checkInput3"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-3.js",
+        "qualifiedName": "checkInput3"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-4/validators.js",
+        "qualifiedName": "checkInput4"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-4.js",
+        "qualifiedName": "checkInput4"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-5/validators.js",
+        "qualifiedName": "checkInput5"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-5.js",
+        "qualifiedName": "checkInput5"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-6/validators.js",
+        "qualifiedName": "checkInput6"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-6.js",
+        "qualifiedName": "checkInput6"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "1eba466ae77cc4eb03baf559a64d0f11c545dc7b",
+        "path": "src/mod-7/validators.js",
+        "qualifiedName": "checkInput7"
+      },
+      "to": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-7.js",
+        "qualifiedName": "checkInput7"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "summarizeBatch0"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "sumScores0"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "summarizeBatch0"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "countActive0"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "summarizeBatch1"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "sumScores1"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "summarizeBatch1"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "countActive1"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "summarizeBatch2"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "sumScores2"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "summarizeBatch2"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "countActive2"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "summarizeBatch3"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "sumScores3"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "summarizeBatch3"
+      },
+      "to": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "countActive3"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "sumScores0"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "summarizeBatch0"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "countActive0"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "summarizeBatch0"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "sumScores1"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "summarizeBatch1"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "countActive1"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "summarizeBatch1"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "sumScores2"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "summarizeBatch2"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "countActive2"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "summarizeBatch2"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "sumScores3"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "summarizeBatch3"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f095d0a2daf33798ba1431bdef6f2baa61af3c36",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "countActive3"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "summarizeBatch3"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-0/handlers.js",
+        "qualifiedName": "transformRecord0"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-0.js",
+        "qualifiedName": "normalizeRecord0"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-1/handlers.js",
+        "qualifiedName": "transformRecord1"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-1.js",
+        "qualifiedName": "normalizeRecord1"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-2/handlers.js",
+        "qualifiedName": "transformRecord2"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-2.js",
+        "qualifiedName": "normalizeRecord2"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-3/handlers.js",
+        "qualifiedName": "transformRecord3"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-3.js",
+        "qualifiedName": "normalizeRecord3"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-4/handlers.js",
+        "qualifiedName": "transformRecord4"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-4.js",
+        "qualifiedName": "normalizeRecord4"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-5/handlers.js",
+        "qualifiedName": "transformRecord5"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-5.js",
+        "qualifiedName": "normalizeRecord5"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-6/handlers.js",
+        "qualifiedName": "transformRecord6"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-6.js",
+        "qualifiedName": "normalizeRecord6"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "2eaafe571450b92fed82e412d84834b2baa3c886",
+        "path": "src/mod-7/handlers.js",
+        "qualifiedName": "transformRecord7"
+      },
+      "to": {
+        "commitOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+        "path": "src/transforms/record-7.js",
+        "qualifiedName": "normalizeRecord7"
+      },
+      "type": "moved"
+    }
+  ],
+  "nonLinks": [
+    {
+      "from": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-6.js",
+        "qualifiedName": "checkInput6"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/validators/mod-6.js",
+        "qualifiedName": "checkInput6"
+      }
+    },
+    {
+      "from": {
+        "commitOid": "c1e297c7bd0a3e0713f6ddd551536f47e1bee859",
+        "path": "src/validators/mod-7.js",
+        "qualifiedName": "checkInput7"
+      },
+      "to": {
+        "commitOid": "3814aa5b00af551fe71cc663af6a8813d9e1fe3a",
+        "path": "src/validators/mod-7.js",
+        "qualifiedName": "checkInput7"
+      }
+    }
+  ]
+}

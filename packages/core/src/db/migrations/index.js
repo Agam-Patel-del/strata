@@ -1,6 +1,7 @@
 // @ts-check
 
 import { up as initialSchema } from "./001-initial-schema.js";
+import { up as lineageStateSchema } from "./002-lineage-state.js";
 
 /**
  * @typedef {{ version: number, name: string, up: (db: import("better-sqlite3").Database) => void }} Migration
@@ -9,4 +10,5 @@ import { up as initialSchema } from "./001-initial-schema.js";
 /** @type {Migration[]} */
 export const migrations = [
   { version: 1, name: "initial-schema", up: initialSchema },
+  { version: 2, name: "lineage-state", up: lineageStateSchema },
 ];

@@ -13,7 +13,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check \"README.md\" \"package.json\" \"pnpm-workspace.yaml\" \"jsconfig.json\" \"eslint.config.js\" \".prettierrc.json\" \"packages/**/*.json\" \"packages/**/*.js\"",
-    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
+    "eval": "node eval/run.js --no-write"
   },
   "devDependencies": {
     "@eslint/js": "^9.28.0",

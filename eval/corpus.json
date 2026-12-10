@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "repos": [
+    {
+      "name": "small-lib",
+      "headOid": "ae35085cd4fa19c173acb240556b67adcebe7260",
+      "groundTruthFile": "ground-truth/small-lib.json",
+      "transitionCount": 20,
+      "nonLinkCount": 1
+    },
+    {
+      "name": "mid-app",
+      "headOid": "e8628a3f514599f6a6acabc530ddecfaf47e215e",
+      "groundTruthFile": "ground-truth/mid-app.json",
+      "transitionCount": 13,
+      "nonLinkCount": 1
+    },
+    {
+      "name": "ts-refactor",
+      "headOid": "f0cfa02918670ec1be967733ad9cc6da5da30149",
+      "groundTruthFile": "ground-truth/ts-refactor.json",
+      "transitionCount": 13,
+      "nonLinkCount": 0
+    },
+    {
+      "name": "modular-core",
+      "headOid": "314bd64c37b2d95e69fed389aeeacfad4c6e1ccf",
+      "groundTruthFile": "ground-truth/modular-core.json",
+      "transitionCount": 64,
+      "nonLinkCount": 2
+    }
+  ]
+}

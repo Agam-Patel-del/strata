@@ -13,7 +13,7 @@ const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
  * @param {string} path
  * @returns {"tsx"|null}
  */
-function languageForPath(path) {
+export function languageForPath(path) {
   const extension = path.toLowerCase().split(".").at(-1);
   return ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"].includes(
     extension ?? "",
@@ -27,7 +27,7 @@ function languageForPath(path) {
  * @param {string} path
  * @param {string[]} patterns
  */
-function isExcluded(path, patterns) {
+export function isExcluded(path, patterns) {
   const normalizedPath = path.replaceAll("\\", "/");
   if (
     normalizedPath

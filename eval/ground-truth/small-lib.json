@@ -1,0 +1,280 @@
+{
+  "name": "small-lib",
+  "headOid": "ae35085cd4fa19c173acb240556b67adcebe7260",
+  "transitions": [
+    {
+      "from": {
+        "commitOid": "97b3d927105cd8fea7561e8d612df613f699b778",
+        "path": "src/math.js",
+        "qualifiedName": "clampValue"
+      },
+      "to": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/math.js",
+        "qualifiedName": "clampNumber"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "97b3d927105cd8fea7561e8d612df613f699b778",
+        "path": "src/math.js",
+        "qualifiedName": "roundTo"
+      },
+      "to": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/math.js",
+        "qualifiedName": "roundDecimal"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "97b3d927105cd8fea7561e8d612df613f699b778",
+        "path": "src/math.js",
+        "qualifiedName": "lerp"
+      },
+      "to": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/math.js",
+        "qualifiedName": "lerp"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "97b3d927105cd8fea7561e8d612df613f699b778",
+        "path": "src/strings.js",
+        "qualifiedName": "slugify"
+      },
+      "to": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/strings.js",
+        "qualifiedName": "slugify"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "97b3d927105cd8fea7561e8d612df613f699b778",
+        "path": "src/strings.js",
+        "qualifiedName": "truncateText"
+      },
+      "to": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/strings.js",
+        "qualifiedName": "shortenText"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/strings.js",
+        "qualifiedName": "slugify"
+      },
+      "to": {
+        "commitOid": "4c058c1bfa0f4e9191f12716859379cf0653468e",
+        "path": "src/formatting.js",
+        "qualifiedName": "slugify"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "97b3d927105cd8fea7561e8d612df613f699b778",
+        "path": "src/strings.js",
+        "qualifiedName": "titleCase"
+      },
+      "to": {
+        "commitOid": "4c058c1bfa0f4e9191f12716859379cf0653468e",
+        "path": "src/formatting.js",
+        "qualifiedName": "toTitleCase"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "97b3d927105cd8fea7561e8d612df613f699b778",
+        "path": "src/strings.js",
+        "qualifiedName": "<anon@titleCase:1>"
+      },
+      "to": {
+        "commitOid": "4c058c1bfa0f4e9191f12716859379cf0653468e",
+        "path": "src/formatting.js",
+        "qualifiedName": "<anon@toTitleCase.mapped:1>"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/math.js",
+        "qualifiedName": "clampNumber"
+      },
+      "to": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/numeric/math.js",
+        "qualifiedName": "clampNumber"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/math.js",
+        "qualifiedName": "roundDecimal"
+      },
+      "to": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/numeric/math.js",
+        "qualifiedName": "roundDecimal"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/math.js",
+        "qualifiedName": "lerp"
+      },
+      "to": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/numeric/math.js",
+        "qualifiedName": "lerp"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "4c058c1bfa0f4e9191f12716859379cf0653468e",
+        "path": "src/validate.js",
+        "qualifiedName": "validatePayload"
+      },
+      "to": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/validate.js",
+        "qualifiedName": "checkRequiredFields"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "4c058c1bfa0f4e9191f12716859379cf0653468e",
+        "path": "src/validate.js",
+        "qualifiedName": "<anon@validatePayload:1>"
+      },
+      "to": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/validate.js",
+        "qualifiedName": "<anon@checkRequiredFields:1>"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "4c058c1bfa0f4e9191f12716859379cf0653468e",
+        "path": "src/validate.js",
+        "qualifiedName": "validatePayload"
+      },
+      "to": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/validate.js",
+        "qualifiedName": "checkMaxLengths"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "2c88a48fbbde244544b445086e25ef302f6f724d",
+        "path": "src/strings.js",
+        "qualifiedName": "parseLeftTag"
+      },
+      "to": {
+        "commitOid": "e8aa86dec27aa7522091c50daa98ff32a9261a88",
+        "path": "src/strings.js",
+        "qualifiedName": "parseTaggedLine"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "2c88a48fbbde244544b445086e25ef302f6f724d",
+        "path": "src/strings.js",
+        "qualifiedName": "parseRightValue"
+      },
+      "to": {
+        "commitOid": "e8aa86dec27aa7522091c50daa98ff32a9261a88",
+        "path": "src/strings.js",
+        "qualifiedName": "parseTaggedLine"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/numeric/math.js",
+        "qualifiedName": "clampNumber"
+      },
+      "to": {
+        "commitOid": "e8aa86dec27aa7522091c50daa98ff32a9261a88",
+        "path": "src/numeric/math.js",
+        "qualifiedName": "clampNumber"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/validate.js",
+        "qualifiedName": "checkRequiredFields"
+      },
+      "to": {
+        "commitOid": "ae35085cd4fa19c173acb240556b67adcebe7260",
+        "path": "src/validate.js",
+        "qualifiedName": "checkRequiredFields"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/validate.js",
+        "qualifiedName": "checkRequiredFields"
+      },
+      "to": {
+        "commitOid": "ae35085cd4fa19c173acb240556b67adcebe7260",
+        "path": "src/rules.js",
+        "qualifiedName": "normalizeRequiredList"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "9d1114e6f1c48f671eb1fae9edfe588d5cc676f4",
+        "path": "src/validate.js",
+        "qualifiedName": "checkMaxLengths"
+      },
+      "to": {
+        "commitOid": "ae35085cd4fa19c173acb240556b67adcebe7260",
+        "path": "src/rules.js",
+        "qualifiedName": "checkMaxLengths"
+      },
+      "type": "moved"
+    }
+  ],
+  "nonLinks": [
+    {
+      "from": {
+        "commitOid": "dffb2bc6904aa21c2961291b3328b4db223a1c13",
+        "path": "src/strings.js",
+        "qualifiedName": "shortenText"
+      },
+      "to": {
+        "commitOid": "e8aa86dec27aa7522091c50daa98ff32a9261a88",
+        "path": "src/strings.js",
+        "qualifiedName": "shortenText"
+      }
+    }
+  ]
+}

@@ -40,11 +40,15 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 4 — Symbol identity and lineage (M3)
 
+**Status: Complete**
+
 **Build:** Implement the checkpointed current-symbol state and tiered matching for unchanged/modified symbols, identical bodies, similarity, file/cross-file moves, splits, and merges. Persist scored, reasoned lineage edges deterministically.
 
 **Review together:** Candidate generation and limits, each matching tier, identity inheritance, checkpoint/resume, and edge evidence.
 
 **Exit check:** Deterministic fixtures cover edits, renames, moves, splits, merges, and delete/re-add; evaluation reports precision/recall/F1 and rename/move results against the baseline.
+
+**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and all Vitest tests (including deterministic fixtures, checkpoint/resume equivalence, candidate-limit fallback, failed-blob preservation, recursive CTE cycle guard/depth bounds, and evaluation assertions). `pnpm eval` across 4 pinned synthetic corpus repos (110 labeled transitions, 57 rename/move transitions) reports overall Precision 1.000 / Recall 0.991 / F1 0.995 and Rename/Move Precision 1.000 / Recall 0.982 / F1 0.991, beating `git log -L` (overall recall 0.782, rename/move recall 0.614) and `git log --follow` (overall recall 0.809, rename/move recall 0.632) with 0 delete/re-add false links.
 
 ## Stage 5 — Change analysis and evaluation (M4)
 

@@ -1,0 +1,189 @@
+{
+  "name": "mid-app",
+  "headOid": "e8628a3f514599f6a6acabc530ddecfaf47e215e",
+  "transitions": [
+    {
+      "from": {
+        "commitOid": "68a41e8d326d75f96958edc5ff936219694346bc",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService"
+      },
+      "to": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "68a41e8d326d75f96958edc5ff936219694346bc",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService.findUser"
+      },
+      "to": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService.getUserById"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "68a41e8d326d75f96958edc5ff936219694346bc",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService.createUser"
+      },
+      "to": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService.createUser"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "68a41e8d326d75f96958edc5ff936219694346bc",
+        "path": "src/auth/token.js",
+        "qualifiedName": "signPayload"
+      },
+      "to": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/auth/token.js",
+        "qualifiedName": "signPayload"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/auth/token.js",
+        "qualifiedName": "signPayload"
+      },
+      "to": {
+        "commitOid": "04754a83dd93fa3c74a1a5b8cb42f42aefb4187c",
+        "path": "src/security/jwt.js",
+        "qualifiedName": "encodeToken"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "68a41e8d326d75f96958edc5ff936219694346bc",
+        "path": "src/auth/token.js",
+        "qualifiedName": "verifyToken"
+      },
+      "to": {
+        "commitOid": "04754a83dd93fa3c74a1a5b8cb42f42aefb4187c",
+        "path": "src/security/jwt.js",
+        "qualifiedName": "verifyToken"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService"
+      },
+      "to": {
+        "commitOid": "f5cdb99b5e3824c0b201c3ab8febd0b12eeb77f5",
+        "path": "src/domain/user-service.js",
+        "qualifiedName": "UserService"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "68a41e8d326d75f96958edc5ff936219694346bc",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService.constructor"
+      },
+      "to": {
+        "commitOid": "f5cdb99b5e3824c0b201c3ab8febd0b12eeb77f5",
+        "path": "src/domain/user-service.js",
+        "qualifiedName": "UserService.constructor"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService.getUserById"
+      },
+      "to": {
+        "commitOid": "f5cdb99b5e3824c0b201c3ab8febd0b12eeb77f5",
+        "path": "src/domain/user-service.js",
+        "qualifiedName": "UserService.getUserById"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "cb9d2f37f154eee3c1024a6c4b7765230ca86609",
+        "path": "src/services/user-service.js",
+        "qualifiedName": "UserService.createUser"
+      },
+      "to": {
+        "commitOid": "f5cdb99b5e3824c0b201c3ab8febd0b12eeb77f5",
+        "path": "src/domain/user-service.js",
+        "qualifiedName": "UserService.createUser"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "cfa640254c09085382767f183fa5ba705f7866bc",
+        "path": "src/http/handler.js",
+        "qualifiedName": "handleRequest"
+      },
+      "to": {
+        "commitOid": "f5cdb99b5e3824c0b201c3ab8febd0b12eeb77f5",
+        "path": "src/http/handler.js",
+        "qualifiedName": "handleRequest"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "cfa640254c09085382767f183fa5ba705f7866bc",
+        "path": "src/http/handler.js",
+        "qualifiedName": "sanitizeHeaders"
+      },
+      "to": {
+        "commitOid": "f5cdb99b5e3824c0b201c3ab8febd0b12eeb77f5",
+        "path": "src/http/handler.js",
+        "qualifiedName": "handleRequest"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "04754a83dd93fa3c74a1a5b8cb42f42aefb4187c",
+        "path": "src/security/jwt.js",
+        "qualifiedName": "encodeToken"
+      },
+      "to": {
+        "commitOid": "030ccbfd846c9cf9b3d1aa955f46e1548d200647",
+        "path": "src/security/jwt.js",
+        "qualifiedName": "mintJwt"
+      },
+      "type": "renamed"
+    }
+  ],
+  "nonLinks": [
+    {
+      "from": {
+        "commitOid": "d91d0bde350507099f536c1ea3ae32f786e06ef7",
+        "path": "src/http/status.js",
+        "qualifiedName": "healthCheck"
+      },
+      "to": {
+        "commitOid": "e8628a3f514599f6a6acabc530ddecfaf47e215e",
+        "path": "src/http/status.js",
+        "qualifiedName": "healthCheck"
+      }
+    }
+  ]
+}

@@ -1,0 +1,176 @@
+{
+  "name": "ts-refactor",
+  "headOid": "f0cfa02918670ec1be967733ad9cc6da5da30149",
+  "transitions": [
+    {
+      "from": {
+        "commitOid": "61fc86cb02d2e42be8ac2cbb6036a749bfb7f165",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache"
+      },
+      "to": {
+        "commitOid": "f6370f5f53aeb451658e05855d594153fe9e7b15",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "61fc86cb02d2e42be8ac2cbb6036a749bfb7f165",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache.getValue"
+      },
+      "to": {
+        "commitOid": "f6370f5f53aeb451658e05855d594153fe9e7b15",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache.readItem"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "61fc86cb02d2e42be8ac2cbb6036a749bfb7f165",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache.setValue"
+      },
+      "to": {
+        "commitOid": "f6370f5f53aeb451658e05855d594153fe9e7b15",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache.writeItem"
+      },
+      "type": "renamed"
+    },
+    {
+      "from": {
+        "commitOid": "61fc86cb02d2e42be8ac2cbb6036a749bfb7f165",
+        "path": "src/query.ts",
+        "qualifiedName": "buildFilter"
+      },
+      "to": {
+        "commitOid": "f6370f5f53aeb451658e05855d594153fe9e7b15",
+        "path": "src/filter-builder.ts",
+        "qualifiedName": "formatFilter"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "61fc86cb02d2e42be8ac2cbb6036a749bfb7f165",
+        "path": "src/query.ts",
+        "qualifiedName": "<anon@buildFilter:1>"
+      },
+      "to": {
+        "commitOid": "f6370f5f53aeb451658e05855d594153fe9e7b15",
+        "path": "src/filter-builder.ts",
+        "qualifiedName": "<anon@formatFilter:1>"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "61fc86cb02d2e42be8ac2cbb6036a749bfb7f165",
+        "path": "src/query.ts",
+        "qualifiedName": "parseFilterQuery"
+      },
+      "to": {
+        "commitOid": "23ba779ab354cfb3996f5162c27cfeb28d91a773",
+        "path": "src/search/parser.ts",
+        "qualifiedName": "parseFilterQuery"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "61fc86cb02d2e42be8ac2cbb6036a749bfb7f165",
+        "path": "src/query.ts",
+        "qualifiedName": "<anon@parseFilterQuery.parts:1>"
+      },
+      "to": {
+        "commitOid": "23ba779ab354cfb3996f5162c27cfeb28d91a773",
+        "path": "src/search/parser.ts",
+        "qualifiedName": "<anon@parseFilterQuery.parts:1>"
+      },
+      "type": "moved"
+    },
+    {
+      "from": {
+        "commitOid": "d553451be956b318f7db5879ec697f9ca5925f9d",
+        "path": "src/engine.ts",
+        "qualifiedName": "evaluateRules"
+      },
+      "to": {
+        "commitOid": "dc60af6d8caf711ee2a15fa5fb00259a808b20ed",
+        "path": "src/engine.ts",
+        "qualifiedName": "scoreContent"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "d553451be956b318f7db5879ec697f9ca5925f9d",
+        "path": "src/engine.ts",
+        "qualifiedName": "evaluateRules"
+      },
+      "to": {
+        "commitOid": "dc60af6d8caf711ee2a15fa5fb00259a808b20ed",
+        "path": "src/engine.ts",
+        "qualifiedName": "scoreTrust"
+      },
+      "type": "split"
+    },
+    {
+      "from": {
+        "commitOid": "dc60af6d8caf711ee2a15fa5fb00259a808b20ed",
+        "path": "src/engine.ts",
+        "qualifiedName": "scoreContent"
+      },
+      "to": {
+        "commitOid": "f0cfa02918670ec1be967733ad9cc6da5da30149",
+        "path": "src/engine.ts",
+        "qualifiedName": "computeDocumentScore"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "dc60af6d8caf711ee2a15fa5fb00259a808b20ed",
+        "path": "src/engine.ts",
+        "qualifiedName": "scoreTrust"
+      },
+      "to": {
+        "commitOid": "f0cfa02918670ec1be967733ad9cc6da5da30149",
+        "path": "src/engine.ts",
+        "qualifiedName": "computeDocumentScore"
+      },
+      "type": "merged"
+    },
+    {
+      "from": {
+        "commitOid": "f6370f5f53aeb451658e05855d594153fe9e7b15",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache"
+      },
+      "to": {
+        "commitOid": "f0cfa02918670ec1be967733ad9cc6da5da30149",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache"
+      },
+      "type": "modified"
+    },
+    {
+      "from": {
+        "commitOid": "f6370f5f53aeb451658e05855d594153fe9e7b15",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache.readItem"
+      },
+      "to": {
+        "commitOid": "f0cfa02918670ec1be967733ad9cc6da5da30149",
+        "path": "src/cache.ts",
+        "qualifiedName": "MemoryCache.readItem"
+      },
+      "type": "modified"
+    }
+  ],
+  "nonLinks": []
+}
