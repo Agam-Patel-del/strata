@@ -1,0 +1,76 @@
+// @ts-check
+
+import { z } from "zod";
+
+const positiveInteger = z.number().int().positive();
+
+export const configSchema = z
+  .object({
+    history: z
+      .object({
+        mode: z.enum(["first-parent", "full"]).default("first-parent"),
+        since: z.string().nullable().default(null),
+        renameThreshold: z.number().int().min(0).max(100).default(50),
+      })
+      .default({}),
+    limits: z
+      .object({
+        maxBlobBytes: positiveInteger.default(1_048_576),
+        maxFilesPerCommitForSymbols: positiveInteger.default(300),
+        maxFilesPerCommitForCochange: positiveInteger.default(30),
+        parseTimeoutMs: positiveInteger.default(5_000),
+        gitInactivityTimeoutMs: positiveInteger.default(60_000),
+        maxCandidatePairsPerFile: positiveInteger.default(200_000),
+      })
+      .default({}),
+    pipeline: z
+      .object({
+        workers: z.union([z.literal("auto"), positiveInteger]).default("auto"),
+        queueCapacity: positiveInteger.default(2_000),
+        batchCommits: positiveInteger.default(500),
+        workerRecycleAfter: positiveInteger.default(5_000),
+      })
+      .default({}),
+    lineage: z
+      .object({
+        similarityThreshold: z.number().min(0).max(1).default(0.7),
+        weights: z
+          .object({
+            body: z.number().min(0).max(1).default(0.6),
+            signature: z.number().min(0).max(1).default(0.2),
+            position: z.number().min(0).max(1).default(0.1),
+            context: z.number().min(0).max(1).default(0.1),
+          })
+          .default({}),
+      })
+      .default({}),
+    cochange: z
+      .object({
+        recencyHalfLifeDays: positiveInteger.default(365),
+        minSupport: positiveInteger.default(3),
+      })
+      .default({}),
+    exclude: z
+      .array(z.string().min(1))
+      .default([
+        "node_modules/**",
+        "dist/**",
+        "build/**",
+        "**/*.min.js",
+        "**/package-lock.json",
+      ]),
+  })
+  .strict();
+
+/**
+ * @typedef {z.infer<typeof configSchema>} StrataConfig
+ */
+
+/**
+ * Parse and validate user-supplied configuration, applying documented defaults.
+ * @param {unknown} input
+ * @returns {StrataConfig}
+ */
+export function parseConfig(input) {
+  return configSchema.parse(input);
+}

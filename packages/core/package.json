@@ -1,0 +1,17 @@
+{
+  "name": "@strata/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./config": "./src/config/index.js",
+    "./db": "./src/db/index.js",
+    "./logger": "./src/logger.js"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.2.0",
+    "pino": "^9.7.0",
+    "zod": "^3.25.67"
+  }
+}

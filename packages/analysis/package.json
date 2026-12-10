@@ -1,0 +1,9 @@
+{
+  "name": "@strata/analysis",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@strata/lineage": "workspace:*"
+  }
+}
