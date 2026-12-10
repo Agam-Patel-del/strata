@@ -13,16 +13,25 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   indexRepository,
+  indexSymbols,
   openDatabase,
   parseConfig,
 } from "../packages/core/src/index.js";
-import { buildLineage } from "../packages/lineage/src/index.js";
+import {
+  buildLineage,
+  resolveSymbolAtLocation,
+} from "../packages/lineage/src/index.js";
+import {
+  analyzeRepository,
+  getSuspectsForSymbol,
+} from "../packages/analysis/src/index.js";
 import {
   buildMidAppRepo,
   buildModularCoreRepo,
   buildSmallLibRepo,
   buildTsRefactorRepo,
 } from "./builders.js";
+import { ANALYSIS_BUILDERS } from "./suspect-builders.js";
 
 const evalDir = dirname(fileURLToPath(import.meta.url));
 const corpusPath = join(evalDir, "corpus.json");
@@ -495,13 +504,197 @@ export async function runEvaluation(options = {}) {
   return report;
 }
 
+/**
+ * Run the M4 analysis evaluation (classification, co-change exclusions, SZZ, top-k suspect hit rates).
+ * @param {{ writeResult?: boolean, printTable?: boolean }} [options]
+ */
+export async function runAnalysisEvaluation(options = {}) {
+  const config = parseConfig({ cochange: { minSupport: 2 } });
+  const tempRoot = mkdtempSync(join(tmpdir(), "strata-eval-m4-"));
+
+  let totalSuspectCases = 0;
+  let top1Hits = 0;
+  let top3Hits = 0;
+  let top5Hits = 0;
+  let totalSuspectRows = 0;
+  let suspectsWithEvidence = 0;
+  let suspectsLabeledSuspect = 0;
+  let decoyRank1Violations = 0;
+
+  let classTotal = 0;
+  let classCorrect = 0;
+  let excludedTotal = 0;
+  let excludedMatched = 0;
+
+  /** @type {Array<object>} */
+  const repoReports = [];
+
+  try {
+    for (const [name, builder] of Object.entries(ANALYSIS_BUILDERS)) {
+      const repoPath = join(tempRoot, name);
+      const gt = builder(repoPath);
+      const db = openDatabase(":memory:");
+
+      try {
+        await indexRepository(db, repoPath, config);
+        await indexSymbols(db, repoPath, config);
+        buildLineage(db, config);
+        const analysis = await analyzeRepository(db, repoPath, config);
+
+        // 1. Classification checks
+        let repoClassCorrect = 0;
+        for (const cCase of gt.classificationCases) {
+          classTotal += 1;
+          const row = /** @type {{ change_class: string|null }|undefined} */ (
+            db
+              .prepare(
+                `
+                  SELECT change_class FROM symbol_versions
+                  WHERE commit_oid = ? AND path = ? AND qualified_name = ?
+                  LIMIT 1
+                `,
+              )
+              .get(cCase.commitOid, cCase.path, cCase.qualifiedName)
+          );
+          if (row && row.change_class === cCase.expectedClass) {
+            classCorrect += 1;
+            repoClassCorrect += 1;
+          }
+        }
+
+        // 2. Co-change mass-change exclusion checks
+        excludedTotal += gt.excludedCommits.length;
+        if (gt.excludedCommits.length > 0) {
+          excludedMatched += Math.min(
+            gt.excludedCommits.length,
+            analysis.cochange.excludedMassChange +
+              analysis.cochange.excludedTooManyFiles,
+          );
+        }
+
+        // 3. Suspect top-k hit rate + evidence/label invariants
+        let repoTop1 = 0;
+        for (const sCase of gt.suspectCases) {
+          totalSuspectCases += 1;
+          const resolved = resolveSymbolAtLocation(db, {
+            path: sCase.path,
+            line: sCase.line,
+          });
+          if (!resolved.symbol) continue;
+
+          const result = getSuspectsForSymbol(db, resolved.symbol.symbolId);
+          for (const s of result.suspects) {
+            totalSuspectRows += 1;
+            if (s.label === "suspect") suspectsLabeledSuspect += 1;
+            if (Array.isArray(s.evidence) && s.evidence.length > 0) {
+              suspectsWithEvidence += 1;
+            }
+          }
+
+          const rankIdx = result.suspects.findIndex(
+            (s) => s.commitOid === sCase.bugIntroducingOid,
+          );
+          if (rankIdx === 0) {
+            top1Hits += 1;
+            repoTop1 += 1;
+          }
+          if (rankIdx >= 0 && rankIdx < 3) top3Hits += 1;
+          if (rankIdx >= 0 && rankIdx < 5) top5Hits += 1;
+
+          if (
+            result.suspects[0] &&
+            sCase.decoyOids.includes(result.suspects[0].commitOid)
+          ) {
+            decoyRank1Violations += 1;
+          }
+        }
+
+        repoReports.push({
+          name: gt.name,
+          headOid: gt.headOid,
+          suspectCases: gt.suspectCases.length,
+          top1Hits: repoTop1,
+          classificationAccuracy:
+            gt.classificationCases.length > 0
+              ? repoClassCorrect / gt.classificationCases.length
+              : 1,
+        });
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+
+  const report = {
+    milestone: "M4",
+    suspectCases: totalSuspectCases,
+    hitRate: {
+      top1: totalSuspectCases > 0 ? top1Hits / totalSuspectCases : 0,
+      top3: totalSuspectCases > 0 ? top3Hits / totalSuspectCases : 0,
+      top5: totalSuspectCases > 0 ? top5Hits / totalSuspectCases : 0,
+    },
+    invariants: {
+      totalSuspectRows,
+      suspectsWithEvidence,
+      suspectsLabeledSuspect,
+      decoyRank1Violations,
+    },
+    classification: {
+      total: classTotal,
+      correct: classCorrect,
+      accuracy: classTotal > 0 ? classCorrect / classTotal : 1,
+    },
+    cochangeExclusions: {
+      expected: excludedTotal,
+      excluded: excludedMatched,
+    },
+    repos: repoReports,
+  };
+
+  if (options.writeResult) {
+    mkdirSync(resultsDir, { recursive: true });
+    writeFileSync(
+      join(resultsDir, "baseline-m4.json"),
+      JSON.stringify(report, null, 2) + "\n",
+      "utf8",
+    );
+  }
+
+  if (options.printTable) {
+    console.log(
+      `Strata Analysis Evaluation (${totalSuspectCases} suspect cases, ${classTotal} classification cases):`,
+    );
+    console.log(
+      `  Suspect Hit Rate: Top-1=${report.hitRate.top1.toFixed(3)} Top-3=${report.hitRate.top3.toFixed(3)} Top-5=${report.hitRate.top5.toFixed(3)}`,
+    );
+    console.log(
+      `  Suspect Labels  : ${suspectsLabeledSuspect}/${totalSuspectRows} labeled 'suspect', ${suspectsWithEvidence}/${totalSuspectRows} with evidence`,
+    );
+    console.log(
+      `  Classification  : ${classCorrect}/${classTotal} (${(report.classification.accuracy * 100).toFixed(1)}%)`,
+    );
+    console.log(
+      `  Mass Exclusions : ${excludedMatched}/${excludedTotal} excluded from co-change`,
+    );
+  }
+
+  return report;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = new Set(process.argv.slice(2));
   if (args.has("--write-ground-truth")) {
     writePinnedGroundTruth();
   }
+  const writeResult = args.has("--write-result") || !args.has("--no-write");
   await runEvaluation({
-    writeResult: args.has("--write-result") || !args.has("--no-write"),
+    writeResult,
+    printTable: true,
+  });
+  await runAnalysisEvaluation({
+    writeResult,
     printTable: true,
   });
 }

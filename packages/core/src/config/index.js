@@ -50,6 +50,26 @@ export const configSchema = z
         minSupport: positiveInteger.default(3),
       })
       .default({}),
+    analysis: z
+      .object({
+        bugFixKeywords: z
+          .array(z.string().min(1))
+          .default([
+            "fix",
+            "fixes",
+            "fixed",
+            "bug",
+            "regression",
+            "hotfix",
+            "patch",
+            "defect",
+            "crash",
+          ]),
+        cochangeMaxSymbolsPerCommit: positiveInteger.default(100),
+        szzMaxBlameLinesPerHunk: positiveInteger.default(200),
+        szzMaxFixCommits: positiveInteger.default(2_000),
+      })
+      .default({}),
     exclude: z
       .array(z.string().min(1))
       .default([

@@ -1,0 +1,47 @@
+{
+  "milestone": "M4",
+  "suspectCases": 3,
+  "hitRate": {
+    "top1": 1,
+    "top3": 1,
+    "top5": 1
+  },
+  "invariants": {
+    "totalSuspectRows": 10,
+    "suspectsWithEvidence": 10,
+    "suspectsLabeledSuspect": 10,
+    "decoyRank1Violations": 0
+  },
+  "classification": {
+    "total": 7,
+    "correct": 7,
+    "accuracy": 1
+  },
+  "cochangeExclusions": {
+    "expected": 1,
+    "excluded": 1
+  },
+  "repos": [
+    {
+      "name": "szz-pricing",
+      "headOid": "b1224ac4a31541bca11e18f8f34935b63b82233a",
+      "suspectCases": 1,
+      "top1Hits": 1,
+      "classificationAccuracy": 1
+    },
+    {
+      "name": "szz-rename-chain",
+      "headOid": "8a65e3609c437d8ae6fb50e045be9bd337af2141",
+      "suspectCases": 1,
+      "top1Hits": 1,
+      "classificationAccuracy": 1
+    },
+    {
+      "name": "szz-signature-decoy",
+      "headOid": "d3874f197156bb3e32f4e085b17f0a312db66301",
+      "suspectCases": 1,
+      "top1Hits": 1,
+      "classificationAccuracy": 1
+    }
+  ]
+}

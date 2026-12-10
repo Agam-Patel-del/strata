@@ -2,7 +2,7 @@
 
 > Reconstruct the story of a codebase: how every function, class and module came to be what it is.
 
-Git tells you *what changed*. Strata tells you *how the architecture evolved*: select a symbol and see when it was born, who changed its behavior, which refactors shaped it, what changed alongside it, and which commits are likely suspects for a regression.
+Git tells you _what changed_. Strata tells you _how the architecture evolved_: select a symbol and see when it was born, who changed its behavior, which refactors shaped it, what changed alongside it, and which commits are likely suspects for a regression.
 
 This file is the source of truth for the project. Humans and coding agents must read it before changing anything. If code and this document disagree, fix one of them in the same change.
 
@@ -11,6 +11,7 @@ This file is the source of truth for the project. Humans and coding agents must 
 ## 1. Goals and non-goals
 
 ### Goals
+
 1. **Accurate symbol lineage.** Track a function/method/class across edits, renames, moves, splits and merges, with a measured precision/recall.
 2. **Explainable output.** Every relationship Strata reports (lineage edge, co-change link, regression suspect) carries the evidence that produced it.
 3. **Never crash, never hang on large repos.** Bounded memory, bounded time per unit of work, resumable indexing, graceful degradation. A repo with 500k commits must index to completion on a laptop.
@@ -18,6 +19,7 @@ This file is the source of truth for the project. Humans and coding agents must 
 5. **Honest analysis.** Correlation is never presented as causation (see section 9).
 
 ### Non-goals (for v1)
+
 - Multi-language support beyond TypeScript/JavaScript (designed for, built later).
 - Hosting/SaaS, auth, multi-user features.
 - Real-time watching of working-tree changes.
@@ -31,7 +33,7 @@ These are invariants. Violating one is a bug, even if tests pass.
 
 1. **Stream everything.** Never load full git history, a full diff, or a full file list into memory. Process commit-by-commit through async iterators with backpressure.
 2. **Never use `child_process.exec`/`execSync` for git.** Use `spawn` with streamed stdout. `exec` has a `maxBuffer` and will crash on large output.
-3. **Every unit of work is bounded.** Per-blob size cap, per-file parse timeout, per-commit file cap, per-query time limit. Over-limit work is *skipped and recorded*, never fatal.
+3. **Every unit of work is bounded.** Per-blob size cap, per-file parse timeout, per-commit file cap, per-query time limit. Over-limit work is _skipped and recorded_, never fatal.
 4. **One bad input must never kill the run.** Unparseable file, binary blob, corrupt object, weird encoding, submodule, LFS pointer: catch, log structured warning, record in `index_issues`, continue.
 5. **Indexing is resumable and idempotent.** Progress is checkpointed. Re-running after a crash or Ctrl-C continues from the last checkpoint and produces identical results.
 6. **Determinism.** Same repo + same config + same version = byte-identical index. No dependence on iteration order of hash maps, timestamps, or thread scheduling. Sort before writing.
@@ -44,23 +46,24 @@ These are invariants. Violating one is a bug, even if tests pass.
 
 ## 3. Tech stack
 
-| Concern | Choice | Why |
-|---|---|---|
-| Runtime | Node.js 20+ LTS, ESM only | Stable worker_threads, fetch, test runner |
-| Language | Plain JavaScript (ESM) + JSDoc type comments, checked with `// @ts-check` | No build step, easy to learn; JSDoc still gives editor autocomplete and catches type mistakes |
-| Package manager | pnpm workspaces | Monorepo, fast installs |
-| Git access | Git CLI via `spawn` (+ one long-lived `git cat-file --batch`) | Robust, fast, no libgit2 build pain |
-| Storage | SQLite via `better-sqlite3`, WAL mode | Zero setup, single-file index per repo, recursive CTEs for lineage |
-| Parsing | `web-tree-sitter` (WASM grammars) | Error-tolerant, fast, handles broken historical files |
-| Parallelism | `worker_threads` via `piscina` | Parsing is CPU-bound |
-| API | Express + zod validation | Familiar, simple; zod validates request inputs |
-| CLI | `commander` | Standard |
-| UI | React + Vite, visx/d3 (timeline), Cytoscape.js or Sigma.js (graphs), Monaco diff | Rich visualization |
-| Tests | Vitest | Fast, works with plain JS |
-| Logging | `pino` (JSON logs) | Structured, low overhead |
-| Lint/format | ESLint + Prettier | Consistency |
+| Concern         | Choice                                                                           | Why                                                                                           |
+| --------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Runtime         | Node.js 20+ LTS, ESM only                                                        | Stable worker_threads, fetch, test runner                                                     |
+| Language        | Plain JavaScript (ESM) + JSDoc type comments, checked with `// @ts-check`        | No build step, easy to learn; JSDoc still gives editor autocomplete and catches type mistakes |
+| Package manager | pnpm workspaces                                                                  | Monorepo, fast installs                                                                       |
+| Git access      | Git CLI via `spawn` (+ one long-lived `git cat-file --batch`)                    | Robust, fast, no libgit2 build pain                                                           |
+| Storage         | SQLite via `better-sqlite3`, WAL mode                                            | Zero setup, single-file index per repo, recursive CTEs for lineage                            |
+| Parsing         | `web-tree-sitter` (WASM grammars)                                                | Error-tolerant, fast, handles broken historical files                                         |
+| Parallelism     | `worker_threads` via `piscina`                                                   | Parsing is CPU-bound                                                                          |
+| API             | Express + zod validation                                                         | Familiar, simple; zod validates request inputs                                                |
+| CLI             | `commander`                                                                      | Standard                                                                                      |
+| UI              | React + Vite, visx/d3 (timeline), Cytoscape.js or Sigma.js (graphs), Monaco diff | Rich visualization                                                                            |
+| Tests           | Vitest                                                                           | Fast, works with plain JS                                                                     |
+| Logging         | `pino` (JSON logs)                                                               | Structured, low overhead                                                                      |
+| Lint/format     | ESLint + Prettier                                                                | Consistency                                                                                   |
 
 ### Required system dependencies
+
 - Git >= 2.30 on PATH.
 - No other system dependencies.
 
@@ -203,6 +206,7 @@ CREATE INDEX idx_fc_path   ON file_changes(path);
 ```
 
 Rules:
+
 - All writes go through **batched transactions** (e.g. 500 commits or 50k rows per transaction). Never one transaction per row.
 - Use **prepared statements** created once.
 - Schema changes go through numbered migrations. Bumping `extractor_version` invalidates `blob_symbols` cache entries automatically (they are keyed by it).
@@ -221,6 +225,7 @@ git log --topo-order --first-parent? --raw -z --no-abbrev -M -C? \
 ```
 
 Requirements:
+
 - Parse the byte stream incrementally with a small state machine; never `split` the whole output.
 - Default to **first-parent** history for lineage; make it a config option (`history.mode: first-parent | full`).
 - For merge commits, diff against the first parent by default; configurable.
@@ -262,6 +267,7 @@ For each commit in `seq` order, for each changed file, compare old-blob symbols 
 Each edge stores `score` and a `reason` string such as `"body similarity 0.91, same signature, moved a.ts -> b.ts"`.
 
 Performance notes:
+
 - Candidate generation must avoid O(n²) on large files: bucket by kind, pre-filter by token-count ratio and sketch overlap, then score only the survivors.
 - Cap candidate pairs per file (config), and fall back to tiers 1 and 2 only when exceeded (record an issue).
 - Maintain an in-memory **"current symbol state" map per path** that advances commit by commit and is checkpointed to disk, so lineage never needs to rebuild state from scratch after a restart.
@@ -274,6 +280,7 @@ Performance notes:
 - **Regression suspects:** see section 9.
 
 ### Stage 5: Query API
+
 See section 12.
 
 ---
@@ -283,6 +290,7 @@ See section 12.
 This section is a checklist. Every item must be implemented and have a test or benchmark.
 
 ### Memory
+
 - Pipeline queues have fixed capacity (default: 2,000 commits between stages; 64 in-flight parse jobs per worker). Producers `await` when full.
 - Run Node with a configured heap (`--max-old-space-size`, default 4096) and monitor `process.memoryUsage()` every N seconds. When heap use exceeds 80 percent of the limit: pause the producer, flush DB batches, trigger worker recycling, resume. If it still stays high, fail with a clear, resumable error instead of an OOM crash.
 - No unbounded `Map`/`Set`/array that grows with repo size, except explicitly budgeted structures (e.g. the current symbol state map), each with a size metric.
@@ -290,31 +298,37 @@ This section is a checklist. Every item must be implemented and have a test or b
 - Co-change mining uses **streaming aggregation to SQLite** (or external-memory counting in chunks), never an in-memory pair map over the full history.
 
 ### Time and hangs
+
 - Every external call has a timeout: git inactivity timeout, per-parse timeout, per-commit time budget, per-API-query time budget.
 - Long-running stages emit progress heartbeats (commits/sec, ETA, RSS). A stage with no heartbeat for a configured period is considered stuck and aborted with diagnostics.
 
 ### Failure isolation
+
 - Per-file, per-blob and per-commit try/catch boundaries. Failures become `index_issues` rows. A summary of issues is printed at the end of every run.
 - Worker crash (OOM/exception/timeout) is caught by the pool: the job is marked failed and the worker is replaced. The run continues.
 - Corrupt or missing objects (`git cat-file` reports `missing`) are recorded and skipped.
 - Text decoding: decode as UTF-8 with replacement; never throw on bad bytes.
 
 ### Resumability
+
 - Checkpoint after every committed DB batch: `meta.last_indexed_oid` and `commits.seq`. All stage outputs for `seq <= checkpoint` are durable.
 - On startup, detect a partial run and resume from the checkpoint. Writes are idempotent (`INSERT OR IGNORE` / upserts keyed by natural keys).
 - Handle `SIGINT`/`SIGTERM`: stop producers, drain in-flight work, flush the final batch, write the checkpoint, exit 0.
 - **Incremental indexing:** a run with a new `HEAD` indexes only commits after `last_indexed_oid`. If history was rewritten (force-push, rebase), detect the divergence (`last_indexed_oid` not an ancestor of HEAD) and either reindex from the merge base or require `--reindex`, with a clear message.
 
 ### SQLite specifics
+
 - WAL mode, `synchronous=NORMAL`, large `cache_size`, `temp_store=MEMORY` for builds. Batched transactions. Create secondary indexes **after** bulk loading where beneficial.
 - Open the DB read-only for the API server; the indexer is the only writer.
 - Run `PRAGMA optimize` and `ANALYZE` after indexing.
 - Recursive CTE lineage queries must have a depth limit and a cycle guard.
 
 ### Input hazards to explicitly test
+
 Huge files (10 MB+ generated code), minified bundles, 100k-file commits, 1,000-parent octopus merges, filenames with spaces/newlines/unicode, CRLF, BOMs, empty repo, single-commit repo, shallow clone, repo with submodules, repo with LFS, detached HEAD, bare repo, repo path with spaces, Windows paths, files that flip between file and directory.
 
 ### Degradation policy
+
 When limits are hit, degrade in this order and always report it: (1) skip the file, (2) skip the commit's symbol indexing, keeping file-level data, (3) reduce lineage to tiers 1 and 2, (4) abort with a resumable error. Never silently produce wrong results; the UI shows a "partial data" badge where issues touch a symbol's history.
 
 ---
@@ -333,6 +347,7 @@ Strata never claims causation from correlation.
 ## 10. Product surface
 
 ### CLI (build this first)
+
 ```
 strata index <repo> [--db path] [--since <rev>] [--history first-parent|full] [--workers N] [--reindex]
 strata status <repo>                         # index health, issues summary
@@ -343,9 +358,11 @@ strata bisect <repo> --good <rev> --bad <rev> --cmd "<test command>"
 strata serve <repo>                          # start API + UI
 strata eval                                  # run the evaluation harness
 ```
+
 Every command supports `--json`. Exit codes are meaningful. Progress goes to stderr; results to stdout.
 
 ### HTTP API (Express, zod-validated)
+
 - `GET /api/symbol?path=&line=&commit=` resolve a selection to a symbol
 - `GET /api/symbol/:id/history?cursor=&limit=` paginated
 - `GET /api/symbol/:id/cochange`
@@ -357,6 +374,7 @@ Every command supports `--json`. Exit codes are meaningful. Progress goes to std
 All list endpoints are **paginated** (cursor-based). All responses have a hard size cap. Queries have a time budget and return `partial: true` rather than hang.
 
 ### Web UI (build last)
+
 - **Symbol timeline:** commits as marks, colored by change class, filterable by author and class. Click opens a symbol-only diff (Monaco diff). Virtualize rendering for long histories.
 - **Co-change graph:** Cytoscape.js/Sigma.js; node cap with "show more" (never render 50k nodes).
 - **Dependency explorer:** import graph with a time slider.
@@ -370,16 +388,19 @@ All list endpoints are **paginated** (cursor-based). All responses have a hard s
 Quality is a deliverable, not a hope.
 
 ### Ground truth
+
 - Hand-label lineage for **~100+ symbols across 3 to 4 real repos** of different sizes/styles (e.g. a small library, a mid-size app, a large framework). Cover: simple edits, renames, in-file moves, cross-file moves, splits, merges, reformat-only commits, delete-and-readd.
 - Store as `eval/ground-truth/<repo>.json` with pinned commit SHAs so results are reproducible.
 
 ### Metrics
+
 - Lineage edge **precision / recall / F1**, broken down by edge type.
 - Rename/move detection accuracy specifically.
 - Baselines to beat and report: `git log -L`, `git log --follow` (file level), plain `git blame`.
 - Regression suspects: on repos with known bug-introducing commits (SZZ datasets or hand-picked), report hit rate at top-1, top-3, top-5.
 
 ### Process
+
 - `strata eval` prints a table and writes `eval/results/<timestamp>.json`.
 - Threshold and weight changes must include before/after metrics in the PR description.
 - CI fails if F1 on the eval corpus drops by more than a set tolerance versus the stored baseline.
@@ -400,15 +421,15 @@ Quality is a deliverable, not a hope.
 
 ## 13. Performance targets
 
-| Metric | Target |
-|---|---|
-| Index throughput | >= 100k commits in under 15 minutes on an 8-core laptop (TS/JS repo) |
-| Peak RSS while indexing | < 2 GB regardless of repo size (default config) |
-| Symbol history query | p95 < 200 ms at 100k commits |
-| Co-change query | p95 < 300 ms |
-| Incremental index (100 new commits) | < 10 s |
-| DB size | track ratio to repo size; report in benchmarks |
-| Crash rate on eval/bench corpus | 0 |
+| Metric                              | Target                                                               |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| Index throughput                    | >= 100k commits in under 15 minutes on an 8-core laptop (TS/JS repo) |
+| Peak RSS while indexing             | < 2 GB regardless of repo size (default config)                      |
+| Symbol history query                | p95 < 200 ms at 100k commits                                         |
+| Co-change query                     | p95 < 300 ms                                                         |
+| Incremental index (100 new commits) | < 10 s                                                               |
+| DB size                             | track ratio to repo size; report in benchmarks                       |
+| Crash rate on eval/bench corpus     | 0                                                                    |
 
 Profile with `--cpu-prof`, `clinic`, and `0x`. Optimize only after measuring.
 
@@ -429,10 +450,29 @@ Profile with `--cpu-prof`, `clinic`, and `0x`. Optimize only after measuring.
     "gitInactivityTimeoutMs": 60000,
     "maxCandidatePairsPerFile": 200000
   },
-  "pipeline": { "workers": "auto", "queueCapacity": 2000, "batchCommits": 500, "workerRecycleAfter": 5000 },
-  "lineage": { "similarityThreshold": 0.7, "weights": { "body": 0.6, "signature": 0.2, "position": 0.1, "context": 0.1 } },
+  "pipeline": {
+    "workers": "auto",
+    "queueCapacity": 2000,
+    "batchCommits": 500,
+    "workerRecycleAfter": 5000
+  },
+  "lineage": {
+    "similarityThreshold": 0.7,
+    "weights": {
+      "body": 0.6,
+      "signature": 0.2,
+      "position": 0.1,
+      "context": 0.1
+    }
+  },
   "cochange": { "recencyHalfLifeDays": 365, "minSupport": 3 },
-  "exclude": ["node_modules/**", "dist/**", "build/**", "**/*.min.js", "**/package-lock.json"]
+  "exclude": [
+    "node_modules/**",
+    "dist/**",
+    "build/**",
+    "**/*.min.js",
+    "**/package-lock.json"
+  ]
 }
 ```
 
@@ -445,25 +485,25 @@ The config hash is stored in `meta`; changing lineage-affecting config triggers 
 Each milestone is done only when its acceptance criteria pass.
 
 **M1: History extractor.** Streamed `git log` parser, `commits` and `file_changes` tables, resumable.
-*Accept:* indexes `facebook/react` history with peak RSS < 500 MB; kill/resume gives identical DB; fixture tests for weird filenames and merges pass.
+_Accept:_ indexes `facebook/react` history with peak RSS < 500 MB; kill/resume gives identical DB; fixture tests for weird filenames and merges pass.
 
 **M2: Symbol indexer.** cat-file batch client, worker pool, tree-sitter TS/JS extraction, three hashes, blob cache.
-*Accept:* no WASM memory growth over a 50k-blob run; parse failures recorded not fatal; second run is nearly all cache hits.
+_Accept:_ no WASM memory growth over a 50k-blob run; parse failures recorded not fatal; second run is nearly all cache hits.
 
 **M3: Lineage.** Tiered matcher, edges with reasons, checkpointed state.
-*Accept:* eval F1 baseline recorded; beats `git log -L` on rename/move recall; deterministic output.
+_Accept:_ eval F1 baseline recorded; beats `git log -L` on rename/move recall; deterministic output.
 
 **M4: Analysis.** Change classes, co-change, refactor attribution, SZZ suspects.
-*Accept:* co-change excludes mass commits; every suspect has evidence; top-k hit rates reported.
+_Accept:_ co-change excludes mass commits; every suspect has evidence; top-k hit rates reported.
 
 **M5: CLI + API.** All commands and endpoints, pagination, time budgets.
-*Accept:* p95 query targets met on the 100k-commit benchmark.
+_Accept:_ p95 query targets met on the 100k-commit benchmark.
 
 **M6: UI.** Timeline, diff, graphs, evidence panel.
-*Accept:* smooth with 10k-commit symbol history (virtualized); graphs capped and responsive.
+_Accept:_ smooth with 10k-commit symbol history (virtualized); graphs capped and responsive.
 
 **M7: Hardening.** Full fault-injection suite, large-repo benchmarks, incremental indexing, history-rewrite detection.
-*Accept:* zero crashes across the bench corpus; documented degradation behavior.
+_Accept:_ zero crashes across the bench corpus; documented degradation behavior.
 
 **M8 (stretch):** more languages via tree-sitter queries, VS Code extension, `bisect` integration polish.
 

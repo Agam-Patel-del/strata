@@ -52,11 +52,15 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 5 — Change analysis and evaluation (M4)
 
+**Status: Complete**
+
 **Build:** Add change classification, bounded co-change aggregation, refactor attribution, SZZ-based regression suspects with evidence, and the reproducible evaluation corpus/runner.
 
 **Review together:** Classification rules, co-change exclusions and confidence, suspect evidence and wording, and before/after metrics for heuristic changes.
 
 **Exit check:** Mass changes are excluded as specified; every suspect includes evidence and is labeled as a suspect; evaluation and top-k suspect metrics are reproducible and reported.
+
+**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including analysis unit/integration tests, checkpoint/resume equivalence, and M4 evaluation assertions). `pnpm eval` reports M3 Lineage F1 0.995 (no regression) and M4 Analysis: Classification 7/7 (100.0%), Mass Exclusions 1/1, Suspect Labels 10/10 labeled `suspect` with evidence, and Suspect Hit Rate Top-1 1.000 / Top-3 1.000 / Top-5 1.000 across the 3 deterministic suspect repos (`eval/results/baseline-m4.json`).
 
 ## Stage 6 — CLI and query API (M5)
 

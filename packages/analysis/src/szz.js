@@ -1,0 +1,684 @@
+// @ts-check
+
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { isMassFormatOrRenameCommit } from "./cochange.js";
+
+const MAX_GIT_OUTPUT_BYTES = 2 * 1024 * 1024;
+const COMMIT_CHUNK_SIZE = 200;
+
+/**
+ * Compute deterministic config hash for SZZ settings.
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @returns {string}
+ */
+function computeSzzConfigHash(config) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        bugFixKeywords: config.analysis.bugFixKeywords,
+        szzMaxBlameLinesPerHunk: config.analysis.szzMaxBlameLinesPerHunk,
+        szzMaxFixCommits: config.analysis.szzMaxFixCommits,
+      }),
+    )
+    .digest("hex");
+}
+
+/**
+ * Determine whether a commit message looks like a bug fix using configurable keywords and issue links.
+ * @param {string|null} message
+ * @param {string[]} keywords
+ * @returns {boolean}
+ */
+export function isBugFixCommit(message, keywords) {
+  if (!message) return false;
+  const escaped = keywords
+    .map((k) => k.trim())
+    .filter(Boolean)
+    .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (escaped.length > 0) {
+    const keywordRegex = new RegExp(`\\b(?:${escaped.join("|")})\\b`, "i");
+    if (keywordRegex.test(message)) return true;
+  }
+  return /(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|bug)\s*#?\d+/i.test(message);
+}
+
+/**
+ * Check if a diff line (without leading +/-) is whitespace-only or comment-only.
+ * @param {string} content
+ * @returns {boolean}
+ */
+export function isTrivialDiffLine(content) {
+  const trimmed = content.trim();
+  if (trimmed.length === 0) return true;
+  if (
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/*") ||
+    trimmed.startsWith("*/") ||
+    trimmed.startsWith("*")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Parse unified=0 git diff output into non-trivial deleted/modified line ranges in the parent commit.
+ * @param {string} diffText
+ * @returns {Array<{ oldPath: string, startLine: number, count: number }>}
+ */
+export function parseDiffDeletedRanges(diffText) {
+  /** @type {Array<{ oldPath: string, startLine: number, count: number }>} */
+  const ranges = [];
+  const lines = diffText.split(/\r?\n/);
+
+  /** @type {string|null} */
+  let currentOldPath = null;
+  /** @type {{ oldPath: string, startLine: number, count: number, hasNonTrivial: boolean }|null} */
+  let activeHunk = null;
+
+  const flushHunk = () => {
+    if (activeHunk && activeHunk.count > 0 && activeHunk.hasNonTrivial) {
+      ranges.push({
+        oldPath: activeHunk.oldPath,
+        startLine: activeHunk.startLine,
+        count: activeHunk.count,
+      });
+    }
+    activeHunk = null;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith("diff --git ")) {
+      flushHunk();
+      currentOldPath = null;
+      continue;
+    }
+    if (line.startsWith("rename from ")) {
+      currentOldPath = line.slice("rename from ".length).trim();
+      continue;
+    }
+    if (line.startsWith("--- ")) {
+      const raw = line.slice(4).trim();
+      if (raw === "/dev/null") {
+        currentOldPath = null;
+      } else if (raw.startsWith("a/")) {
+        currentOldPath = raw.slice(2);
+      } else {
+        currentOldPath = raw;
+      }
+      continue;
+    }
+    if (line.startsWith("@@ ")) {
+      flushHunk();
+      if (!currentOldPath) continue;
+      const match = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line);
+      if (!match) continue;
+      const startLine = Number.parseInt(match[1], 10);
+      const count = match[2] !== undefined ? Number.parseInt(match[2], 10) : 1;
+      if (count > 0 && startLine > 0) {
+        activeHunk = {
+          oldPath: currentOldPath,
+          startLine,
+          count,
+          hasNonTrivial: false,
+        };
+      }
+      continue;
+    }
+    if (activeHunk && line.startsWith("-") && !line.startsWith("---")) {
+      if (!isTrivialDiffLine(line.slice(1))) {
+        activeHunk.hasNonTrivial = true;
+      }
+    }
+  }
+  flushHunk();
+  return ranges;
+}
+
+/**
+ * Parse `git blame --porcelain` output into per-commit blamed line entries.
+ * @param {string} blameText
+ * @param {string} fallbackPath
+ * @returns {Array<{ commitOid: string, origPath: string, origLine: number }>}
+ */
+export function parsePorcelainBlame(blameText, fallbackPath) {
+  /** @type {Array<{ commitOid: string, origPath: string, origLine: number }>} */
+  const entries = [];
+  const lines = blameText.split(/\r?\n/);
+
+  /** @type {Map<string, string>} */
+  const commitPaths = new Map();
+  /** @type {string|null} */
+  let currentOid = null;
+  let currentOrigLine = 0;
+  let currentPath = fallbackPath;
+
+  for (const line of lines) {
+    const header = /^([0-9a-f]{40}) (\d+) (\d+)(?: \d+)?$/.exec(line);
+    if (header) {
+      currentOid = header[1];
+      currentOrigLine = Number.parseInt(header[2], 10);
+      currentPath = commitPaths.get(currentOid) ?? fallbackPath;
+      continue;
+    }
+    if (!currentOid) continue;
+    if (line.startsWith("filename ")) {
+      currentPath = line.slice("filename ".length).trim();
+      commitPaths.set(currentOid, currentPath);
+      continue;
+    }
+    if (line.startsWith("\t")) {
+      entries.push({
+        commitOid: currentOid,
+        origPath: currentPath,
+        origLine: currentOrigLine,
+      });
+      currentOid = null;
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * Run a bounded git command via spawn with inactivity timeout and output byte limit.
+ * @param {string} repoPath
+ * @param {string[]} args
+ * @param {number} timeoutMs
+ * @returns {Promise<{ exitCode: number, stdout: string, stderr: string, truncated: boolean, timedOut: boolean }>}
+ */
+function spawnGitBounded(repoPath, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, {
+      cwd: repoPath,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const chunks = /** @type {Buffer[]} */ ([]);
+    let totalBytes = 0;
+    let truncated = false;
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+
+    const resetTimer = () => {
+      timer.refresh();
+    };
+
+    child.stdout.on("data", (chunk) => {
+      resetTimer();
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (totalBytes < MAX_GIT_OUTPUT_BYTES) {
+        const remaining = MAX_GIT_OUTPUT_BYTES - totalBytes;
+        chunks.push(buf.length <= remaining ? buf : buf.subarray(0, remaining));
+        totalBytes += Math.min(buf.length, remaining);
+        if (buf.length > remaining) truncated = true;
+      } else {
+        truncated = true;
+      }
+    });
+
+    child.stderr.on("data", (chunk) => {
+      resetTimer();
+      if (stderr.length < 4096) {
+        stderr += chunk.toString("utf8");
+      }
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        resolve({
+          exitCode: code ?? 1,
+          stdout: Buffer.concat(chunks).toString("utf8"),
+          stderr: stderr.trim(),
+          truncated,
+          timedOut,
+        });
+      }
+    });
+  });
+}
+
+/**
+ * Run improved SZZ across bug-fix commits and persist candidate suspect links with evidence.
+ * @param {import("better-sqlite3").Database} db
+ * @param {string} repoPath
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @returns {Promise<{ fixCommitsScanned: number, linksCreated: number, filteredRefactors: number, issueCount: number, lastSeq: number }>}
+ */
+export async function runSzz(db, repoPath, config, options = {}) {
+  const configHash = computeSzzConfigHash(config);
+  const getMeta = db.prepare("SELECT value FROM meta WHERE key = ?");
+  const setMeta = db.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
+
+  const prevHash = /** @type {{ value: string }|undefined} */ (
+    getMeta.get("analysis_szz_config_hash")
+  )?.value;
+  const shouldRebuild =
+    Boolean(options.rebuild) ||
+    (prevHash !== undefined && prevHash !== configHash);
+
+  if (shouldRebuild) {
+    db.transaction(() => {
+      db.prepare("DELETE FROM szz_links").run();
+      db.prepare(
+        "DELETE FROM index_issues WHERE stage = 'analysis' AND kind LIKE 'szz_%'",
+      ).run();
+      db.prepare(
+        "DELETE FROM meta WHERE key IN ('analysis_szz_last_seq', 'analysis_szz_config_hash')",
+      ).run();
+    })();
+  }
+
+  const lastSeqRaw = /** @type {{ value: string }|undefined} */ (
+    getMeta.get("analysis_szz_last_seq")
+  )?.value;
+  let lastSeq = lastSeqRaw ? Number.parseInt(lastSeqRaw, 10) : 0;
+  const stopAfterSeq = options.stopAfterSeq ?? null;
+  const timeoutMs = config.limits.gitInactivityTimeoutMs;
+  const maxFixCommits = config.analysis.szzMaxFixCommits;
+  const maxBlameLines = config.analysis.szzMaxBlameLinesPerHunk;
+
+  const selectCommits = db.prepare(`
+    SELECT oid, seq, message, skipped_reason
+    FROM commits
+    WHERE seq > ? AND (? IS NULL OR seq <= ?)
+    ORDER BY seq ASC
+    LIMIT ?
+  `);
+  const selectFirstParent = db.prepare(
+    "SELECT parent_oid FROM commit_parents WHERE commit_oid = ? AND ord = 0",
+  );
+  const selectCommitByOid = db.prepare(
+    "SELECT oid, seq, file_count, skipped_reason FROM commits WHERE oid = ?",
+  );
+  const selectFileChangesForCommit = db.prepare(
+    "SELECT status, similarity FROM file_changes WHERE commit_oid = ? LIMIT 50",
+  );
+  const selectVersionsForCommit = db.prepare(
+    "SELECT symbol_id, change_class FROM symbol_versions WHERE commit_seq = ?",
+  );
+  const selectSymbolAtLine = db.prepare(`
+    SELECT sv.id, sv.symbol_id, sv.change_class, sv.normalized_hash
+    FROM symbol_versions sv
+    WHERE sv.commit_seq = ? AND sv.path = ? AND sv.start_line <= ? AND sv.end_line >= ?
+    ORDER BY (sv.end_line - sv.start_line) ASC, sv.id ASC
+    LIMIT 1
+  `);
+  const selectIncomingPriorNorm = db.prepare(`
+    SELECT p.normalized_hash
+    FROM lineage_edges e
+    JOIN symbol_versions p ON p.id = e.from_version
+    WHERE e.to_version = ?
+    LIMIT 1
+  `);
+  const insertSzzLink = db.prepare(`
+    INSERT INTO szz_links (
+      fix_commit_oid, fix_commit_seq, suspect_commit_oid, suspect_commit_seq,
+      symbol_id, path, blamed_lines, evidence_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(fix_commit_oid, suspect_commit_oid, path, COALESCE(symbol_id, 0))
+    DO UPDATE SET
+      blamed_lines = MAX(szz_links.blamed_lines, excluded.blamed_lines),
+      evidence_json = excluded.evidence_json
+  `);
+  const insertIssue = db.prepare(`
+    INSERT INTO index_issues (commit_oid, path, blob_oid, stage, kind, detail)
+    VALUES (?, ?, NULL, 'analysis', ?, ?)
+  `);
+
+  let fixCommitsScanned = 0;
+  let linksCreated = 0;
+  let filteredRefactors = 0;
+  let cursorSeq = lastSeq;
+
+  /** @type {Array<{ fixOid: string, fixSeq: number, suspectOid: string, suspectSeq: number, symbolId: number|null, path: string, blamedLines: number, evidenceJson: string }>} */
+  const pendingLinks = [];
+  /** @type {Array<{ oid: string, path: string|null, kind: string, detail: string }>} */
+  const pendingIssues = [];
+  let commitsInBatch = 0;
+  let batchMaxSeq = lastSeq;
+
+  const flushBatch = () => {
+    if (
+      commitsInBatch === 0 &&
+      pendingLinks.length === 0 &&
+      pendingIssues.length === 0
+    ) {
+      return;
+    }
+    db.transaction(() => {
+      for (const link of pendingLinks) {
+        const info = insertSzzLink.run(
+          link.fixOid,
+          link.fixSeq,
+          link.suspectOid,
+          link.suspectSeq,
+          link.symbolId,
+          link.path,
+          link.blamedLines,
+          link.evidenceJson,
+        );
+        linksCreated += info.changes;
+      }
+      for (const issue of pendingIssues) {
+        insertIssue.run(issue.oid, issue.path, issue.kind, issue.detail);
+      }
+      lastSeq = batchMaxSeq;
+      setMeta.run("analysis_szz_last_seq", String(lastSeq));
+      setMeta.run("analysis_szz_config_hash", configHash);
+    })();
+
+    pendingLinks.length = 0;
+    pendingIssues.length = 0;
+    commitsInBatch = 0;
+  };
+
+  while (fixCommitsScanned < maxFixCommits) {
+    const commits =
+      /** @type {Array<{ oid: string, seq: number, message: string|null, skipped_reason: string|null }>} */ (
+        selectCommits.all(
+          cursorSeq,
+          stopAfterSeq,
+          stopAfterSeq,
+          COMMIT_CHUNK_SIZE,
+        )
+      );
+    if (commits.length === 0) break;
+
+    for (const commit of commits) {
+      cursorSeq = commit.seq;
+      batchMaxSeq = commit.seq;
+      commitsInBatch += 1;
+
+      if (
+        commit.skipped_reason === null &&
+        isBugFixCommit(commit.message, config.analysis.bugFixKeywords)
+      ) {
+        fixCommitsScanned += 1;
+        const parentRow = /** @type {{ parent_oid: string }|undefined} */ (
+          selectFirstParent.get(commit.oid)
+        );
+        if (parentRow) {
+          let diffRes;
+          try {
+            diffRes = await spawnGitBounded(
+              repoPath,
+              [
+                "diff",
+                "--unified=0",
+                "--no-color",
+                "-M",
+                parentRow.parent_oid,
+                commit.oid,
+              ],
+              timeoutMs,
+            );
+          } catch (error) {
+            pendingIssues.push({
+              oid: commit.oid,
+              path: null,
+              kind: "szz_git_error",
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            diffRes = null;
+          }
+
+          if (diffRes) {
+            if (diffRes.timedOut || diffRes.exitCode !== 0) {
+              pendingIssues.push({
+                oid: commit.oid,
+                path: null,
+                kind: diffRes.timedOut ? "szz_timeout" : "szz_git_error",
+                detail:
+                  diffRes.stderr || `git diff exited with ${diffRes.exitCode}`,
+              });
+            } else {
+              const hunks = parseDiffDeletedRanges(diffRes.stdout);
+              /** @type {Map<string, { suspectOid: string, suspectSeq: number, symbolId: number|null, path: string, lines: number, origPaths: Set<string> }>} */
+              const linkAgg = new Map();
+
+              /**
+               * Blame a line range at `targetOid` and trace through filtered format/refactor commits up to `depth`.
+               * @param {string} targetOid
+               * @param {string} targetPath
+               * @param {number} startLine
+               * @param {number} endLine
+               * @param {number} depth
+               */
+              const blameRange = async (
+                targetOid,
+                targetPath,
+                startLine,
+                endLine,
+                depth,
+              ) => {
+                let blameRes;
+                try {
+                  blameRes = await spawnGitBounded(
+                    repoPath,
+                    [
+                      "blame",
+                      "-w",
+                      "--porcelain",
+                      "-M",
+                      "-C",
+                      `-L${startLine},${endLine}`,
+                      targetOid,
+                      "--",
+                      targetPath,
+                    ],
+                    timeoutMs,
+                  );
+                } catch (error) {
+                  pendingIssues.push({
+                    oid: commit.oid,
+                    path: targetPath,
+                    kind: "szz_git_error",
+                    detail:
+                      error instanceof Error ? error.message : String(error),
+                  });
+                  return;
+                }
+
+                if (blameRes.timedOut || blameRes.exitCode !== 0) {
+                  pendingIssues.push({
+                    oid: commit.oid,
+                    path: targetPath,
+                    kind: blameRes.timedOut ? "szz_timeout" : "szz_git_error",
+                    detail:
+                      blameRes.stderr ||
+                      `git blame exited with ${blameRes.exitCode}`,
+                  });
+                  return;
+                }
+
+                const blamed = parsePorcelainBlame(blameRes.stdout, targetPath);
+                for (const b of blamed) {
+                  const suspectCommit =
+                    /** @type {{ oid: string, seq: number, file_count: number, skipped_reason: string|null }|undefined} */ (
+                      selectCommitByOid.get(b.commitOid)
+                    );
+                  if (!suspectCommit || suspectCommit.skipped_reason !== null) {
+                    continue;
+                  }
+                  if (
+                    suspectCommit.file_count >
+                    config.limits.maxFilesPerCommitForSymbols
+                  ) {
+                    continue;
+                  }
+
+                  let isFiltered = false;
+                  const svList =
+                    /** @type {Array<{ symbol_id: number, change_class: string|null }>} */ (
+                      selectVersionsForCommit.all(suspectCommit.seq)
+                    );
+                  const fcList =
+                    /** @type {Array<{ status: string, similarity: number|null }>} */ (
+                      selectFileChangesForCommit.all(suspectCommit.oid)
+                    );
+                  if (isMassFormatOrRenameCommit(fcList, svList)) {
+                    isFiltered = true;
+                  }
+
+                  const symRow =
+                    /** @type {{ id: number, symbol_id: number, change_class: string|null, normalized_hash: string }|undefined} */ (
+                      selectSymbolAtLine.get(
+                        suspectCommit.seq,
+                        b.origPath,
+                        b.origLine,
+                        b.origLine,
+                      )
+                    );
+
+                  if (!isFiltered && symRow) {
+                    if (
+                      symRow.change_class === "format" ||
+                      symRow.change_class === "rename" ||
+                      symRow.change_class === "move"
+                    ) {
+                      isFiltered = true;
+                    } else {
+                      const priorNorm =
+                        /** @type {{ normalized_hash: string }|undefined} */ (
+                          selectIncomingPriorNorm.get(symRow.id)
+                        );
+                      if (
+                        priorNorm &&
+                        priorNorm.normalized_hash === symRow.normalized_hash
+                      ) {
+                        isFiltered = true;
+                      }
+                    }
+                  }
+
+                  if (isFiltered) {
+                    filteredRefactors += 1;
+                    if (depth < 3) {
+                      const suspectParent =
+                        /** @type {{ parent_oid: string }|undefined} */ (
+                          selectFirstParent.get(suspectCommit.oid)
+                        );
+                      if (suspectParent) {
+                        await blameRange(
+                          suspectParent.parent_oid,
+                          b.origPath,
+                          b.origLine,
+                          b.origLine,
+                          depth + 1,
+                        );
+                      }
+                    }
+                    continue;
+                  }
+
+                  const symbolId = symRow?.symbol_id ?? null;
+                  const aggKey = `${suspectCommit.oid}\u0000${b.origPath}\u0000${symbolId ?? 0}`;
+                  const existing = linkAgg.get(aggKey);
+                  if (existing) {
+                    existing.lines += 1;
+                    existing.origPaths.add(targetPath);
+                  } else {
+                    linkAgg.set(aggKey, {
+                      suspectOid: suspectCommit.oid,
+                      suspectSeq: suspectCommit.seq,
+                      symbolId,
+                      path: b.origPath,
+                      lines: 1,
+                      origPaths: new Set([targetPath]),
+                    });
+                  }
+                }
+              };
+
+              for (const hunk of hunks) {
+                const endLine =
+                  hunk.startLine + Math.min(hunk.count, maxBlameLines) - 1;
+                await blameRange(
+                  parentRow.parent_oid,
+                  hunk.oldPath,
+                  hunk.startLine,
+                  endLine,
+                  0,
+                );
+              }
+
+              const fixSubject = (commit.message ?? "")
+                .split(/\r?\n/)[0]
+                .slice(0, 120);
+              for (const agg of linkAgg.values()) {
+                const followedRename =
+                  agg.origPaths.size > 0 && !agg.origPaths.has(agg.path);
+                pendingLinks.push({
+                  fixOid: commit.oid,
+                  fixSeq: commit.seq,
+                  suspectOid: agg.suspectOid,
+                  suspectSeq: agg.suspectSeq,
+                  symbolId: agg.symbolId,
+                  path: agg.path,
+                  blamedLines: agg.lines,
+                  evidenceJson: JSON.stringify({
+                    fixCommitOid: commit.oid,
+                    fixCommitSeq: commit.seq,
+                    fixSubject,
+                    blamedLines: agg.lines,
+                    path: agg.path,
+                    followedRename,
+                  }),
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (commitsInBatch >= config.pipeline.batchCommits) {
+        flushBatch();
+      }
+      if (fixCommitsScanned >= maxFixCommits) break;
+    }
+  }
+
+  flushBatch();
+  if (prevHash !== configHash || lastSeqRaw === undefined) {
+    setMeta.run("analysis_szz_config_hash", configHash);
+    if (lastSeqRaw === undefined) {
+      setMeta.run("analysis_szz_last_seq", String(lastSeq));
+    }
+  }
+
+  const issueCount = /** @type {{ count: number }} */ (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM index_issues WHERE stage = 'analysis' AND kind LIKE 'szz_%'",
+      )
+      .get()
+  ).count;
+
+  return {
+    fixCommitsScanned,
+    linksCreated,
+    filteredRefactors,
+    issueCount,
+    lastSeq,
+  };
+}

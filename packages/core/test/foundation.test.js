@@ -35,17 +35,21 @@ describe("foundation", () => {
       expect(applied).toEqual([
         { version: 1, name: "initial-schema" },
         { version: 2, name: "lineage-state" },
+        { version: 3, name: "analysis-tables" },
       ]);
       expect(tables).toContain("commits");
       expect(tables).toContain("symbol_versions");
       expect(tables).toContain("lineage_state");
       expect(tables).toContain("index_issues");
+      expect(tables).toContain("files");
+      expect(tables).toContain("szz_links");
+      expect(tables).toContain("suspects");
 
       migrateDatabase(db);
       const migrationCount = /** @type {{ count: number }} */ (
         db.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
       ).count;
-      expect(migrationCount).toBe(2);
+      expect(migrationCount).toBe(3);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     } finally {
       db.close();
