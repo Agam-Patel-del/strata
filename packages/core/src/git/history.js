@@ -73,11 +73,20 @@ function parseRawHeader(raw) {
     .trim()
     .split(/\s+/);
   if (parts.length < 5)
-    return { status: "T", oldBlob: null, newBlob: null, similarity: null };
+    return {
+      oldMode: "",
+      newMode: "",
+      status: "T",
+      oldBlob: null,
+      newBlob: null,
+      similarity: null,
+    };
   const statusAndSimilarity = parts[4] ?? "T";
   const status = statusAndSimilarity[0] ?? "T";
   const similarityMatch = statusAndSimilarity.match(/\d+$/);
   return {
+    oldMode: parts[0] ?? "",
+    newMode: parts[1] ?? "",
     status,
     oldBlob: /^0+$/.test(parts[2] ?? "") ? null : parts[2],
     newBlob: /^0+$/.test(parts[3] ?? "") ? null : parts[3],
@@ -86,28 +95,64 @@ function parseRawHeader(raw) {
 }
 
 /**
+ * @param {string} oldMode
+ * @param {string} newMode
+ * @returns {boolean}
+ */
+function isUnsupportedGitMode(oldMode, newMode) {
+  return (
+    oldMode === "160000" ||
+    newMode === "160000" ||
+    oldMode === "120000" ||
+    newMode === "120000"
+  );
+}
+
+/**
  * @param {import("better-sqlite3").Database} db
+ */
+function prepareCommitStatements(db) {
+  return {
+    insertCommit: db.prepare(`
+      INSERT INTO commits (
+        oid, seq, author_name, author_email, authored_at, committed_at,
+        message, is_merge, file_count, skipped_reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(oid) DO UPDATE SET
+        seq = excluded.seq, author_name = excluded.author_name,
+        author_email = excluded.author_email, authored_at = excluded.authored_at,
+        committed_at = excluded.committed_at, message = excluded.message,
+        is_merge = excluded.is_merge, file_count = excluded.file_count,
+        skipped_reason = excluded.skipped_reason
+    `),
+    insertIssue: db.prepare(`
+      INSERT INTO index_issues (commit_oid, stage, kind, detail)
+      VALUES (?, 'git-history', 'too_many_files', ?)
+    `),
+    insertParent: db.prepare(
+      `INSERT OR IGNORE INTO commit_parents (commit_oid, parent_oid, ord) VALUES (?, ?, ?)`,
+    ),
+    insertChange: db.prepare(`
+      INSERT INTO file_changes (commit_oid, path, old_path, status, similarity, old_blob, new_blob)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(commit_oid, path) DO UPDATE SET
+        old_path = excluded.old_path, status = excluded.status,
+        similarity = excluded.similarity, old_blob = excluded.old_blob,
+        new_blob = excluded.new_blob
+    `),
+  };
+}
+
+/**
+ * @param {ReturnType<typeof prepareCommitStatements>} stmts
  * @param {CommitRecord} commit
  * @param {number} seq
  * @param {number} maxFiles
  */
-function writeCommit(db, commit, seq, maxFiles) {
+function writeCommit(stmts, commit, seq, maxFiles) {
   const skippedReason =
     commit.fileChanges.length > maxFiles ? "too_many_files" : null;
-  db.prepare(
-    `
-    INSERT INTO commits (
-      oid, seq, author_name, author_email, authored_at, committed_at,
-      message, is_merge, file_count, skipped_reason
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(oid) DO UPDATE SET
-      seq = excluded.seq, author_name = excluded.author_name,
-      author_email = excluded.author_email, authored_at = excluded.authored_at,
-      committed_at = excluded.committed_at, message = excluded.message,
-      is_merge = excluded.is_merge, file_count = excluded.file_count,
-      skipped_reason = excluded.skipped_reason
-  `,
-  ).run(
+  stmts.insertCommit.run(
     commit.oid,
     seq,
     commit.authorName,
@@ -121,34 +166,18 @@ function writeCommit(db, commit, seq, maxFiles) {
   );
 
   if (skippedReason) {
-    db.prepare(
-      `
-      INSERT INTO index_issues (commit_oid, stage, kind, detail)
-      VALUES (?, 'git-history', 'too_many_files', ?)
-    `,
-    ).run(
+    stmts.insertIssue.run(
       commit.oid,
       `Skipped symbol indexing: ${commit.fileChanges.length} files exceeds configured limit ${maxFiles}`,
     );
   }
 
-  const insertParent = db.prepare(
-    `INSERT OR IGNORE INTO commit_parents (commit_oid, parent_oid, ord) VALUES (?, ?, ?)`,
-  );
   commit.parents.forEach((parent, index) =>
-    insertParent.run(commit.oid, parent, index),
+    stmts.insertParent.run(commit.oid, parent, index),
   );
 
-  const insertChange = db.prepare(`
-    INSERT INTO file_changes (commit_oid, path, old_path, status, similarity, old_blob, new_blob)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(commit_oid, path) DO UPDATE SET
-      old_path = excluded.old_path, status = excluded.status,
-      similarity = excluded.similarity, old_blob = excluded.old_blob,
-      new_blob = excluded.new_blob
-  `);
   for (const change of commit.fileChanges) {
-    insertChange.run(
+    stmts.insertChange.run(
       commit.oid,
       change.path,
       change.oldPath,
@@ -178,10 +207,11 @@ async function parseGitLogStream(
 ) {
   let pending = "";
   let seq = firstSeq;
+  const stmts = prepareCommitStatements(db);
   /** @type {CommitRecord|null} */
   let commit = null;
   let metadataIndex = 0;
-  /** @type {{ status: string, oldBlob: string|null, newBlob: string|null, similarity: number|null }|null} */
+  /** @type {{ oldMode: string, newMode: string, status: string, oldBlob: string|null, newBlob: string|null, similarity: number|null }|null} */
   let pendingHeader = null;
   /** @type {string|null} */
   let renameOldPath = null;
@@ -193,7 +223,7 @@ async function parseGitLogStream(
     const records = batch;
     const transaction = db.transaction(() => {
       for (const item of records) {
-        writeCommit(db, item, seq++, maxFiles);
+        writeCommit(stmts, item, seq++, maxFiles);
         onCheckpoint(item);
       }
     });
@@ -242,26 +272,34 @@ async function parseGitLogStream(
       if (pendingHeader.status === "R" || pendingHeader.status === "C") {
         if (renameOldPath === null) renameOldPath = token;
         else {
+          if (
+            !isUnsupportedGitMode(pendingHeader.oldMode, pendingHeader.newMode)
+          ) {
+            commit.fileChanges.push({
+              path: token,
+              oldPath: renameOldPath,
+              status: pendingHeader.status,
+              similarity: pendingHeader.similarity,
+              oldBlob: pendingHeader.oldBlob,
+              newBlob: pendingHeader.newBlob,
+            });
+          }
+          pendingHeader = null;
+          renameOldPath = null;
+        }
+      } else {
+        if (
+          !isUnsupportedGitMode(pendingHeader.oldMode, pendingHeader.newMode)
+        ) {
           commit.fileChanges.push({
             path: token,
-            oldPath: renameOldPath,
+            oldPath: null,
             status: pendingHeader.status,
             similarity: pendingHeader.similarity,
             oldBlob: pendingHeader.oldBlob,
             newBlob: pendingHeader.newBlob,
           });
-          pendingHeader = null;
-          renameOldPath = null;
         }
-      } else {
-        commit.fileChanges.push({
-          path: token,
-          oldPath: null,
-          status: pendingHeader.status,
-          similarity: pendingHeader.similarity,
-          oldBlob: pendingHeader.oldBlob,
-          newBlob: pendingHeader.newBlob,
-        });
         pendingHeader = null;
       }
       return;
@@ -305,6 +343,12 @@ export async function indexRepository(db, repoPath, config) {
     );
   }
   const headOid = headResult.stdout.trim();
+  const shallowResult = await runGit(repoPath, [
+    "rev-parse",
+    "--is-shallow-repository",
+  ]);
+  const isShallow =
+    shallowResult.exitCode === 0 && shallowResult.stdout.trim() === "true";
 
   const lastRow = /** @type {{ value: string | null }|undefined} */ (
     db.prepare("SELECT value FROM meta WHERE key = 'last_indexed_oid'").get()
@@ -444,6 +488,7 @@ export async function indexRepository(db, repoPath, config) {
   setMeta.run("last_indexed_oid", headOid);
   setMeta.run("repo_path", repoPath);
   setMeta.run("config_hash", "stage-2-initial");
+  setMeta.run("is_shallow", isShallow ? "1" : "0");
 
   const symbolIndex = await indexSymbols(db, repoPath, config);
   const finalIssueCount = /** @type {{ count: number }} */ (

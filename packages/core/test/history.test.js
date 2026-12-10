@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync, renameSync } from "node:fs";
+import {
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  renameSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -150,5 +156,74 @@ describe("Git history extraction", () => {
     await expect(indexRepository(db, repo, parseConfig({}))).rejects.toThrow(
       "history was rewritten",
     );
+  });
+
+  it("skips symlinks, records empty commits and octopus merges, and detects shallow clones", async () => {
+    const repo = createRepo();
+    const shallowRepo = mkdtempSync(join(tmpdir(), "strata-shallow-"));
+    const db = openDatabase(":memory:");
+    const shallowDb = openDatabase(":memory:");
+    openResources.push({ repo, db }, { repo: shallowRepo, db: shallowDb });
+
+    writeFileSync(join(repo, "base.js"), "export const x = 1;\n");
+    commitAll(repo, "root");
+    symlinkSync(join(repo, "base.js"), join(repo, "link.js"));
+    commitAll(repo, "add symlink");
+    git(repo, ["commit", "--allow-empty", "-q", "-m", "empty commit"]);
+
+    git(repo, ["checkout", "-q", "-b", "b1"]);
+    writeFileSync(join(repo, "b1.js"), "export const b1 = 1;\n");
+    commitAll(repo, "b1");
+
+    git(repo, ["checkout", "-q", "-b", "b2", "HEAD~1"]);
+    writeFileSync(join(repo, "b2.js"), "export const b2 = 2;\n");
+    commitAll(repo, "b2");
+
+    git(repo, ["checkout", "-q", "master"]);
+    const mergeResult = spawnSync(
+      "git",
+      ["merge", "--no-ff", "-q", "-m", "octopus", "b1", "b2"],
+      { cwd: repo, encoding: "utf8" },
+    );
+    if (mergeResult.status !== 0) {
+      throw new Error(`octopus merge failed: ${mergeResult.stderr}`);
+    }
+
+    await indexRepository(db, repo, parseConfig({}));
+    const linkRows = db
+      .prepare("SELECT path FROM file_changes WHERE path = 'link.js'")
+      .all();
+    expect(linkRows).toHaveLength(0);
+
+    const octopus = /** @type {{ is_merge: number }} */ (
+      db
+        .prepare(
+          "SELECT is_merge FROM commits WHERE message = 'octopus' LIMIT 1",
+        )
+        .get()
+    );
+    expect(octopus.is_merge).toBe(1);
+    const parentCount = /** @type {{ count: number }} */ (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM commit_parents WHERE commit_oid = (SELECT oid FROM commits WHERE message = 'octopus' LIMIT 1)",
+        )
+        .get()
+    ).count;
+    expect(parentCount).toBe(3);
+
+    const cloneResult = spawnSync(
+      "git",
+      ["clone", "--depth=1", `file://${repo}`, shallowRepo],
+      { encoding: "utf8" },
+    );
+    if (cloneResult.status !== 0) {
+      throw new Error(`shallow clone failed: ${cloneResult.stderr}`);
+    }
+    await indexRepository(shallowDb, shallowRepo, parseConfig({}));
+    const isShallowRow = /** @type {{ value: string }} */ (
+      shallowDb.prepare("SELECT value FROM meta WHERE key = 'is_shallow'").get()
+    );
+    expect(isShallowRow.value).toBe("1");
   });
 });
