@@ -9,6 +9,12 @@ export {
 export { createLogger } from "./logger.js";
 export { getIndexStatus, indexRepository } from "./git/history.js";
 export {
+  createHeartbeatMonitor,
+  createMemoryGuard,
+  createSignalCoordinator,
+  ResumablePipelineError,
+} from "./pipeline/runtime.js";
+export {
   EXTRACTOR_VERSION,
   indexSymbols,
   isExcluded,

@@ -4,6 +4,10 @@ import { gzipSync } from "node:zlib";
 import { cpus } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Piscina } from "piscina";
+import {
+  createHeartbeatMonitor,
+  createMemoryGuard,
+} from "../pipeline/runtime.js";
 import { CatFileBatch } from "./cat-file.js";
 
 export const EXTRACTOR_VERSION = 1;
@@ -84,9 +88,10 @@ function errorMessage(error) {
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("../config/index.js").StrataConfig} config
+ * @param {{ signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
  * @returns {Promise<{ parsed: number, skipped: number, failed: number, partial: number }>}
  */
-export async function indexSymbols(db, repoPath, config) {
+export async function indexSymbols(db, repoPath, config, options = {}) {
   const cpuCount = cpus().length;
   const workerCount =
     config.pipeline.workers === "auto"
@@ -437,19 +442,49 @@ export async function indexSymbols(db, repoPath, config) {
     }
   };
 
+  const heartbeat = createHeartbeatMonitor({
+    stage: "symbol_index",
+    onHeartbeat: options.onHeartbeat,
+  });
+
+  /** @param {boolean} [checkMemory] */
+  const drainAndFlush = async (checkMemory = false) => {
+    while (pending.length > 0) {
+      const task = pending.shift();
+      if (task) await finishTask(task);
+    }
+    flushCache();
+    flushIssues();
+    if (checkMemory) {
+      await pool.close();
+      pool = createWorkerPool();
+      submittedSinceRecycle = 0;
+    }
+  };
+
+  const memoryGuard = createMemoryGuard({
+    stage: "symbol_index",
+    heapLimitBytes: options.heapLimitBytes,
+    onPressure: () => drainAndFlush(true),
+  });
+
   try {
     let lastSeq = -1;
     while (true) {
+      if (options.signal?.aborted) break;
       const commitBatch = /** @type {{ oid: string, seq: number }[]} */ (
         commits.all(lastSeq, rowBatchSize)
       );
       if (commitBatch.length === 0) break;
 
       for (const commit of commitBatch) {
+        if (options.signal?.aborted) break;
         lastSeq = commit.seq;
+        heartbeat.beat(1);
         /** @type {string|null} */
         let lastPath = null;
         while (true) {
+          if (options.signal?.aborted) break;
           const changeBatch =
             /** @type {{ path: string, old_path: string|null, old_blob: string|null, new_blob: string|null }[]} */ (
               changesForCommit.all(commit.oid, lastPath, lastPath, rowBatchSize)
@@ -457,6 +492,7 @@ export async function indexSymbols(db, repoPath, config) {
           if (changeBatch.length === 0) break;
 
           for (const change of changeBatch) {
+            if (options.signal?.aborted) break;
             lastPath = change.path;
             const oldPath = change.old_path ?? change.path;
             const blobPaths = [
@@ -465,6 +501,7 @@ export async function indexSymbols(db, repoPath, config) {
             ];
 
             for (const blob of blobPaths) {
+              if (options.signal?.aborted) break;
               if (!blob.oid) continue;
               const language = languageForPath(blob.path);
               if (!language) continue;
@@ -475,33 +512,24 @@ export async function indexSymbols(db, repoPath, config) {
                 if (oldest) await finishTask(oldest);
               }
               if (submittedSinceRecycle >= config.pipeline.workerRecycleAfter) {
-                while (pending.length > 0) {
-                  const task = pending.shift();
-                  if (task) await finishTask(task);
-                }
-                await pool.close();
-                pool = createWorkerPool();
-                submittedSinceRecycle = 0;
+                await drainAndFlush(true);
               }
               if (cacheBatch.length >= 500) flushCache();
               if (issueBatch.length >= 100) flushIssues();
             }
           }
         }
+        await memoryGuard.check();
       }
     }
 
-    while (pending.length > 0) {
-      const task = pending.shift();
-      if (task) await finishTask(task);
-    }
-    flushCache();
-    flushIssues();
+    await drainAndFlush(false);
     setMeta.run(EXTRACTOR_VERSION);
     db.pragma("optimize");
     db.pragma("analyze");
     return { parsed, skipped, failed, partial };
   } finally {
+    heartbeat.stop();
     await Promise.allSettled([sizeReader.close(), contentReader.close()]);
     await pool.close();
   }

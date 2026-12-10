@@ -88,11 +88,15 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 8 — Reliability, incremental operation, and scale (M7)
 
+**Status: Complete**
+
 **Build:** Close robustness gaps with fault injection, resource monitoring/backpressure, crash and signal handling, incremental indexing and history-rewrite detection, query/memory benchmarks, and documented degradation behavior.
 
 **Review together:** Failure matrix and issue records, all resume paths, bounded resource behavior, benchmark results, and operational documentation.
 
 **Exit check:** Fault and scale suites meet the documented acceptance targets; interrupted runs resume correctly; degradation is visible and no failure silently yields complete-looking results.
+
+**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including `packages/core/test/reliability.test.js` covering empty/single-commit/detached/bare/space-path/file-dir-flip/invalid-UTF-8 hazards, missing-blob fault injection, `AbortSignal` resume equivalence, history-rewrite detection, memory pressure guard, and heartbeat stuck watchdog). `node bench/run.js` on 1,500 commits measured 158.6 commits/sec, 794.34 MiB peak RSS (< 2 GiB), 677.5 ms incremental 100-commit index (< 10 s), history p95 35.76 ms (< 200 ms), and co-change p95 0.28 ms (< 300 ms), documented in [docs/RELIABILITY.md](./docs/RELIABILITY.md). `pnpm eval` passes with no regressions.
 
 ## Stage 9 — Stretch capabilities (M8)
 

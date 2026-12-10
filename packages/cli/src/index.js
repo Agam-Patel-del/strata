@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import {
+  createSignalCoordinator,
   getIndexStatus,
   indexRepository,
   indexSymbols,
@@ -181,20 +182,40 @@ export function createCli(io = {}) {
 
       mkdirSync(dirname(dbPath), { recursive: true });
       const db = openDatabase(dbPath);
+      const coordinator = createSignalCoordinator(() => {
+        writeErr(
+          "Signal received; draining in-flight work and checkpointing...",
+        );
+      });
       try {
         writeErr(`Indexing ${repoPath} into ${dbPath}...`);
-        const history = await indexRepository(db, repoPath, config);
-        const symbols = await indexSymbols(db, repoPath, config);
-        const lineage = buildLineage(db, config, {
-          rebuild: Boolean(opts.reindex),
+        const history = await indexRepository(db, repoPath, config, {
+          signal: coordinator.signal,
         });
-        const analysis = await analyzeRepository(db, repoPath, config, {
-          rebuild: Boolean(opts.reindex),
-        });
+        const symbols = coordinator.isInterrupted()
+          ? history.symbolIndex
+          : await indexSymbols(db, repoPath, config, {
+              signal: coordinator.signal,
+            });
+        const lineage = coordinator.isInterrupted()
+          ? { symbolsCreated: 0, versionsCreated: 0, edgesCreated: 0 }
+          : buildLineage(db, config, {
+              rebuild: Boolean(opts.reindex),
+            });
+        const analysis = coordinator.isInterrupted()
+          ? {
+              classification: { versionsClassified: 0 },
+              cochange: { symbolPairs: 0 },
+              szz: { linksCreated: 0 },
+            }
+          : await analyzeRepository(db, repoPath, config, {
+              rebuild: Boolean(opts.reindex),
+            });
 
         const payload = {
           repoPath,
           dbPath,
+          interrupted: coordinator.isInterrupted(),
           history,
           symbols,
           lineage,
@@ -218,6 +239,7 @@ export function createCli(io = {}) {
           err instanceof Error ? err.message : String(err),
         );
       } finally {
+        coordinator.dispose();
         db.close();
       }
     });

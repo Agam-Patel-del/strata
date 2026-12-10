@@ -329,9 +329,10 @@ async function parseGitLogStream(
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("../config/index.js").StrataConfig} config
+ * @param {{ signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
  * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number } }>}
  */
-export async function indexRepository(db, repoPath, config) {
+export async function indexRepository(db, repoPath, config, options = {}) {
   const headResult = await runGit(repoPath, [
     "rev-parse",
     "--verify",
@@ -490,7 +491,9 @@ export async function indexRepository(db, repoPath, config) {
   setMeta.run("config_hash", "stage-2-initial");
   setMeta.run("is_shallow", isShallow ? "1" : "0");
 
-  const symbolIndex = await indexSymbols(db, repoPath, config);
+  const symbolIndex = options.signal?.aborted
+    ? { parsed: 0, skipped: 0, failed: 0, partial: 0 }
+    : await indexSymbols(db, repoPath, config, options);
   const finalIssueCount = /** @type {{ count: number }} */ (
     db.prepare("SELECT COUNT(*) AS count FROM index_issues").get()
   ).count;
