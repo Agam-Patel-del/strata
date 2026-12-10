@@ -1,0 +1,387 @@
+// @ts-check
+
+import { createRequire } from "node:module";
+import { performance } from "node:perf_hooks";
+import { createHash } from "node:crypto";
+import Parser from "web-tree-sitter";
+
+const require = createRequire(import.meta.url);
+const grammarDirectory = require
+  .resolve("tree-sitter-wasms/package.json")
+  .replace(/package\.json$/, "out/");
+const MAX_SYMBOLS_PER_BLOB = 10_000;
+const languageCache = new Map();
+let initialized = false;
+/** @type {Parser|null} */
+let parser = null;
+
+/**
+ * @typedef {object} ExtractedSymbol
+ * @property {string} qualifiedName
+ * @property {string} kind
+ * @property {number} startLine
+ * @property {number} endLine
+ * @property {string} signatureHash
+ * @property {string} bodyHash
+ * @property {string} normalizedHash
+ * @property {number[]} sketch
+ * @property {number} tokenCount
+ */
+
+/**
+ * @param {string} language
+ * @returns {Promise<Parser.Language>}
+ */
+async function loadLanguage(language) {
+  const cached = languageCache.get(language);
+  if (cached) return cached;
+
+  const filename =
+    language === "typescript"
+      ? "tree-sitter-typescript.wasm"
+      : language === "tsx"
+        ? "tree-sitter-tsx.wasm"
+        : "tree-sitter-javascript.wasm";
+  const loaded = await Parser.Language.load(`${grammarDirectory}${filename}`);
+  languageCache.set(language, loaded);
+  return loaded;
+}
+
+/**
+ * @param {string} input
+ * @param {number} seed
+ * @returns {number}
+ */
+function hash32(input, seed) {
+  let hash = (2166136261 ^ seed) >>> 0;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash;
+}
+
+/**
+ * @param {string} input
+ */
+function sha256(input) {
+  return createHash("sha256").update(input).digest("hex");
+}
+
+/**
+ * @param {string[]} tokens
+ * @returns {number[]}
+ */
+function makeSketch(tokens) {
+  const shingleSize = 3;
+  const sketch = [];
+  for (let seed = 0; seed < 64; seed += 1) {
+    let minimum = 0xffffffff;
+    if (tokens.length === 0) {
+      minimum = hash32("", seed);
+    } else {
+      for (let index = 0; index < tokens.length; index += 1) {
+        const shingle = tokens.slice(index, index + shingleSize).join("\u001f");
+        minimum = Math.min(minimum, hash32(shingle, seed));
+      }
+    }
+    sketch.push(minimum);
+  }
+  return sketch;
+}
+
+/**
+ * @param {Parser.SyntaxNode} node
+ * @param {string[]} tokens
+ */
+function collectTokens(node, tokens) {
+  if (node.type === "comment") return;
+  if (node.childCount === 0) {
+    const text = node.text;
+    if (!text) return;
+    const identifier =
+      node.type === "identifier" ||
+      node.type.endsWith("_identifier") ||
+      node.type === "property_identifier" ||
+      node.type === "type_identifier" ||
+      node.type === "shorthand_property_identifier";
+    tokens.push(identifier ? "ID" : `${node.type}:${text}`);
+    return;
+  }
+  for (const child of node.children) collectTokens(child, tokens);
+}
+
+/**
+ * @param {Parser.SyntaxNode} node
+ * @param {string[]} tokens
+ */
+function collectSignatureTokens(node, tokens) {
+  const body = node.childForFieldName("body");
+  if (body === null) {
+    collectTokens(node, tokens);
+    return;
+  }
+  for (const child of node.children) {
+    if (
+      child.startIndex === body.startIndex &&
+      child.endIndex === body.endIndex
+    ) {
+      continue;
+    }
+    collectTokens(child, tokens);
+  }
+}
+
+/**
+ * @param {Parser.SyntaxNode} node
+ * @param {string} kind
+ * @param {string} qualifiedName
+ * @returns {ExtractedSymbol}
+ */
+function toSymbol(node, kind, qualifiedName) {
+  /** @type {string[]} */
+  const tokenStream = [];
+  collectTokens(node, tokenStream);
+  /** @type {string[]} */
+  const signatureTokens = [];
+  collectSignatureTokens(node, signatureTokens);
+
+  return {
+    qualifiedName,
+    kind,
+    startLine: node.startPosition.row + 1,
+    endLine: node.endPosition.row + 1,
+    signatureHash: sha256(
+      `${qualifiedName}\u001e${signatureTokens.join("\u001e")}`,
+    ),
+    bodyHash: sha256(node.text),
+    normalizedHash: sha256(tokenStream.join("\u001e")),
+    sketch: makeSketch(tokenStream),
+    tokenCount: tokenStream.length,
+  };
+}
+
+/**
+ * @param {Parser.SyntaxNode} node
+ * @returns {string}
+ */
+function nodeName(node) {
+  const nameNode =
+    node.childForFieldName("name") ??
+    node.childForFieldName("property") ??
+    node.childForFieldName("key");
+  if (nameNode) return nameNode.text;
+  return "";
+}
+
+/**
+ * @param {Parser.SyntaxNode} root
+ * @returns {{ symbols: ExtractedSymbol[], truncated: boolean }}
+ */
+function extractSymbols(root) {
+  /** @type {ExtractedSymbol[]} */
+  const symbols = [];
+  /** @type {Map<string, number>} */
+  const anonymousOrdinals = new Map();
+  let truncated = false;
+
+  /**
+   * @param {Parser.SyntaxNode} node
+   * @param {string} parentName
+   * @param {string|null} className
+   */
+  const visit = (node, parentName, className) => {
+    if (symbols.length >= MAX_SYMBOLS_PER_BLOB) {
+      truncated = true;
+      return;
+    }
+
+    if (
+      node.type === "class_declaration" ||
+      node.type === "abstract_class_declaration"
+    ) {
+      const name = nodeName(node);
+      if (name)
+        symbols.push(toSymbol(node, "class", qualify(parentName, name)));
+      for (const child of node.namedChildren)
+        visit(child, name || parentName, name || className);
+      return;
+    }
+
+    if (
+      node.type === "function_declaration" ||
+      node.type === "generator_function_declaration" ||
+      node.type === "function_signature"
+    ) {
+      const name = nodeName(node);
+      if (name)
+        symbols.push(toSymbol(node, "function", qualify(parentName, name)));
+      for (const child of node.namedChildren)
+        visit(child, name || parentName, className);
+      return;
+    }
+
+    if (
+      node.type === "method_definition" ||
+      node.type === "method_signature" ||
+      node.type === "abstract_method_signature"
+    ) {
+      const name = nodeName(node);
+      if (name) {
+        const methodParent = className ?? parentName;
+        symbols.push(toSymbol(node, "method", qualify(methodParent, name)));
+      }
+      for (const child of node.namedChildren)
+        visit(child, name || parentName, className);
+      return;
+    }
+
+    if (node.type === "variable_declarator") {
+      const initializer = node.childForFieldName("value");
+      const nameNode = node.childForFieldName("name");
+      const name = nameNode?.text ?? "";
+      if (
+        initializer &&
+        name &&
+        (initializer.type === "arrow_function" ||
+          initializer.type === "function_expression" ||
+          initializer.type === "generator_function")
+      ) {
+        const qualifiedName = qualify(parentName, name);
+        symbols.push(toSymbol(initializer, "function", qualifiedName));
+        for (const child of initializer.namedChildren) {
+          visit(child, qualifiedName, className);
+        }
+        return;
+      }
+      const nestedParent = name ? qualify(parentName, name) : parentName;
+      for (const child of (initializer ?? node).namedChildren) {
+        visit(child, nestedParent, className);
+      }
+      return;
+    }
+
+    if (node.type === "export_statement") {
+      for (const child of node.namedChildren) {
+        if (
+          child.type === "lexical_declaration" ||
+          child.type === "variable_declaration" ||
+          child.type === "ambient_declaration"
+        ) {
+          for (const declarator of child.namedChildren) {
+            if (declarator.type !== "variable_declarator") continue;
+            const nameNode = declarator.childForFieldName("name");
+            if (!nameNode) continue;
+            const name = nameNode.text;
+            const symbolNode =
+              declarator.childForFieldName("value") ?? declarator;
+            if (
+              symbolNode.type === "arrow_function" ||
+              symbolNode.type === "function_expression" ||
+              symbolNode.type === "generator_function"
+            ) {
+              const qualifiedName = qualify(parentName, name);
+              symbols.push(toSymbol(symbolNode, "function", qualifiedName));
+              for (const child of symbolNode.namedChildren) {
+                visit(child, qualifiedName, className);
+              }
+            } else {
+              symbols.push(
+                toSymbol(declarator, "variable", qualify(parentName, name)),
+              );
+              const initializer = declarator.childForFieldName("value");
+              if (initializer) {
+                for (const nested of initializer.namedChildren) {
+                  visit(nested, qualify(parentName, name), className);
+                }
+              }
+            }
+          }
+        } else {
+          visit(child, parentName, className);
+        }
+      }
+      return;
+    }
+
+    if (node.type === "arrow_function" || node.type === "function_expression") {
+      const currentParent = parentName || "<module>";
+      const ordinal = (anonymousOrdinals.get(currentParent) ?? 0) + 1;
+      anonymousOrdinals.set(currentParent, ordinal);
+      const qualifiedName = `<anon@${currentParent}:${ordinal}>`;
+      symbols.push(toSymbol(node, "function", qualifiedName));
+      for (const child of node.namedChildren) {
+        visit(child, qualifiedName, className);
+      }
+      return;
+    }
+
+    for (const child of node.namedChildren) visit(child, parentName, className);
+  };
+
+  visit(root, "", null);
+  symbols.sort(
+    (left, right) =>
+      left.startLine - right.startLine ||
+      left.qualifiedName.localeCompare(right.qualifiedName) ||
+      left.kind.localeCompare(right.kind),
+  );
+  return { symbols, truncated };
+}
+
+/**
+ * @param {string} parent
+ * @param {string} name
+ */
+function qualify(parent, name) {
+  return parent ? `${parent}.${name}` : name;
+}
+
+/**
+ * Parse source code and extract symbols with deterministic hashes/sketches.
+ * @param {{ source: string, language: string, timeoutMs: number }} job
+ * @returns {Promise<{ status: "ok"|"partial", symbols: ExtractedSymbol[], partialReason: string|null }>}
+ */
+export default async function parseSource(job) {
+  if (!initialized) {
+    await Parser.init();
+    parser = new Parser();
+    initialized = true;
+  }
+
+  const language = await loadLanguage(job.language);
+  if (parser === null)
+    throw new Error("Tree-sitter parser initialization failed");
+  parser.setLanguage(language);
+  const startedAt = performance.now();
+  /** @type {Parser.Tree|null} */
+  let tree = null;
+  try {
+    parser.setTimeoutMicros(job.timeoutMs * 1000);
+    tree = parser.parse(job.source);
+    if (performance.now() - startedAt >= job.timeoutMs || tree === null) {
+      throw new Error("parse_timeout");
+    }
+    const extracted = extractSymbols(tree.rootNode);
+    const reasons = [];
+    if (tree.rootNode.hasError()) {
+      reasons.push(
+        "Tree-sitter recovered symbols from a file containing syntax errors",
+      );
+    }
+    if (extracted.truncated) {
+      reasons.push(
+        `Extraction stopped at the ${MAX_SYMBOLS_PER_BLOB} symbol-per-blob safety limit`,
+      );
+    }
+    return {
+      status: reasons.length > 0 ? "partial" : "ok",
+      symbols: extracted.symbols,
+      partialReason: reasons.length > 0 ? reasons.join("; ") : null,
+    };
+  } finally {
+    tree?.delete();
+    parser.reset();
+    parser.setTimeoutMicros(0);
+  }
+}

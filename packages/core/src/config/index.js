@@ -58,6 +58,9 @@ export const configSchema = z
         "build/**",
         "**/*.min.js",
         "**/package-lock.json",
+        "**/pnpm-lock.yaml",
+        "**/yarn.lock",
+        "**/bun.lockb",
       ]),
   })
   .strict();

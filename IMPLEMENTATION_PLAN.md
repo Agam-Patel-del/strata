@@ -1,0 +1,87 @@
+# Strata Implementation Plan
+
+This plan turns the product and engineering requirements in [STRATA.md](./STRATA.md) into reviewable delivery stages. Keep each change set focused on one stage or a clearly bounded slice of it. A stage is complete only when its exit checks pass; do not move downstream by treating missing evidence or degraded output as success.
+
+## Stage 1 — Project foundation and data contracts
+
+**Status: Complete**
+
+**Build:** Establish the pnpm workspace and package boundaries, JavaScript/ESM and JSDoc checking, shared configuration, logging, test/lint conventions, SQLite connection setup, initial schema and migration runner.
+
+**Review together:** Workspace/package manifests, config validation and defaults, database schema/migrations, and a minimal vertical test proving a configured database can be opened and migrated.
+
+**Exit check:** Dependency direction matches STRATA.md; migrations are repeatable and versioned; baseline checks run; no later stage depends on undocumented setup.
+
+**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and Vitest). The foundation test verifies config defaults/rejection, schema creation, foreign keys, and idempotent migration application.
+
+## Stage 2 — Git history extraction and resumable storage (M1)
+
+**Status: Complete**
+
+**Build:** Stream NUL-delimited Git output through `spawn`, parse commits and file changes incrementally, persist in batches, checkpoint progress, and handle root/merge/shallow history, unusual paths, timeouts, and Git failures.
+
+**Review together:** Git process lifecycle and parser, commit/file-change persistence, issue recording, checkpoint/resume behavior, and deterministic fixture repositories.
+
+**Exit check:** Fixture coverage includes unusual filenames and merges; interrupted and uninterrupted runs produce equivalent index data; a representative large-repository run measures memory use against the M1 target.
+
+**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and Vitest. Real temporary-repository tests cover rename detection, newline-containing filenames, incremental indexing, file-limit skipping, and history-rewrite detection.
+
+## Stage 3 — Symbol extraction and blob cache (M2)
+
+**Status: Implemented; memory acceptance pending**
+
+**Build:** Add the long-lived `git cat-file --batch` reader, supported-file and size checks, TypeScript/JavaScript extraction using WASM tree-sitter, worker isolation/timeouts, hashes and similarity sketches, and the versioned blob-symbol cache.
+
+**Review together:** Blob protocol and stream bounds, extractor output contract, worker cleanup/recycling, cache invalidation, and per-input failure recording.
+
+**Exit check:** Extraction tests cover supported symbol forms and malformed/oversized/binary inputs; repeated indexing reuses cached results; a scale run checks worker/WASM memory behavior.
+
+**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and 12 Vitest tests). A temporary 50,000-blob run parsed all blobs with no failures or partial results; the second run parsed zero blobs. Sampled process RSS was 64.3 MiB at start, 929.5 MiB peak, and 529.2 MiB at completion. Workers were recycled every 5,000 parses, but the process-wide RSS measurement does not isolate WASM memory, so the no-WASM-growth acceptance criterion remains unconfirmed.
+
+## Stage 4 — Symbol identity and lineage (M3)
+
+**Build:** Implement the checkpointed current-symbol state and tiered matching for unchanged/modified symbols, identical bodies, similarity, file/cross-file moves, splits, and merges. Persist scored, reasoned lineage edges deterministically.
+
+**Review together:** Candidate generation and limits, each matching tier, identity inheritance, checkpoint/resume, and edge evidence.
+
+**Exit check:** Deterministic fixtures cover edits, renames, moves, splits, merges, and delete/re-add; evaluation reports precision/recall/F1 and rename/move results against the baseline.
+
+## Stage 5 — Change analysis and evaluation (M4)
+
+**Build:** Add change classification, bounded co-change aggregation, refactor attribution, SZZ-based regression suspects with evidence, and the reproducible evaluation corpus/runner.
+
+**Review together:** Classification rules, co-change exclusions and confidence, suspect evidence and wording, and before/after metrics for heuristic changes.
+
+**Exit check:** Mass changes are excluded as specified; every suspect includes evidence and is labeled as a suspect; evaluation and top-k suspect metrics are reproducible and reported.
+
+## Stage 6 — CLI and query API (M5)
+
+**Build:** Deliver CLI commands first, followed by the Express API: indexing/status/history/co-change/suspects/bisect/eval, validated request inputs, pagination, JSON output, meaningful exit codes, and query/time/result budgets.
+
+**Review together:** Command/API contracts, validation and error reporting, read-only API database access, pagination, and temporary-worktree lifecycle for bisect.
+
+**Exit check:** Command and endpoint tests cover successful and invalid requests; list results are capped/paginated; query latency is measured against the documented targets on a representative index.
+
+## Stage 7 — Web interface (M6)
+
+**Build:** Add the symbol timeline and diff, co-change graph, dependency explorer, evidence display, and partial-data indicators using the query API.
+
+**Review together:** One coherent end-to-end symbol-history flow, data loading/error states, long-history virtualization, graph caps, and evidence/partial-data presentation.
+
+**Exit check:** UI behavior is verified against indexed sample data; 10k-commit histories remain responsive; graph limits and partial-data indicators are tested.
+
+## Stage 8 — Reliability, incremental operation, and scale (M7)
+
+**Build:** Close robustness gaps with fault injection, resource monitoring/backpressure, crash and signal handling, incremental indexing and history-rewrite detection, query/memory benchmarks, and documented degradation behavior.
+
+**Review together:** Failure matrix and issue records, all resume paths, bounded resource behavior, benchmark results, and operational documentation.
+
+**Exit check:** Fault and scale suites meet the documented acceptance targets; interrupted runs resume correctly; degradation is visible and no failure silently yields complete-looking results.
+
+## Stage 9 — Stretch capabilities (M8)
+
+**Build only after the core stages are accepted:** Additional tree-sitter languages, VS Code extension integration, and bisect workflow polish.
+
+**Review together:** Each capability as an independent, explicitly scoped change; preserve core package boundaries and avoid coupling optional features to indexing correctness.
+
+**Exit check:** Each feature has its own tests and documentation and does not regress core performance, determinism, or robustness.

@@ -8,11 +8,15 @@
     "./config": "./src/config/index.js",
     "./db": "./src/db/index.js",
     "./logger": "./src/logger.js",
-    "./git": "./src/git/history.js"
+    "./git": "./src/git/history.js",
+    "./parse": "./src/parse/index.js"
   },
   "dependencies": {
     "better-sqlite3": "^12.2.0",
     "pino": "^9.7.0",
+    "piscina": "^5.4.0",
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.20.8",
     "zod": "^3.25.67"
   }
 }

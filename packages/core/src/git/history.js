@@ -1,6 +1,7 @@
 // @ts-check
 
 import { spawn } from "node:child_process";
+import { indexSymbols } from "../parse/index.js";
 
 /** @typedef {object} CommitRecord
  * @property {string} oid
@@ -78,8 +79,8 @@ function parseRawHeader(raw) {
   const similarityMatch = statusAndSimilarity.match(/\d+$/);
   return {
     status,
-    oldBlob: parts[2] === "0000000" ? null : parts[2],
-    newBlob: parts[3] === "0000000" ? null : parts[3],
+    oldBlob: /^0+$/.test(parts[2] ?? "") ? null : parts[2],
+    newBlob: /^0+$/.test(parts[3] ?? "") ? null : parts[3],
     similarity: similarityMatch ? Number(similarityMatch[0]) : null,
   };
 }
@@ -290,7 +291,7 @@ async function parseGitLogStream(
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("../config/index.js").StrataConfig} config
- * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number }>}
+ * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number } }>}
  */
 export async function indexRepository(db, repoPath, config) {
   const headResult = await runGit(repoPath, [
@@ -334,6 +335,7 @@ export async function indexRepository(db, repoPath, config) {
     "--reverse",
     "--topo-order",
     "--no-color",
+    "--no-abbrev",
     "-M" + String(config.history.renameThreshold),
   ];
   if (config.history.mode === "first-parent") args.push("--first-parent");
@@ -443,10 +445,16 @@ export async function indexRepository(db, repoPath, config) {
   setMeta.run("repo_path", repoPath);
   setMeta.run("config_hash", "stage-2-initial");
 
-  const issueCount = /** @type {{ count: number }} */ (
+  const symbolIndex = await indexSymbols(db, repoPath, config);
+  const finalIssueCount = /** @type {{ count: number }} */ (
     db.prepare("SELECT COUNT(*) AS count FROM index_issues").get()
   ).count;
-  return { headOid, commitCount: committedCount, issueCount };
+  return {
+    headOid,
+    commitCount: committedCount,
+    issueCount: finalIssueCount,
+    symbolIndex,
+  };
 }
 
 /** @param {import("better-sqlite3").Database} db */
