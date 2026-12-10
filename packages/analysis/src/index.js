@@ -1,5 +1,6 @@
 // @ts-check
 
+import { runBisect } from "./bisect.js";
 import {
   classifyChanges,
   classifySymbolVersion,
@@ -60,5 +61,6 @@ export {
   mineCochange,
   parseDiffDeletedRanges,
   parsePorcelainBlame,
+  runBisect,
   runSzz,
 };

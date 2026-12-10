@@ -25,6 +25,22 @@ export function openDatabase(filename) {
 }
 
 /**
+ * Open an existing Strata SQLite database in read-only mode (for API server and read-only queries).
+ * @param {string} filename
+ * @returns {import("better-sqlite3").Database}
+ */
+export function openReadOnlyDatabase(filename) {
+  const db = new Database(filename, { readonly: true, fileMustExist: true });
+  try {
+    db.pragma("busy_timeout = 5000");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+/**
  * Apply pending migrations atomically and reject databases newer than this code.
  * @param {import("better-sqlite3").Database} db
  */

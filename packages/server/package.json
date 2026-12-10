@@ -3,7 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
   "dependencies": {
-    "@strata/analysis": "workspace:*"
+    "@strata/analysis": "workspace:*",
+    "@strata/core": "workspace:*",
+    "@strata/lineage": "workspace:*",
+    "express": "^5.2.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6"
   }
 }

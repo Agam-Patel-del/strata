@@ -1,0 +1,271 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  indexRepository,
+  indexSymbols,
+  openDatabase,
+  openReadOnlyDatabase,
+  parseConfig,
+} from "@strata/core";
+import { buildLineage, resolveSymbolAtLocation } from "@strata/lineage";
+import { analyzeRepository } from "@strata/analysis";
+import { createApp, startServer } from "../src/index.js";
+
+/** @type {string[]} */
+const tempDirs = [];
+
+/** @param {string} prefix */
+function makeTempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+/**
+ * @param {string} repoDir
+ * @param {Record<string, string>} files
+ * @param {string} message
+ * @param {number} ts
+ * @returns {string}
+ */
+function commitFiles(repoDir, files, message, ts) {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(repoDir, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content, "utf8");
+  }
+  execFileSync("git", ["add", "-A"], { cwd: repoDir });
+  const env = {
+    ...process.env,
+    GIT_AUTHOR_DATE: `${ts} +0000`,
+    GIT_COMMITTER_DATE: `${ts} +0000`,
+  };
+  execFileSync("git", ["commit", "-m", message], { cwd: repoDir, env });
+  return execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repoDir,
+    encoding: "utf8",
+  }).trim();
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("HTTP query API server", () => {
+  it("serves all endpoints, validates inputs, paginates results, enforces budgets, and meets latency targets", async () => {
+    const repoDir = makeTempDir("strata-srv-repo-");
+    const dbDir = makeTempDir("strata-srv-db-");
+    const dbPath = join(dbDir, "index.db");
+
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Server Test"], {
+      cwd: repoDir,
+    });
+    execFileSync("git", ["config", "user.email", "srv@example.com"], {
+      cwd: repoDir,
+    });
+
+    const t0 = 1_720_000_000;
+    const c1 = commitFiles(
+      repoDir,
+      {
+        "src/a.js": "export function compute(x) {\n  return x + 1;\n}\n",
+        "src/b.js": "export function helper(x) {\n  return x * 2;\n}\n",
+      },
+      "feat: initial",
+      t0,
+    );
+    const c2 = commitFiles(
+      repoDir,
+      {
+        "src/a.js": "export function compute(x) {\n  return x + 2;\n}\n",
+        "src/b.js": "export function helper(x) {\n  return x * 3;\n}\n",
+      },
+      "feat: change 2",
+      t0 + 3600,
+    );
+    const c3 = commitFiles(
+      repoDir,
+      {
+        "src/a.js": "export function compute(x) {\n  return x + 3;\n}\n",
+        "src/b.js": "export function helper(x) {\n  return x * 4;\n}\n",
+      },
+      "fix: adjust compute (#7)",
+      t0 + 7200,
+    );
+
+    const config = parseConfig({ cochange: { minSupport: 2 } });
+    const rwDb = openDatabase(dbPath);
+    try {
+      await indexRepository(rwDb, repoDir, config);
+      await indexSymbols(rwDb, repoDir, config);
+      buildLineage(rwDb, config);
+      await analyzeRepository(rwDb, repoDir, config);
+
+      // Seed import_edges for dependency graph endpoint test
+      rwDb
+        .prepare(
+          "INSERT INTO import_edges (commit_seq, from_path, to_path) VALUES (?, ?, ?)",
+        )
+        .run(3, "src/a.js", "src/b.js");
+    } finally {
+      rwDb.close();
+    }
+
+    const handle = await startServer({ dbPath, port: 0 });
+    const baseUrl = `http://127.0.0.1:${handle.port}`;
+
+    try {
+      // 1. Status
+      const statusRes = await fetch(`${baseUrl}/api/status`);
+      expect(statusRes.status).toBe(200);
+      const statusBody = await statusRes.json();
+      expect(statusBody.commitCount).toBe(3);
+      expect(statusBody.headOid).toBe(c3);
+
+      // 2. Symbol resolution (valid, 404, 400)
+      const symRes = await fetch(
+        `${baseUrl}/api/symbol?path=${encodeURIComponent("src/a.js")}&line=1`,
+      );
+      expect(symRes.status).toBe(200);
+      const symBody = await symRes.json();
+      const symbolId = symBody.symbol.symbolId;
+      expect(symBody.symbol.qualifiedName).toBe("compute");
+
+      const sym404 = await fetch(
+        `${baseUrl}/api/symbol?path=${encodeURIComponent("src/missing.js")}&line=1`,
+      );
+      expect(sym404.status).toBe(404);
+
+      const sym400 = await fetch(`${baseUrl}/api/symbol?path=src/a.js&line=0`);
+      expect(sym400.status).toBe(400);
+
+      // 3. Symbol history pagination
+      const histPage1 = await fetch(
+        `${baseUrl}/api/symbol/${symbolId}/history?cursor=0&limit=2`,
+      );
+      expect(histPage1.status).toBe(200);
+      const hp1 = await histPage1.json();
+      expect(hp1.versions).toHaveLength(2);
+      expect(hp1.hasMore).toBe(true);
+      expect(hp1.nextCursor).toBe("2");
+
+      const histPage2 = await fetch(
+        `${baseUrl}/api/symbol/${symbolId}/history?cursor=${hp1.nextCursor}&limit=2`,
+      );
+      expect(histPage2.status).toBe(200);
+      const hp2 = await histPage2.json();
+      expect(hp2.versions).toHaveLength(1);
+      expect(hp2.hasMore).toBe(false);
+      expect(hp2.nextCursor).toBeNull();
+
+      // Invalid & missing symbol IDs
+      expect((await fetch(`${baseUrl}/api/symbol/abc/history`)).status).toBe(
+        400,
+      );
+      expect((await fetch(`${baseUrl}/api/symbol/999999/history`)).status).toBe(
+        404,
+      );
+
+      // 4. Co-change
+      const coRes = await fetch(`${baseUrl}/api/symbol/${symbolId}/cochange`);
+      expect(coRes.status).toBe(200);
+      const coBody = await coRes.json();
+      expect(coBody.items.length).toBe(1);
+      expect(coBody.items[0].path).toBe("src/b.js");
+
+      // 5. Suspects
+      const susRes = await fetch(`${baseUrl}/api/symbol/${symbolId}/suspects`);
+      expect(susRes.status).toBe(200);
+      const susBody = await susRes.json();
+      expect(susBody.label).toBe("suspect");
+      expect(susBody.suspects.length).toBeGreaterThan(0);
+      expect(susBody.suspects[0].label).toBe("suspect");
+      expect(susBody.suspects[0].evidence.length).toBeGreaterThan(0);
+
+      // 6. Commit detail
+      const commitRes = await fetch(`${baseUrl}/api/commit/${c1}`);
+      expect(commitRes.status).toBe(200);
+      const commitBody = await commitRes.json();
+      expect(commitBody.commit.oid).toBe(c1);
+      expect((await fetch(`${baseUrl}/api/commit/bad`)).status).toBe(400);
+      expect(
+        (await fetch(`${baseUrl}/api/commit/${"0".repeat(40)}`)).status,
+      ).toBe(404);
+
+      // 7. Dependency graph
+      const depRes = await fetch(
+        `${baseUrl}/api/graph/dependencies?commit=${c3}`,
+      );
+      expect(depRes.status).toBe(200);
+      const depBody = await depRes.json();
+      expect(depBody.edges).toEqual([{ from: "src/a.js", to: "src/b.js" }]);
+      expect(depBody.nodes).toEqual(["src/a.js", "src/b.js"]);
+
+      // 8. Query latency check (p95 well under 200ms / 300ms targets)
+      const histLatencies = [];
+      const coLatencies = [];
+      for (let i = 0; i < 30; i++) {
+        const t1 = performance.now();
+        await fetch(`${baseUrl}/api/symbol/${symbolId}/history`);
+        histLatencies.push(performance.now() - t1);
+
+        const t2 = performance.now();
+        await fetch(`${baseUrl}/api/symbol/${symbolId}/cochange`);
+        coLatencies.push(performance.now() - t2);
+      }
+      histLatencies.sort((a, b) => a - b);
+      coLatencies.sort((a, b) => a - b);
+      const p95Hist = histLatencies[Math.floor(histLatencies.length * 0.95)];
+      const p95Co = coLatencies[Math.floor(coLatencies.length * 0.95)];
+      expect(p95Hist).toBeLessThan(200);
+      expect(p95Co).toBeLessThan(300);
+
+      // Confirm c2 OID was valid
+      expect(c2).toMatch(/^[0-9a-f]{40}$/);
+    } finally {
+      await handle.close();
+    }
+
+    // 9. Verify response size cap & time budget set partial: true
+    const roDb = openReadOnlyDatabase(dbPath);
+    try {
+      const resolved = resolveSymbolAtLocation(roDb, {
+        path: "src/a.js",
+        line: 1,
+      });
+      const symId = resolved.symbol?.symbolId ?? 1;
+      const app = createApp({
+        db: roDb,
+        queryBudgetMs: -1,
+        maxResponseBytes: 300,
+      });
+      /** @type {import("node:http").Server} */
+      const srv = await new Promise((res) => {
+        const s = app.listen(0, "127.0.0.1", () => res(s));
+      });
+      try {
+        const port = /** @type {import("node:net").AddressInfo} */ (
+          srv.address()
+        ).port;
+        const res = await fetch(
+          `http://127.0.0.1:${port}/api/symbol/${symId}/history`,
+        );
+        const body = await res.json();
+        expect(body.partial).toBe(true);
+      } finally {
+        await /** @type {Promise<void>} */ (
+          new Promise((res) => srv.close(() => res()))
+        );
+      }
+    } finally {
+      roDb.close();
+    }
+  });
+});

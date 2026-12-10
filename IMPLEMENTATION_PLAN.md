@@ -64,11 +64,15 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 6 — CLI and query API (M5)
 
+**Status: Complete**
+
 **Build:** Deliver CLI commands first, followed by the Express API: indexing/status/history/co-change/suspects/bisect/eval, validated request inputs, pagination, JSON output, meaningful exit codes, and query/time/result budgets.
 
 **Review together:** Command/API contracts, validation and error reporting, read-only API database access, pagination, and temporary-worktree lifecycle for bisect.
 
 **Exit check:** Command and endpoint tests cover successful and invalid requests; list results are capped/paginated; query latency is measured against the documented targets on a representative index.
+
+**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including Express API endpoint/pagination/budget/latency tests and CLI/bisect worktree-cleanup tests). Query latency p95 on the representative index was well below the 200 ms history and 300 ms co-change targets. `pnpm eval` passes with no regressions.
 
 ## Stage 7 — Web interface (M6)
 

@@ -3,7 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "./src/index.js",
+  "bin": {
+    "strata": "./src/bin.js"
+  },
+  "exports": {
+    ".": "./src/index.js"
+  },
   "dependencies": {
-    "@strata/server": "workspace:*"
+    "@strata/analysis": "workspace:*",
+    "@strata/core": "workspace:*",
+    "@strata/lineage": "workspace:*",
+    "@strata/server": "workspace:*",
+    "commander": "^14.0.3"
   }
 }

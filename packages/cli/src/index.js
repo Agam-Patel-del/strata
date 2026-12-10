@@ -1,0 +1,610 @@
+// @ts-check
+
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Command } from "commander";
+import {
+  getIndexStatus,
+  indexRepository,
+  indexSymbols,
+  openDatabase,
+  openReadOnlyDatabase,
+  parseConfig,
+} from "@strata/core";
+import {
+  buildLineage,
+  getSymbolHistory,
+  resolveSymbolAtLocation,
+} from "@strata/lineage";
+import {
+  analyzeRepository,
+  getCochangeForSymbol,
+  getRefactorAttribution,
+  getSuspectsForSymbol,
+  runBisect,
+} from "@strata/analysis";
+import { startServer } from "@strata/server";
+
+export const EXIT_CODES = {
+  OK: 0,
+  ERROR: 1,
+  INVALID_ARGS: 2,
+  NOT_FOUND: 3,
+};
+
+/**
+ * Resolve default database path `<repo>/.strata/index.db` or explicit `--db`.
+ * @param {string} repoPath
+ * @param {string} [dbOption]
+ * @returns {string}
+ */
+export function resolveDbPath(repoPath, dbOption) {
+  if (dbOption) return resolve(dbOption);
+  return join(resolve(repoPath), ".strata", "index.db");
+}
+
+/**
+ * Load optional `<repo>/strata.config.json` and apply CLI overrides.
+ * @param {string} repoPath
+ * @param {{ since?: string, history?: string, workers?: string }} [overrides]
+ */
+function loadRepoConfig(repoPath, overrides = {}) {
+  const configPath = join(resolve(repoPath), "strata.config.json");
+  /** @type {Record<string, any>} */
+  const raw = existsSync(configPath)
+    ? JSON.parse(readFileSync(configPath, "utf8"))
+    : {};
+
+  if (overrides.since !== undefined || overrides.history !== undefined) {
+    raw.history = { ...(raw.history ?? {}) };
+    if (overrides.since !== undefined) raw.history.since = overrides.since;
+    if (overrides.history !== undefined) raw.history.mode = overrides.history;
+  }
+  if (overrides.workers !== undefined) {
+    const parsedWorkers = Number.parseInt(overrides.workers, 10);
+    if (!Number.isInteger(parsedWorkers) || parsedWorkers <= 0) {
+      throw new Error(`Invalid --workers value: ${overrides.workers}`);
+    }
+    raw.pipeline = { ...(raw.pipeline ?? {}), workers: parsedWorkers };
+  }
+
+  return parseConfig(raw);
+}
+
+/**
+ * Parse a `<path>:<line>` target argument.
+ * @param {string} target
+ * @returns {{ path: string, line: number }}
+ */
+export function parsePathLine(target) {
+  const lastColon = target.lastIndexOf(":");
+  if (lastColon <= 0) {
+    throw new Error(`Expected <path>:<line>, received "${target}"`);
+  }
+  const path = target.slice(0, lastColon);
+  const lineStr = target.slice(lastColon + 1);
+  if (!/^\d+$/.test(lineStr)) {
+    throw new Error(`Invalid line number in "${target}"`);
+  }
+  const line = Number.parseInt(lineStr, 10);
+  if (line <= 0) {
+    throw new Error(`Line number must be positive in "${target}"`);
+  }
+  return { path, line };
+}
+
+/**
+ * Build the Strata CLI program with injectable streams for clean testing.
+ * @param {{ stdout?: NodeJS.WritableStream, stderr?: NodeJS.WritableStream, setExitCode?: (code: number) => void }} [io]
+ * @returns {Command}
+ */
+export function createCli(io = {}) {
+  const stdout = io.stdout ?? process.stdout;
+  const stderr = io.stderr ?? process.stderr;
+  const setExitCode =
+    io.setExitCode ??
+    ((code) => {
+      process.exitCode = code;
+    });
+
+  const writeOut = (/** @type {string} */ text) => {
+    stdout.write(`${text}\n`);
+  };
+  const writeErr = (/** @type {string} */ text) => {
+    stderr.write(`${text}\n`);
+  };
+
+  /**
+   * @param {boolean|undefined} asJson
+   * @param {unknown} data
+   * @param {string} humanText
+   */
+  const emitResult = (asJson, data, humanText) => {
+    if (asJson) {
+      writeOut(JSON.stringify(data, null, 2));
+    } else {
+      writeOut(humanText);
+    }
+  };
+
+  /**
+   * @param {boolean|undefined} asJson
+   * @param {number} code
+   * @param {string} message
+   */
+  const fail = (asJson, code, message) => {
+    setExitCode(code);
+    if (asJson) {
+      writeOut(JSON.stringify({ error: message, exitCode: code }, null, 2));
+    } else {
+      writeErr(`Error: ${message}`);
+    }
+  };
+
+  const program = new Command();
+  program
+    .name("strata")
+    .description(
+      "Reconstruct symbol lineage, co-change, and regression suspects",
+    )
+    .version("0.1.0");
+
+  // strata index <repo>
+  program
+    .command("index <repo>")
+    .description("Index Git history, symbols, lineage, and analysis")
+    .option("--db <path>", "SQLite index database path")
+    .option("--since <rev>", "Start indexing after revision")
+    .option("--history <mode>", "History traversal mode (first-parent|full)")
+    .option("--workers <n>", "Parser worker count")
+    .option("--reindex", "Rebuild lineage and analysis from scratch")
+    .option("--json", "Emit JSON output")
+    .action(async (repo, opts) => {
+      const repoPath = resolve(repo);
+      const dbPath = resolveDbPath(repoPath, opts.db);
+      let config;
+      try {
+        config = loadRepoConfig(repoPath, {
+          since: opts.since,
+          history: opts.history,
+          workers: opts.workers,
+        });
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          err instanceof Error ? err.message : String(err),
+        );
+        return;
+      }
+
+      mkdirSync(dirname(dbPath), { recursive: true });
+      const db = openDatabase(dbPath);
+      try {
+        writeErr(`Indexing ${repoPath} into ${dbPath}...`);
+        const history = await indexRepository(db, repoPath, config);
+        const symbols = await indexSymbols(db, repoPath, config);
+        const lineage = buildLineage(db, config, {
+          rebuild: Boolean(opts.reindex),
+        });
+        const analysis = await analyzeRepository(db, repoPath, config, {
+          rebuild: Boolean(opts.reindex),
+        });
+
+        const payload = {
+          repoPath,
+          dbPath,
+          history,
+          symbols,
+          lineage,
+          analysis,
+        };
+        emitResult(
+          opts.json,
+          payload,
+          [
+            `Indexed ${repoPath}`,
+            `  Commits  : ${history.commitCount} (${history.issueCount} history issues)`,
+            `  Blobs    : ${symbols.parsed} parsed, ${symbols.skipped} skipped, ${symbols.failed} failed`,
+            `  Lineage  : ${lineage.symbolsCreated} symbols, ${lineage.versionsCreated} versions, ${lineage.edgesCreated} edges`,
+            `  Analysis : ${analysis.classification.versionsClassified} classified, ${analysis.cochange.symbolPairs} symbol co-change pairs, ${analysis.szz.linksCreated} SZZ links`,
+          ].join("\n"),
+        );
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
+        );
+      } finally {
+        db.close();
+      }
+    });
+
+  // strata status <repo>
+  program
+    .command("status <repo>")
+    .description("Show index health and recorded issues")
+    .option("--db <path>", "SQLite index database path")
+    .option("--json", "Emit JSON output")
+    .action((repo, opts) => {
+      const dbPath = resolveDbPath(repo, opts.db);
+      if (!existsSync(dbPath)) {
+        fail(opts.json, EXIT_CODES.NOT_FOUND, `Index not found at ${dbPath}`);
+        return;
+      }
+      const db = openReadOnlyDatabase(dbPath);
+      try {
+        const status = getIndexStatus(db);
+        const fileChangeCount = /** @type {{ count: number }} */ (
+          db.prepare("SELECT COUNT(*) AS count FROM file_changes").get()
+        ).count;
+        const issues = db
+          .prepare(
+            `
+            SELECT stage, kind, COUNT(*) AS count
+            FROM index_issues
+            GROUP BY stage, kind
+            ORDER BY count DESC, stage ASC, kind ASC
+            LIMIT 25
+          `,
+          )
+          .all();
+        const payload = { dbPath, ...status, fileChangeCount, issues };
+        emitResult(
+          opts.json,
+          payload,
+          [
+            `Strata index status (${dbPath})`,
+            `  HEAD OID     : ${status.headOid ?? "(none)"}`,
+            `  Last indexed : ${status.lastIndexedOid ?? "(none)"}`,
+            `  Commits      : ${status.commitCount}`,
+            `  File changes : ${fileChangeCount}`,
+            `  Issues       : ${status.issueCount}`,
+          ].join("\n"),
+        );
+      } finally {
+        db.close();
+      }
+    });
+
+  // strata history <repo> <path>:<line>
+  program
+    .command("history <repo> <target>")
+    .description("Show symbol lineage history at <path>:<line>")
+    .option("--db <path>", "SQLite index database path")
+    .option("--limit <n>", "Maximum versions to display", "50")
+    .option("--json", "Emit JSON output")
+    .action((repo, target, opts) => {
+      let loc;
+      try {
+        loc = parsePathLine(target);
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          err instanceof Error ? err.message : String(err),
+        );
+        return;
+      }
+      const limit = Number.parseInt(opts.limit, 10);
+      if (!Number.isInteger(limit) || limit <= 0) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          `Invalid --limit: ${opts.limit}`,
+        );
+        return;
+      }
+
+      const dbPath = resolveDbPath(repo, opts.db);
+      if (!existsSync(dbPath)) {
+        fail(opts.json, EXIT_CODES.NOT_FOUND, `Index not found at ${dbPath}`);
+        return;
+      }
+      const db = openReadOnlyDatabase(dbPath);
+      try {
+        const resolved = resolveSymbolAtLocation(db, loc);
+        if (!resolved.symbol) {
+          fail(
+            opts.json,
+            EXIT_CODES.NOT_FOUND,
+            `No symbol found at ${loc.path}:${loc.line}`,
+          );
+          return;
+        }
+        const history = getSymbolHistory(db, resolved.symbol.symbolId, {
+          limit,
+        });
+        const refactors = getRefactorAttribution(db, resolved.symbol.symbolId, {
+          limit: 10,
+        });
+        const payload = {
+          symbol: resolved.symbol,
+          history,
+          refactors,
+        };
+        const lines = (history?.versions ?? []).map(
+          (v) =>
+            `  [${v.change_class ?? "unknown"}] ${v.commit_oid.slice(0, 8)} ${v.path}:${v.start_line}-${v.end_line} (${v.qualified_name})`,
+        );
+        emitResult(
+          opts.json,
+          payload,
+          [
+            `History for ${resolved.symbol.qualifiedName} (#${resolved.symbol.symbolId}, ${resolved.symbol.kind}):`,
+            ...lines,
+          ].join("\n"),
+        );
+      } finally {
+        db.close();
+      }
+    });
+
+  // strata cochange <repo> <path>:<line>
+  program
+    .command("cochange <repo> <target>")
+    .description("Show co-change partners for symbol at <path>:<line>")
+    .option("--db <path>", "SQLite index database path")
+    .option("--limit <n>", "Maximum partners to display", "25")
+    .option("--json", "Emit JSON output")
+    .action((repo, target, opts) => {
+      let loc;
+      try {
+        loc = parsePathLine(target);
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          err instanceof Error ? err.message : String(err),
+        );
+        return;
+      }
+      const limit = Number.parseInt(opts.limit, 10);
+      if (!Number.isInteger(limit) || limit <= 0) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          `Invalid --limit: ${opts.limit}`,
+        );
+        return;
+      }
+
+      const dbPath = resolveDbPath(repo, opts.db);
+      if (!existsSync(dbPath)) {
+        fail(opts.json, EXIT_CODES.NOT_FOUND, `Index not found at ${dbPath}`);
+        return;
+      }
+      const db = openReadOnlyDatabase(dbPath);
+      try {
+        const resolved = resolveSymbolAtLocation(db, loc);
+        if (!resolved.symbol) {
+          fail(
+            opts.json,
+            EXIT_CODES.NOT_FOUND,
+            `No symbol found at ${loc.path}:${loc.line}`,
+          );
+          return;
+        }
+        const partners = getCochangeForSymbol(db, resolved.symbol.symbolId, {
+          limit,
+        });
+        const payload = { symbol: resolved.symbol, partners };
+        const lines = partners.map(
+          (p) =>
+            `  ${p.qualifiedName ?? `#${p.symbolId}`} (${p.path ?? "?"}) support=${p.support} conf=${p.confidence.toFixed(2)} weight=${p.weight.toFixed(2)}`,
+        );
+        emitResult(
+          opts.json,
+          payload,
+          [
+            `Co-change partners for ${resolved.symbol.qualifiedName}:`,
+            ...(lines.length > 0 ? lines : ["  (none)"]),
+          ].join("\n"),
+        );
+      } finally {
+        db.close();
+      }
+    });
+
+  // strata suspects <repo> <path>:<line>
+  program
+    .command("suspects <repo> <target>")
+    .description(
+      "Show ranked regression suspects (with evidence) for symbol at <path>:<line>",
+    )
+    .option("--db <path>", "SQLite index database path")
+    .option("--since <rev>", "Filter suspects at or after commit OID")
+    .option("--limit <n>", "Maximum suspects to display", "20")
+    .option("--json", "Emit JSON output")
+    .action((repo, target, opts) => {
+      let loc;
+      try {
+        loc = parsePathLine(target);
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          err instanceof Error ? err.message : String(err),
+        );
+        return;
+      }
+      const limit = Number.parseInt(opts.limit, 10);
+      if (!Number.isInteger(limit) || limit <= 0) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          `Invalid --limit: ${opts.limit}`,
+        );
+        return;
+      }
+
+      const dbPath = resolveDbPath(repo, opts.db);
+      if (!existsSync(dbPath)) {
+        fail(opts.json, EXIT_CODES.NOT_FOUND, `Index not found at ${dbPath}`);
+        return;
+      }
+      const db = openReadOnlyDatabase(dbPath);
+      try {
+        const resolved = resolveSymbolAtLocation(db, loc);
+        if (!resolved.symbol) {
+          fail(
+            opts.json,
+            EXIT_CODES.NOT_FOUND,
+            `No symbol found at ${loc.path}:${loc.line}`,
+          );
+          return;
+        }
+        const result = getSuspectsForSymbol(db, resolved.symbol.symbolId, {
+          sinceOid: opts.since,
+          limit,
+        });
+        const payload = { symbol: resolved.symbol, ...result };
+        const lines = result.suspects.map(
+          (s) =>
+            `  #${s.rank} [suspect] ${s.commitOid.slice(0, 8)} score=${s.score.toFixed(3)} — ${s.evidence.map((e) => e.detail).join("; ")}`,
+        );
+        emitResult(
+          opts.json,
+          payload,
+          [
+            `Regression suspects for ${resolved.symbol.qualifiedName} (correlation is not causation):`,
+            ...(lines.length > 0 ? lines : ["  (none)"]),
+          ].join("\n"),
+        );
+      } finally {
+        db.close();
+      }
+    });
+
+  // strata bisect <repo> --good <rev> --bad <rev> --cmd "<test command>"
+  program
+    .command("bisect <repo>")
+    .description(
+      "Run git bisect in a temporary worktree to identify the commit that introduced a failure",
+    )
+    .requiredOption("--good <rev>", "Known good revision")
+    .requiredOption("--bad <rev>", "Known bad revision")
+    .requiredOption("--cmd <command>", "Command exiting non-zero on failure")
+    .option("--timeout <ms>", "Per-step timeout in ms", "30000")
+    .option("--json", "Emit JSON output")
+    .action(async (repo, opts) => {
+      const stepTimeoutMs = Number.parseInt(opts.timeout, 10);
+      if (!Number.isInteger(stepTimeoutMs) || stepTimeoutMs <= 0) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          `Invalid --timeout: ${opts.timeout}`,
+        );
+        return;
+      }
+      try {
+        writeErr(
+          `Running git bisect in temporary worktree for ${resolve(repo)}...`,
+        );
+        const result = await runBisect({
+          repoPath: resolve(repo),
+          goodRev: opts.good,
+          badRev: opts.bad,
+          cmd: opts.cmd,
+          stepTimeoutMs,
+        });
+        emitResult(
+          opts.json,
+          result,
+          `${result.summary} (steps: ${result.steps})`,
+        );
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
+
+  // strata serve <repo>
+  program
+    .command("serve <repo>")
+    .description("Start the Strata HTTP query API server")
+    .option("--db <path>", "SQLite index database path")
+    .option("--port <n>", "HTTP port", "3141")
+    .option("--host <host>", "HTTP host", "127.0.0.1")
+    .option("--json", "Emit JSON startup info")
+    .action(async (repo, opts) => {
+      const port = Number.parseInt(opts.port, 10);
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          `Invalid --port: ${opts.port}`,
+        );
+        return;
+      }
+      const dbPath = resolveDbPath(repo, opts.db);
+      if (!existsSync(dbPath)) {
+        fail(opts.json, EXIT_CODES.NOT_FOUND, `Index not found at ${dbPath}`);
+        return;
+      }
+      try {
+        const handle = await startServer({
+          dbPath,
+          port,
+          host: opts.host,
+        });
+        emitResult(
+          opts.json,
+          {
+            url: `http://${opts.host}:${handle.port}`,
+            port: handle.port,
+            dbPath,
+          },
+          `Strata API listening on http://${opts.host}:${handle.port} (db: ${dbPath})`,
+        );
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
+
+  // strata eval
+  program
+    .command("eval")
+    .description("Run the Strata M3/M4 evaluation suite")
+    .option("--write-result", "Write baseline evaluation JSON files")
+    .option("--json", "Emit JSON output")
+    .action(async (opts) => {
+      try {
+        const evalModulePath = resolve(
+          dirname(fileURLToPath(import.meta.url)),
+          "../../../eval/run.js",
+        );
+        const { runEvaluation, runAnalysisEvaluation } = await import(
+          evalModulePath
+        );
+        const lineage = await runEvaluation({
+          writeResult: Boolean(opts.writeResult),
+          printTable: !opts.json,
+        });
+        const analysis = await runAnalysisEvaluation({
+          writeResult: Boolean(opts.writeResult),
+          printTable: !opts.json,
+        });
+        if (opts.json) {
+          writeOut(JSON.stringify({ lineage, analysis }, null, 2));
+        }
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+    });
+
+  return program;
+}
