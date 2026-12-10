@@ -7,7 +7,8 @@
     ".": "./src/index.js",
     "./config": "./src/config/index.js",
     "./db": "./src/db/index.js",
-    "./logger": "./src/logger.js"
+    "./logger": "./src/logger.js",
+    "./git": "./src/git/history.js"
   },
   "dependencies": {
     "better-sqlite3": "^12.2.0",
