@@ -216,6 +216,7 @@ describe("HTTP query API server", () => {
       expect(commitsBody.commits).toHaveLength(3);
 
       const latestVersionId = hp2.versions[0].id;
+      const firstVersionId = hp1.versions[0].id;
       const diffRes = await fetch(
         `${baseUrl}/api/symbol/${symbolId}/diff?toVersion=${latestVersionId}`,
       );
@@ -223,6 +224,33 @@ describe("HTTP query API server", () => {
       const diffBody = await diffRes.json();
       expect(diffBody.beforeSource).toContain("x + 2");
       expect(diffBody.afterSource).toContain("x + 3");
+
+      // Arbitrary 2-version diff (v1 -> v3)
+      const diffAnyRes = await fetch(
+        `${baseUrl}/api/symbol/${symbolId}/diff?fromVersion=${firstVersionId}&toVersion=${latestVersionId}`,
+      );
+      expect(diffAnyRes.status).toBe(200);
+      const diffAnyBody = await diffAnyRes.json();
+      expect(diffAnyBody.beforeSource).toContain("x + 1");
+      expect(diffAnyBody.afterSource).toContain("x + 3");
+
+      // Files & file content endpoints
+      const filesRes = await fetch(`${baseUrl}/api/files`);
+      expect(filesRes.status).toBe(200);
+      const filesBody = await filesRes.json();
+      expect(
+        filesBody.items.some(
+          (/** @type {{ path: string }} */ f) => f.path === "src/a.js",
+        ),
+      ).toBe(true);
+
+      const fileRes = await fetch(
+        `${baseUrl}/api/file?path=${encodeURIComponent("src/a.js")}`,
+      );
+      expect(fileRes.status).toBe(200);
+      const fileBody = await fileRes.json();
+      expect(fileBody.content).toContain("compute");
+      expect(fileBody.symbols.length).toBeGreaterThanOrEqual(1);
 
       // 8. Query latency check (p95 well under 200ms / 300ms targets)
       const histLatencies = [];

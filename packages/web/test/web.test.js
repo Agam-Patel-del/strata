@@ -15,6 +15,7 @@ import { buildLineage } from "../../lineage/src/index.js";
 import { analyzeRepository } from "../../analysis/src/index.js";
 import { startServer } from "@strata/server";
 import { App } from "../src/App.js";
+import { FileViewerPanel } from "../src/components/FileViewerPanel.js";
 import { TimelinePanel } from "../src/components/TimelinePanel.js";
 import { StatusBadge } from "../src/components/StatusBadge.js";
 import { computeLineDiff } from "../src/diff.js";
@@ -284,6 +285,27 @@ describe("web UI virtualization, graph caps, and diff", () => {
       expect(html).toContain("System");
       expect(html).toContain("Light");
       expect(html).toContain("Dark");
+      expect(html).toContain("Browse file");
+      expect(html).toContain("From (A)");
+      expect(html).toContain("To (B)");
+
+      // FileViewerPanel renders clickable lines and symbol chips
+      const fileRes = await fetch(
+        `${baseUrl}/api/file?path=${encodeURIComponent("src/calc.js")}`,
+      ).then((r) => r.json());
+      const fileHtml = renderToStaticMarkup(
+        React.createElement(FileViewerPanel, {
+          fileData: fileRes,
+          selectedSymbolId: symId,
+          selectedLine: 2,
+          lineNotice: null,
+          loading: false,
+          onSelectLine: () => {},
+        }),
+      );
+      expect(fileHtml).toContain("src/calc.js");
+      expect(fileHtml).toContain("code-line-btn");
+      expect(fileHtml).toContain("in-selected-symbol");
     } finally {
       await handle.close();
     }

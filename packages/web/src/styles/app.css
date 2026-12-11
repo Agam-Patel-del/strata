@@ -241,6 +241,10 @@ button:disabled {
 }
 
 .rail-file {
+  width: 100%;
+  border: none;
+  text-align: left;
+  cursor: pointer;
   padding: var(--s-2) var(--s-3);
   font-family: var(--font-mono);
   font-size: 12px;
@@ -248,6 +252,11 @@ button:disabled {
   background: var(--sunken);
   border-bottom: 1px solid var(--border);
   word-break: break-all;
+}
+
+.rail-file:hover {
+  color: var(--text);
+  background: var(--accent-soft);
 }
 
 .rail-item {
@@ -446,11 +455,12 @@ button:disabled {
 .timeline-row {
   width: 100%;
   display: grid;
-  grid-template-columns: 110px 76px minmax(0, 1fr) auto;
+  grid-template-columns: 28px 82px 68px minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--s-3);
+  gap: var(--s-2);
   padding: 0 var(--s-3);
   border: none;
+  border-left: 3px solid transparent;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
@@ -468,12 +478,66 @@ button:disabled {
 
 .timeline-row.selected {
   background: var(--accent-soft);
+  border-left-color: var(--accent);
 }
 
-.timeline-row.is-suspect .mark-slot {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.timeline-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+.timeline-track::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--border);
+  transform: translateX(-50%);
+}
+
+.timeline-node {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
   border-radius: 999px;
+  background: var(--surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.timeline-row.band-alt .timeline-node {
+  background: var(--sunken);
+}
+
+.timeline-row.selected .timeline-node {
+  background: var(--accent-soft);
+}
+
+.timeline-row.is-suspect .timeline-node {
+  border: 2px solid var(--accent);
+}
+
+.timeline-class-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.suspect-pill {
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 var(--s-1);
+  border-radius: var(--r-1);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  margin-left: var(--s-2);
 }
 
 /* Tables */
@@ -559,6 +623,37 @@ button:disabled {
 
 .tok-punct {
   color: var(--syn-punct);
+}
+
+.code-line-btn {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  padding: 1px var(--s-2);
+  border: none;
+  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  white-space: pre;
+  cursor: pointer;
+}
+
+.code-line-btn:hover {
+  background: var(--sunken);
+}
+
+.code-line-btn.in-symbol {
+  border-left-color: var(--border-strong);
+}
+
+.code-line-btn.in-selected-symbol {
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.code-line-btn.is-clicked-line {
+  outline: 1px solid var(--accent);
 }
 
 .diff-line {

@@ -99,3 +99,27 @@ export function fetchSymbols(q = "", cursor = 0, limit = 200) {
   if (q.trim()) params.set("q", q.trim());
   return fetchJson(`/api/symbols?${params.toString()}`);
 }
+
+/**
+ * @param {string} [q]
+ * @param {number} [cursor]
+ * @param {number} [limit]
+ */
+export function fetchFiles(q = "", cursor = 0, limit = 200) {
+  const params = new URLSearchParams({
+    cursor: String(cursor),
+    limit: String(limit),
+  });
+  if (q.trim()) params.set("q", q.trim());
+  return fetchJson(`/api/files?${params.toString()}`);
+}
+
+/**
+ * @param {string} path
+ * @param {string} [commit]
+ */
+export function fetchFileContent(path, commit) {
+  const params = new URLSearchParams({ path });
+  if (commit) params.set("commit", commit);
+  return fetchJson(`/api/file?${params.toString()}`);
+}

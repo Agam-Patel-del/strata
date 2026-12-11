@@ -9,9 +9,14 @@ Express + Zod HTTP query API for Strata:
 ## Endpoints
 
 - `GET /api/status`
+- `GET /api/symbols?q=&cursor=&limit=`
+- `GET /api/files?q=&cursor=&limit=`
+- `GET /api/file?path=&commit=`
 - `GET /api/symbol?path=&line=&commit=`
 - `GET /api/symbol/:id/history?cursor=&limit=`
+- `GET /api/symbol/:id/diff?fromVersion=&toVersion=`
 - `GET /api/symbol/:id/cochange?cursor=&limit=`
 - `GET /api/symbol/:id/suspects?since=&cursor=&limit=`
 - `GET /api/commit/:oid`
+- `GET /api/commits?cursor=&limit=`
 - `GET /api/graph/dependencies?commit=&cursor=&limit=`

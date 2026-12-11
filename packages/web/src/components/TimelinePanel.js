@@ -265,9 +265,17 @@ export function TimelinePanel({
                     },
                     h(
                       "span",
-                      { className: "mark-slot" },
-                      h(ChangeBadge, { changeClass: cls }),
+                      { className: "timeline-track" },
+                      h(
+                        "span",
+                        {
+                          className: "timeline-node",
+                          title: isSuspect ? `${cls} (suspect)` : cls,
+                        },
+                        h(ChangeShape, { changeClass: cls, size: 12 }),
+                      ),
                     ),
+                    h("span", { className: "timeline-class-label" }, cls),
                     h(
                       "span",
                       { className: "mono muted" },
@@ -283,6 +291,9 @@ export function TimelinePanel({
                         },
                       },
                       subject || "(no message)",
+                      isSuspect
+                        ? h("span", { className: "suspect-pill" }, "suspect")
+                        : null,
                     ),
                     h(
                       "span",

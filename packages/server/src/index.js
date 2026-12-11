@@ -43,11 +43,18 @@ const dependenciesQuerySchema = paginationSchema.extend({
     .optional(),
 });
 const diffQuerySchema = z.object({
-  fromVersion: z.coerce.number().int().positive().optional(),
+  fromVersion: z.coerce.number().int().min(0).optional(),
   toVersion: z.coerce.number().int().positive(),
 });
 const symbolsListQuerySchema = paginationSchema.extend({
   q: z.string().max(200).optional(),
+});
+const fileQuerySchema = z.object({
+  path: z.string().min(1).max(500),
+  commit: z
+    .string()
+    .regex(/^[0-9a-f]{40}$/i, "commit must be a 40-character hex OID")
+    .optional(),
 });
 
 /**
@@ -245,6 +252,115 @@ export function createApp(options) {
         partial,
       },
       "items",
+      maxResponseBytes,
+    );
+  });
+
+  // GET /api/files?q=&cursor=&limit=
+  app.get("/api/files", (req, res) => {
+    const start = Date.now();
+    const parsed = symbolsListQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid files query parameters",
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const { cursor, limit, q } = parsed.data;
+    const term = q ? `%${q.trim()}%` : null;
+    const rows = /** @type {Array<{ path: string, symbol_count: number }>} */ (
+      db
+        .prepare(
+          `
+          SELECT path, COUNT(*) AS symbol_count
+          FROM lineage_state
+          WHERE (? IS NULL OR path LIKE ?)
+          GROUP BY path
+          ORDER BY path ASC
+          LIMIT ? OFFSET ?
+        `,
+        )
+        .all(term, term, limit + 1, cursor)
+    );
+
+    const hasMore = rows.length > limit;
+    const items = (hasMore ? rows.slice(0, limit) : rows).map((r) => ({
+      path: r.path,
+      symbolCount: r.symbol_count,
+    }));
+    const nextCursor = hasMore ? String(cursor + items.length) : null;
+    const partial = Date.now() - start > queryBudgetMs;
+
+    sendBoundedJson(
+      res,
+      {
+        items,
+        cursor: String(cursor),
+        nextCursor,
+        hasMore,
+        partial,
+      },
+      "items",
+      maxResponseBytes,
+    );
+  });
+
+  // GET /api/file?path=&commit=
+  app.get("/api/file", async (req, res) => {
+    const start = Date.now();
+    const parsed = fileQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid file query parameters",
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const { path: filePath, commit } = parsed.data;
+    const targetOid = commit ?? getIndexStatus(db).headOid ?? "HEAD";
+    const content = repoPath
+      ? await readSymbolSliceFromGit(repoPath, targetOid, filePath, 1, 50_000)
+      : null;
+
+    const symbols =
+      /** @type {Array<{ symbol_id: number, qualified_name: string, kind: string, start_line: number, end_line: number }>} */ (
+        db
+          .prepare(
+            `
+            SELECT symbol_id, qualified_name, kind, start_line, end_line
+            FROM lineage_state
+            WHERE path = ?
+            ORDER BY start_line ASC, symbol_id ASC
+          `,
+          )
+          .all(filePath)
+      ).map((r) => ({
+        symbolId: r.symbol_id,
+        qualifiedName: r.qualified_name,
+        kind: r.kind,
+        startLine: r.start_line,
+        endLine: r.end_line,
+      }));
+
+    if (content === null && symbols.length === 0) {
+      res.status(404).json({ error: `File ${filePath} not found in index` });
+      return;
+    }
+
+    const partial = Date.now() - start > queryBudgetMs;
+    sendBoundedJson(
+      res,
+      {
+        path: filePath,
+        commitOid: targetOid,
+        content,
+        symbols,
+        partial,
+      },
+      null,
       maxResponseBytes,
     );
   });
@@ -654,7 +770,9 @@ export function createApp(options) {
     }
 
     let fromRow = null;
-    if (fromVersion) {
+    if (fromVersion === 0) {
+      fromRow = null;
+    } else if (fromVersion) {
       fromRow =
         /** @type {typeof toRow} */ (
           selectVersion.get(fromVersion, symbolId)

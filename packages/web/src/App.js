@@ -5,6 +5,7 @@ import {
   fetchCochange,
   fetchCommits,
   fetchDependencies,
+  fetchFileContent,
   fetchStatus,
   fetchSuspects,
   fetchSymbolDiff,
@@ -17,6 +18,7 @@ import { CommandPalette } from "./components/CommandPalette.js";
 import { DependencyExplorerPanel } from "./components/DependencyExplorerPanel.js";
 import { DiffPanel } from "./components/DiffPanel.js";
 import { EvidencePanel } from "./components/EvidencePanel.js";
+import { FileViewerPanel } from "./components/FileViewerPanel.js";
 import { StatusBadge } from "./components/StatusBadge.js";
 import { StatusPanel } from "./components/StatusPanel.js";
 import { StrataMark } from "./components/StrataMark.js";
@@ -42,9 +44,26 @@ export function App(props) {
     applyTheme(readStoredTheme()),
   );
   const [activeTab, setActiveTab] = useState(
-    /** @type {'timeline'|'cochange'|'dependencies'|'status'} */ ("timeline"),
+    /** @type {'timeline'|'file'|'cochange'|'dependencies'|'status'} */ (
+      "timeline"
+    ),
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const [fileData, setFileData] = useState(initialData?.fileData ?? null);
+  const [fileLoading, setFileLoading] = useState(false);
+  const [selectedLine, setSelectedLine] = useState(
+    /** @type {number|null} */ (null),
+  );
+  const [lineNotice, setLineNotice] = useState(
+    /** @type {string|null} */ (null),
+  );
+  const [compareFromId, setCompareFromId] = useState(
+    /** @type {number|null} */ (null),
+  );
+  const [compareToId, setCompareToId] = useState(
+    /** @type {number|null} */ (null),
+  );
 
   const [railFilter, setRailFilter] = useState("");
   const [indexedSymbols, setIndexedSymbols] = useState(
@@ -95,13 +114,30 @@ export function App(props) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  const loadFile = async (/** @type {string} */ targetPath) => {
+    setFileLoading(true);
+    setLineNotice(null);
+    setSelectedLine(null);
+    try {
+      const data = await fetchFileContent(targetPath);
+      setFileData(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFileLoading(false);
+    }
+  };
+
   const loadSymbolByLocation = async (
     /** @type {string} */ targetPath,
     /** @type {number} */ targetLine,
+    /** @type {{ fromFileClick?: boolean }} */ opts = {},
   ) => {
     setError(null);
+    setLineNotice(null);
     setPathInput(targetPath);
     setLineInput(String(targetLine));
+    setSelectedLine(targetLine);
     setLoading(true);
     try {
       const resolved = await resolveSymbol(targetPath, targetLine);
@@ -117,22 +153,48 @@ export function App(props) {
       setCochange(co.items ?? []);
       setSuspects(sus.suspects ?? []);
 
+      if (!fileData || fileData.path !== targetPath) {
+        void loadFile(targetPath);
+      }
+
       const latest = hist.versions?.[hist.versions.length - 1];
+      const prev =
+        hist.versions?.length >= 2
+          ? hist.versions[hist.versions.length - 2]
+          : null;
       if (latest) {
         setSelectedVersionId(latest.id);
+        setCompareFromId(prev ? prev.id : 0);
+        setCompareToId(latest.id);
         setDiffLoading(true);
         try {
-          const diff = await fetchSymbolDiff(sym.symbolId, latest.id);
+          const diff = await fetchSymbolDiff(
+            sym.symbolId,
+            latest.id,
+            prev ? prev.id : 0,
+          );
           setDiffData(diff);
         } finally {
           setDiffLoading(false);
         }
       } else {
         setSelectedVersionId(null);
+        setCompareFromId(null);
+        setCompareToId(null);
         setDiffData(null);
       }
+      if (opts.fromFileClick) {
+        setActiveTab("timeline");
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      if (opts.fromFileClick) {
+        setLineNotice(
+          `Line ${targetLine} in ${targetPath} is not inside an indexed symbol.`,
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -195,9 +257,35 @@ export function App(props) {
   const handleSelectVersion = async (/** @type {number} */ versionId) => {
     if (!symbol?.symbolId) return;
     setSelectedVersionId(versionId);
+    const versions = history?.versions ?? [];
+    const idx = versions.findIndex(
+      (/** @type {{ id: number }} */ v) => v.id === versionId,
+    );
+    const prevId = idx > 0 ? versions[idx - 1].id : 0;
+    setCompareFromId(prevId);
+    setCompareToId(versionId);
     setDiffLoading(true);
     try {
-      const diff = await fetchSymbolDiff(symbol.symbolId, versionId);
+      const diff = await fetchSymbolDiff(symbol.symbolId, versionId, prevId);
+      setDiffData(diff);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiffLoading(false);
+    }
+  };
+
+  const handleCompareVersions = async (
+    /** @type {number|null} */ fromId,
+    /** @type {number} */ toId,
+  ) => {
+    if (!symbol?.symbolId) return;
+    setCompareFromId(fromId);
+    setCompareToId(toId);
+    setSelectedVersionId(toId);
+    setDiffLoading(true);
+    try {
+      const diff = await fetchSymbolDiff(symbol.symbolId, toId, fromId);
       setDiffData(diff);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -367,7 +455,18 @@ export function App(props) {
                 h(
                   "div",
                   { key: filePath },
-                  h("div", { className: "rail-file" }, filePath),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "rail-file",
+                      onClick: () => {
+                        setActiveTab("file");
+                        void loadFile(filePath);
+                      },
+                    },
+                    filePath,
+                  ),
                   list.map((s) =>
                     h(
                       "button",
@@ -444,6 +543,7 @@ export function App(props) {
           { className: "tabs", role: "tablist", "aria-label": "Views" },
           [
             ["timeline", "Timeline & Diff"],
+            ["file", "Browse file"],
             ["cochange", "Co-change"],
             ["dependencies", "Dependencies"],
             ["status", "Index status"],
@@ -458,7 +558,7 @@ export function App(props) {
                 "aria-selected": activeTab === id ? "true" : "false",
                 onClick: () =>
                   setActiveTab(
-                    /** @type {'timeline'|'cochange'|'dependencies'|'status'} */ (
+                    /** @type {'timeline'|'file'|'cochange'|'dependencies'|'status'} */ (
                       id
                     ),
                   ),
@@ -534,28 +634,43 @@ export function App(props) {
                   onSelectVersion: (id) => void handleSelectVersion(id),
                 }),
                 h(DiffPanel, {
+                  versions: history?.versions ?? [],
+                  compareFromId,
+                  compareToId,
+                  onChangeCompare: (fromId, toId) =>
+                    void handleCompareVersions(fromId, toId),
                   diffData,
                   edgeReason: selectedEdgeReason,
                   loading: diffLoading,
                 }),
               )
-            : activeTab === "cochange"
-              ? h(CochangeGraphPanel, {
-                  rootSymbol: symbol,
-                  partners: cochange,
-                  resolvedTheme,
+            : activeTab === "file"
+              ? h(FileViewerPanel, {
+                  fileData,
+                  selectedSymbolId: symbol?.symbolId ?? null,
+                  selectedLine,
+                  lineNotice,
+                  loading: fileLoading,
+                  onSelectLine: (p, l) =>
+                    void loadSymbolByLocation(p, l, { fromFileClick: true }),
                 })
-              : activeTab === "dependencies"
-                ? h(DependencyExplorerPanel, {
-                    commits,
-                    selectedCommitIndex,
-                    onSelectCommitIndex: (idx) =>
-                      void handleSelectCommitIndex(idx),
-                    nodes: depGraph.nodes ?? [],
-                    edges: depGraph.edges ?? [],
+              : activeTab === "cochange"
+                ? h(CochangeGraphPanel, {
+                    rootSymbol: symbol,
+                    partners: cochange,
                     resolvedTheme,
                   })
-                : h(StatusPanel, { status }),
+                : activeTab === "dependencies"
+                  ? h(DependencyExplorerPanel, {
+                      commits,
+                      selectedCommitIndex,
+                      onSelectCommitIndex: (idx) =>
+                        void handleSelectCommitIndex(idx),
+                      nodes: depGraph.nodes ?? [],
+                      edges: depGraph.edges ?? [],
+                      resolvedTheme,
+                    })
+                  : h(StatusPanel, { status }),
         ),
       ),
       h(EvidencePanel, {

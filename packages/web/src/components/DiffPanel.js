@@ -8,12 +8,16 @@ import { ChangeBadge } from "./ChangeBadge.js";
 const h = React.createElement;
 
 /**
- * Symbol-only diff viewer with header strip, copy-hash button,
- * formatting-only filter, and layout-matching skeleton state.
+ * Symbol-only diff viewer with arbitrary two-version comparison (Version A -> Version B),
+ * header strip, copy-hash button, formatting-only filter, and layout-matching skeleton state.
  * @param {{
+ *   versions?: Array<{ id: number, commit_oid: string, commit_seq: number, change_class: string|null, message: string|null }>,
+ *   compareFromId?: number|null,
+ *   compareToId?: number|null,
+ *   onChangeCompare?: (fromId: number|null, toId: number) => void,
  *   diffData: {
- *     fromVersion: { commit_oid: string, path: string, start_line: number, end_line: number }|null,
- *     toVersion: { commit_oid: string, path: string, start_line: number, end_line: number, change_class: string|null },
+ *     fromVersion: { id?: number, commit_oid: string, path: string, start_line: number, end_line: number }|null,
+ *     toVersion: { id?: number, commit_oid: string, path: string, start_line: number, end_line: number, change_class: string|null },
  *     beforeSource: string|null,
  *     afterSource: string|null,
  *   }|null,
@@ -21,7 +25,15 @@ const h = React.createElement;
  *   loading: boolean,
  * }} props
  */
-export function DiffPanel({ diffData, edgeReason = null, loading }) {
+export function DiffPanel({
+  versions = [],
+  compareFromId = null,
+  compareToId = null,
+  onChangeCompare,
+  diffData,
+  edgeReason = null,
+  loading,
+}) {
   const [hideWhitespace, setHideWhitespace] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -68,26 +80,103 @@ export function DiffPanel({ diffData, edgeReason = null, loading }) {
       "div",
       { className: "section-head" },
       h("h2", { className: "section-title" }, "Symbol-Only Diff"),
-      diffData
-        ? h(
-            "label",
-            {
-              className: "muted",
-              style: {
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
+      h(
+        "div",
+        {
+          style: {
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "12px",
+            alignItems: "center",
+          },
+        },
+        versions.length >= 2 && onChangeCompare
+          ? h(
+              "div",
+              { style: { display: "flex", gap: "8px", alignItems: "center" } },
+              h(
+                "label",
+                { className: "field-label", htmlFor: "diff-from-select" },
+                "From (A)",
+              ),
+              h(
+                "select",
+                {
+                  id: "diff-from-select",
+                  className: "input mono",
+                  value: String(
+                    compareFromId ?? diffData?.fromVersion?.id ?? "",
+                  ),
+                  onChange: (/** @type {any} */ e) => {
+                    const nextFrom = e.target.value
+                      ? Number.parseInt(e.target.value, 10)
+                      : 0;
+                    const targetTo =
+                      compareToId ??
+                      diffData?.toVersion?.id ??
+                      versions[versions.length - 1].id;
+                    onChangeCompare(nextFrom, targetTo);
+                  },
+                },
+                h("option", { value: "0" }, "(empty)"),
+                versions.map((v) =>
+                  h(
+                    "option",
+                    { key: v.id, value: String(v.id) },
+                    `#${v.commit_seq} ${v.commit_oid.slice(0, 7)} (${v.change_class ?? "unknown"})`,
+                  ),
+                ),
+              ),
+              h(
+                "label",
+                { className: "field-label", htmlFor: "diff-to-select" },
+                "To (B)",
+              ),
+              h(
+                "select",
+                {
+                  id: "diff-to-select",
+                  className: "input mono",
+                  value: String(compareToId ?? diffData?.toVersion?.id ?? ""),
+                  onChange: (/** @type {any} */ e) => {
+                    const nextTo = Number.parseInt(e.target.value, 10);
+                    onChangeCompare(
+                      compareFromId ?? diffData?.fromVersion?.id ?? null,
+                      nextTo,
+                    );
+                  },
+                },
+                versions.map((v) =>
+                  h(
+                    "option",
+                    { key: v.id, value: String(v.id) },
+                    `#${v.commit_seq} ${v.commit_oid.slice(0, 7)} (${v.change_class ?? "unknown"})`,
+                  ),
+                ),
+              ),
+            )
+          : null,
+        diffData
+          ? h(
+              "label",
+              {
+                className: "muted",
+                style: {
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                },
               },
-            },
-            h("input", {
-              type: "checkbox",
-              checked: hideWhitespace,
-              onChange: (/** @type {any} */ e) =>
-                setHideWhitespace(e.target.checked),
-            }),
-            "Hide whitespace and formatting changes",
-          )
-        : null,
+              h("input", {
+                type: "checkbox",
+                checked: hideWhitespace,
+                onChange: (/** @type {any} */ e) =>
+                  setHideWhitespace(e.target.checked),
+              }),
+              "Hide whitespace and formatting changes",
+            )
+          : null,
+      ),
     ),
     loading
       ? h(
