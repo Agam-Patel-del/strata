@@ -1,12 +1,13 @@
 // @ts-check
 
 import React from "react";
+import { ChangeBadge } from "./ChangeBadge.js";
 
 const h = React.createElement;
 
 /**
- * Evidence panel displaying lineage edge reasons/scores, refactor attributions,
- * and ranked regression suspects (explicitly labeled as suspects, never causes).
+ * Right-hand inspector showing suspects (with score meter + receipt rows),
+ * lineage edge reasons/scores, and refactor attributions.
  * @param {{
  *   edges: Array<{ from_version: number|null, to_version: number, type: string, score: number, reason: string }>,
  *   refactors: Array<{ commitOid: string, impactScore: number, linesMoved: number, symbolsTouched: number, evidence: Array<{ kind: string, detail: string }> }>,
@@ -15,83 +16,122 @@ const h = React.createElement;
  */
 export function EvidencePanel({ edges, refactors, suspects }) {
   return h(
-    "section",
-    { className: "panel", "data-testid": "evidence-panel" },
+    "aside",
+    { className: "inspector", "data-testid": "evidence-panel" },
+    h("h2", { className: "panel-heading" }, "Suspects"),
     h(
-      "div",
-      { className: "panel-header" },
-      h("h2", null, "Evidence & Suspects"),
-      h(
-        "span",
-        { className: "muted" },
-        "Correlation is not causation — use bisect to confirm failure introduction.",
-      ),
+      "p",
+      { className: "muted", style: { marginTop: 0 } },
+      "Ranked by evidence. Not proof of cause.",
     ),
-    h("h3", null, `Regression Suspects (${suspects.length})`),
     suspects.length === 0
       ? h("p", { className: "muted" }, "No regression suspects ranked.")
-      : h(
-          "ul",
-          { className: "evidence-list" },
-          suspects.map((s) =>
+      : suspects.map((s) =>
+          h(
+            "div",
+            { key: s.commitOid, className: "evidence-block" },
             h(
-              "li",
-              { key: s.commitOid, className: "evidence-item" },
+              "div",
+              {
+                style: {
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                },
+              },
               h(
-                "div",
-                { className: "evidence-title" },
-                h("span", { className: "suspect-tag" }, s.label || "suspect"),
-                h("strong", null, ` #${s.rank} ${s.commitOid.slice(0, 8)}`),
+                "span",
+                null,
                 h(
                   "span",
-                  { className: "muted" },
-                  ` score ${s.score.toFixed(3)}`,
+                  { className: "mono", style: { fontWeight: 600 } },
+                  `#${s.rank} ${s.commitOid.slice(0, 7)}`,
+                ),
+                " ",
+                h(
+                  "span",
+                  { className: "status-badge is-partial" },
+                  s.label || "suspect",
                 ),
               ),
+              h("span", { className: "mono tabular" }, s.score.toFixed(3)),
+            ),
+            h(
+              "div",
+              { className: "score-row" },
               h(
-                "ul",
-                { className: "sub-evidence" },
-                s.evidence.map((ev, idx) =>
-                  h("li", { key: idx }, `${ev.kind}: ${ev.detail}`),
+                "div",
+                { className: "score-meter" },
+                h("div", {
+                  className: "score-meter-fill",
+                  style: {
+                    width: `${Math.min(100, Math.round(s.score * 100))}%`,
+                  },
+                }),
+              ),
+            ),
+            h(
+              "ul",
+              { className: "receipt-list" },
+              s.evidence.map((ev, idx) =>
+                h(
+                  "li",
+                  { key: idx, className: "receipt-row" },
+                  h("span", { className: "receipt-key" }, ev.kind),
+                  h("span", { className: "receipt-val" }, ev.detail),
                 ),
               ),
             ),
           ),
         ),
-    h("h3", null, `Lineage Edge Evidence (${edges.length})`),
+    h("h3", { className: "eyebrow" }, `Lineage Edges (${edges.length})`),
     edges.length === 0
       ? h("p", { className: "muted" }, "No lineage edges.")
       : h(
           "ul",
-          { className: "evidence-list" },
-          edges
-            .slice(0, 25)
-            .map((e, idx) =>
+          { className: "receipt-list" },
+          edges.slice(0, 25).map((e, idx) =>
+            h(
+              "li",
+              { key: idx, className: "receipt-row" },
+              h(ChangeBadge, {
+                changeClass:
+                  e.type === "merged" || e.type === "split"
+                    ? "refactor"
+                    : e.type === "renamed"
+                      ? "rename"
+                      : e.type === "moved"
+                        ? "move"
+                        : "behavior",
+              }),
               h(
-                "li",
-                { key: idx, className: "evidence-item" },
-                h(
-                  "span",
-                  { className: "class-pill" },
-                  `${e.type} (${e.score.toFixed(2)})`,
-                ),
-                " ",
-                e.reason,
+                "span",
+                { className: "receipt-val" },
+                `${e.score.toFixed(2)} · ${e.reason}`,
               ),
             ),
+          ),
         ),
-    h("h3", null, `Refactor Attribution (${refactors.length})`),
+    h(
+      "h3",
+      { className: "eyebrow" },
+      `Refactor Attribution (${refactors.length})`,
+    ),
     refactors.length === 0
       ? h("p", { className: "muted" }, "No refactor commits recorded.")
       : h(
           "ul",
-          { className: "evidence-list" },
+          { className: "receipt-list" },
           refactors.map((r) =>
             h(
               "li",
-              { key: r.commitOid, className: "evidence-item" },
-              h("strong", null, r.commitOid.slice(0, 8)),
-              ` · impact ${r.impactScore} · ${r.evidence.map((ev) => ev.detail).join("; ")}`,
+              { key: r.commitOid, className: "receipt-row" },
+              h("span", { className: "mono" }, r.commitOid.slice(0, 7)),
+              h(
+                "span",
+                { className: "receipt-val" },
+                `impact ${r.impactScore} · ${r.linesMoved} lines`,
+              ),
             ),
           ),
         ),

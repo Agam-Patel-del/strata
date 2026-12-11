@@ -3,7 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Strata — Symbol Lineage &amp; Architecture Explorer</title>
+    <title>Strata</title>
+    <script>
+      (function () {
+        var choice = "system";
+        try {
+          var v = window.localStorage.getItem("strata.theme");
+          if (v === "light" || v === "dark" || v === "system") choice = v;
+        } catch (e) {}
+        var resolved =
+          choice === "light" || choice === "dark"
+            ? choice
+            : window.matchMedia &&
+                window.matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light";
+        document.documentElement.setAttribute("data-theme", resolved);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

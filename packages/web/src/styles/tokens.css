@@ -1,0 +1,99 @@
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f5f0;
+  --surface: #fcfbf8;
+  --sunken: #efece4;
+  --border: #dad5c8;
+  --border-strong: #b9b2a1;
+  --text: #1d1b17;
+  --text-muted: #5e594e;
+  --text-faint: #6b665a;
+  --accent: #a8431a;
+  --accent-hover: #8c3513;
+  --accent-soft: #f1ddd0;
+  --on-accent: #ffffff;
+  --focus: #2b5fad;
+  --danger: #b0264a;
+  --warning: #9a6a12;
+  --success: #3e7c52;
+  --c-add: #3e7c52;
+  --c-behavior: #b7791f;
+  --c-signature: #1f7a7a;
+  --c-format: #8a8577;
+  --c-rename: #2f63b0;
+  --c-move: #4b6a8a;
+  --c-refactor: #6b52a8;
+  --c-delete: #b0264a;
+  --tint-add: rgb(62 124 82 / 0.14);
+  --tint-delete: rgb(176 38 74 / 0.14);
+  --tint-move: rgb(75 106 138 / 0.14);
+  --syn-comment: var(--text-faint);
+  --syn-string: var(--c-add);
+  --syn-keyword: var(--c-refactor);
+  --syn-number: var(--c-behavior);
+  --syn-fn: var(--c-rename);
+  --syn-punct: var(--text-muted);
+  --shadow-pop: 0 4px 16px rgb(0 0 0 / 0.12);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141310;
+  --surface: #1b1a16;
+  --sunken: #0f0e0b;
+  --border: #2e2c25;
+  --border-strong: #4a4639;
+  --text: #ece8dd;
+  --text-muted: #a9a394;
+  --text-faint: #8b8576;
+  --accent: #e58a58;
+  --accent-hover: #f0a074;
+  --accent-soft: #3a2418;
+  --on-accent: #1a0f08;
+  --focus: #7fb0f0;
+  --danger: #f0708f;
+  --warning: #d9a441;
+  --success: #6fbf88;
+  --c-add: #6fbf88;
+  --c-behavior: #e3b04b;
+  --c-signature: #5cc0be;
+  --c-format: #8f8a7c;
+  --c-rename: #7da7ee;
+  --c-move: #8daac6;
+  --c-refactor: #a996e3;
+  --c-delete: #f0708f;
+  --tint-add: rgb(111 191 136 / 0.14);
+  --tint-delete: rgb(240 112 143 / 0.14);
+  --tint-move: rgb(141 170 198 / 0.14);
+  --syn-comment: var(--text-faint);
+  --syn-string: var(--c-add);
+  --syn-keyword: var(--c-refactor);
+  --syn-number: var(--c-behavior);
+  --syn-fn: var(--c-rename);
+  --syn-punct: var(--text-muted);
+  --shadow-pop: 0 4px 16px rgb(0 0 0 / 0.5);
+}
+
+:root {
+  --font-serif:
+    "Newsreader Variable", "Newsreader", Georgia, "Times New Roman", serif;
+  --font-sans:
+    "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono:
+    "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 72px;
+
+  --r-0: 0;
+  --r-1: 2px;
+  --r-2: 4px;
+  --r-3: 6px;
+}

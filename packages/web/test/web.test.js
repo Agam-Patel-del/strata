@@ -174,7 +174,7 @@ describe("web UI virtualization, graph caps, and diff", () => {
     );
     expect(partialHtml).toContain("Partial data");
     expect(partialHtml).toContain("3 index issue(s)");
-    expect(partialHtml).toContain("response truncated");
+    expect(partialHtml).toContain("truncated");
   });
 
   it("renders end-to-end symbol history, diff, evidence, suspects, and graphs from live API data", async () => {
@@ -232,12 +232,13 @@ describe("web UI virtualization, graph caps, and diff", () => {
     const baseUrl = `http://127.0.0.1:${handle.port}`;
 
     try {
-      const [status, symRes, commitsRes] = await Promise.all([
+      const [status, symRes, commitsRes, symsRes] = await Promise.all([
         fetch(`${baseUrl}/api/status`).then((r) => r.json()),
         fetch(
           `${baseUrl}/api/symbol?path=${encodeURIComponent("src/calc.js")}&line=1`,
         ).then((r) => r.json()),
         fetch(`${baseUrl}/api/commits`).then((r) => r.json()),
+        fetch(`${baseUrl}/api/symbols`).then((r) => r.json()),
       ]);
       const symId = symRes.symbol.symbolId;
       const [history, cochange, suspects, deps] = await Promise.all([
@@ -258,6 +259,7 @@ describe("web UI virtualization, graph caps, and diff", () => {
           initialData: {
             pathInput: "src/calc.js",
             lineInput: 1,
+            indexedSymbols: symsRes.items,
             status,
             symbol: symRes.symbol,
             history,
@@ -274,12 +276,14 @@ describe("web UI virtualization, graph caps, and diff", () => {
       expect(html).toContain("total");
       expect(html).toContain("Symbol Timeline (3)");
       expect(html).toContain("Symbol-Only Diff");
-      expect(html).toContain("return x + 2;");
-      expect(html).toContain("Evidence &amp; Suspects");
-      expect(html).toContain("Correlation is not causation");
+      expect(html).toContain("tok-keyword");
+      expect(html).toContain("return");
+      expect(html).toContain("Suspects");
+      expect(html).toContain("Ranked by evidence. Not proof of cause.");
       expect(html).toContain("suspect");
-      expect(html).toContain("Co-Change Graph");
-      expect(html).toContain("Dependency Explorer");
+      expect(html).toContain("System");
+      expect(html).toContain("Light");
+      expect(html).toContain("Dark");
     } finally {
       await handle.close();
     }

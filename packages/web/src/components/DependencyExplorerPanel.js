@@ -11,13 +11,14 @@ import {
 const h = React.createElement;
 
 /**
- * Interactive Cytoscape.js dependency explorer with a commit time slider.
+ * Token-themed Cytoscape.js dependency explorer with commit time slider and table toggle.
  * @param {{
- *   commits: Array<{ oid: string, seq: number, message: string|null }>,
+ *   commits: Array<{ oid: string, seq: number, authored_at?: number, message: string|null }>,
  *   selectedCommitIndex: number,
  *   onSelectCommitIndex: (index: number) => void,
  *   nodes: string[],
  *   edges: Array<{ from: string, to: string }>,
+ *   resolvedTheme?: 'light'|'dark',
  * }} props
  */
 export function DependencyExplorerPanel({
@@ -26,8 +27,10 @@ export function DependencyExplorerPanel({
   onSelectCommitIndex,
   nodes,
   edges,
+  resolvedTheme = "light",
 }) {
   const [nodeCap, setNodeCap] = useState(DEFAULT_GRAPH_NODE_CAP);
+  const [asTable, setAsTable] = useState(false);
   const containerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
 
   const graphData = useMemo(
@@ -36,7 +39,15 @@ export function DependencyExplorerPanel({
   );
 
   useEffect(() => {
-    if (!containerRef.current || graphData.elements.length === 0) return;
+    if (asTable || !containerRef.current || graphData.elements.length === 0) {
+      return;
+    }
+    const cs = getComputedStyle(document.documentElement);
+    const textCol = cs.getPropertyValue("--text").trim() || "#1D1B17";
+    const moveCol = cs.getPropertyValue("--c-move").trim() || "#4B6A8A";
+    const borderStrong =
+      cs.getPropertyValue("--border-strong").trim() || "#B9B2A1";
+
     const cy = cytoscape({
       container: containerRef.current,
       elements: graphData.elements,
@@ -45,9 +56,9 @@ export function DependencyExplorerPanel({
           selector: "node",
           style: {
             label: "data(label)",
-            "background-color": "#a78bfa",
-            color: "#e2e8f0",
-            "font-size": "11px",
+            "background-color": moveCol,
+            color: textCol,
+            "font-size": "12px",
             "text-valign": "bottom",
             "text-margin-y": 4,
           },
@@ -56,9 +67,9 @@ export function DependencyExplorerPanel({
           selector: "edge",
           style: {
             "target-arrow-shape": "triangle",
-            "target-arrow-color": "#64748b",
+            "target-arrow-color": borderStrong,
             "curve-style": "bezier",
-            "line-color": "#64748b",
+            "line-color": borderStrong,
             width: 1.5,
           },
         },
@@ -69,21 +80,38 @@ export function DependencyExplorerPanel({
     return () => {
       cy.destroy();
     };
-  }, [graphData]);
+  }, [graphData, asTable, resolvedTheme]);
 
   const activeCommit = commits[selectedCommitIndex] ?? null;
+  const commitDate =
+    activeCommit && activeCommit.authored_at
+      ? new Date(activeCommit.authored_at * 1000).toISOString().slice(0, 10)
+      : "";
 
   return h(
     "section",
-    { className: "panel", "data-testid": "dependency-explorer-panel" },
+    { "data-testid": "dependency-explorer-panel" },
     h(
       "div",
-      { className: "panel-header" },
-      h("h2", null, "Dependency Explorer"),
+      { className: "section-head" },
+      h("h2", { className: "section-title" }, "Dependency Explorer"),
       h(
-        "span",
-        { className: "muted" },
-        `${graphData.renderedNodes}/${graphData.totalNodes} module(s), ${edges.length} edge(s)`,
+        "div",
+        { style: { display: "flex", gap: "8px", alignItems: "center" } },
+        h(
+          "span",
+          { className: "muted tabular" },
+          `${graphData.renderedNodes}/${graphData.totalNodes} module(s), ${edges.length} edge(s)`,
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "btn-secondary btn-compact",
+            onClick: () => setAsTable((v) => !v),
+          },
+          asTable ? "View as graph" : "View as table",
+        ),
       ),
     ),
     commits.length > 0
@@ -92,8 +120,8 @@ export function DependencyExplorerPanel({
           { className: "slider-row" },
           h(
             "label",
-            null,
-            `Commit #${activeCommit?.seq ?? 0} (${activeCommit ? activeCommit.oid.slice(0, 8) : ""})`,
+            { className: "mono muted" },
+            `#${activeCommit?.seq ?? 0} ${activeCommit ? activeCommit.oid.slice(0, 7) : ""} ${commitDate}`,
           ),
           h("input", {
             type: "range",
@@ -109,27 +137,52 @@ export function DependencyExplorerPanel({
     edges.length === 0
       ? h(
           "p",
-          { className: "muted" },
+          { className: "empty-prose" },
           "No import edges recorded for this commit.",
         )
-      : h(
-          "div",
-          null,
-          h("div", { ref: containerRef, className: "graph-canvas" }),
-          graphData.hasMore && nodeCap < MAX_GRAPH_NODE_CAP
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  className: "btn-secondary",
-                  onClick: () =>
-                    setNodeCap((prev) =>
-                      Math.min(MAX_GRAPH_NODE_CAP, prev + 25),
-                    ),
-                },
-                "Show more",
-              )
-            : null,
-        ),
+      : asTable
+        ? h(
+            "table",
+            { className: "data-table" },
+            h(
+              "thead",
+              null,
+              h("tr", null, h("th", null, "From"), h("th", null, "To")),
+            ),
+            h(
+              "tbody",
+              null,
+              edges
+                .slice(0, nodeCap)
+                .map((e, idx) =>
+                  h(
+                    "tr",
+                    { key: idx },
+                    h("td", { className: "mono" }, e.from),
+                    h("td", { className: "mono" }, e.to),
+                  ),
+                ),
+            ),
+          )
+        : h(
+            "div",
+            null,
+            h("div", { ref: containerRef, className: "graph-canvas" }),
+            graphData.hasMore && nodeCap < MAX_GRAPH_NODE_CAP
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn-secondary",
+                    style: { marginTop: "8px" },
+                    onClick: () =>
+                      setNodeCap((prev) =>
+                        Math.min(MAX_GRAPH_NODE_CAP, prev + 25),
+                      ),
+                  },
+                  "Show more",
+                )
+              : null,
+          ),
   );
 }

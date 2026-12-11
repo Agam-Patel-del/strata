@@ -1,6 +1,6 @@
 // @ts-check
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   fetchCochange,
   fetchCommits,
@@ -9,27 +9,51 @@ import {
   fetchSuspects,
   fetchSymbolDiff,
   fetchSymbolHistory,
+  fetchSymbols,
   resolveSymbol,
 } from "./api.js";
 import { CochangeGraphPanel } from "./components/CochangeGraphPanel.js";
+import { CommandPalette } from "./components/CommandPalette.js";
 import { DependencyExplorerPanel } from "./components/DependencyExplorerPanel.js";
 import { DiffPanel } from "./components/DiffPanel.js";
 import { EvidencePanel } from "./components/EvidencePanel.js";
 import { StatusBadge } from "./components/StatusBadge.js";
+import { StatusPanel } from "./components/StatusPanel.js";
+import { StrataMark } from "./components/StrataMark.js";
 import { TimelinePanel } from "./components/TimelinePanel.js";
+import {
+  applyTheme,
+  readStoredTheme,
+  subscribeSystemTheme,
+  writeStoredTheme,
+} from "./styles/themes.js";
 
 const h = React.createElement;
 
 /**
- * Main Strata Web UI application orchestrating symbol lookup, timeline, diff,
- * co-change graph, dependency explorer, and evidence display.
+ * Main Strata 3-pane investigation workbench following DESIGN.md.
  * @param {{ initialData?: any }} props
  */
 export function App(props) {
   const initialData = props?.initialData;
-  const [pathInput, setPathInput] = useState(
-    initialData?.pathInput ?? "src/index.js",
+
+  const [themeChoice, setThemeChoice] = useState(() => readStoredTheme());
+  const [resolvedTheme, setResolvedTheme] = useState(() =>
+    applyTheme(readStoredTheme()),
   );
+  const [activeTab, setActiveTab] = useState(
+    /** @type {'timeline'|'cochange'|'dependencies'|'status'} */ ("timeline"),
+  );
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const [railFilter, setRailFilter] = useState("");
+  const [indexedSymbols, setIndexedSymbols] = useState(
+    /** @type {Array<{ symbolId: number, path: string, qualifiedName: string, kind: string, startLine: number, endLine: number }>} */ (
+      initialData?.indexedSymbols ?? []
+    ),
+  );
+
+  const [pathInput, setPathInput] = useState(initialData?.pathInput ?? "");
   const [lineInput, setLineInput] = useState(
     String(initialData?.lineInput ?? 1),
   );
@@ -54,16 +78,83 @@ export function App(props) {
   );
 
   useEffect(() => {
+    setResolvedTheme(applyTheme(themeChoice));
+    return subscribeSystemTheme((nextResolved) =>
+      setResolvedTheme(nextResolved),
+    );
+  }, [themeChoice]);
+
+  useEffect(() => {
+    const onKeyDown = (/** @type {KeyboardEvent} */ e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const loadSymbolByLocation = async (
+    /** @type {string} */ targetPath,
+    /** @type {number} */ targetLine,
+  ) => {
+    setError(null);
+    setPathInput(targetPath);
+    setLineInput(String(targetLine));
+    setLoading(true);
+    try {
+      const resolved = await resolveSymbol(targetPath, targetLine);
+      const sym = resolved.symbol;
+      setSymbol(sym);
+
+      const [hist, co, sus] = await Promise.all([
+        fetchSymbolHistory(sym.symbolId, 0, 200),
+        fetchCochange(sym.symbolId, 150),
+        fetchSuspects(sym.symbolId, 50),
+      ]);
+      setHistory(hist);
+      setCochange(co.items ?? []);
+      setSuspects(sus.suspects ?? []);
+
+      const latest = hist.versions?.[hist.versions.length - 1];
+      if (latest) {
+        setSelectedVersionId(latest.id);
+        setDiffLoading(true);
+        try {
+          const diff = await fetchSymbolDiff(sym.symbolId, latest.id);
+          setDiffData(diff);
+        } finally {
+          setDiffLoading(false);
+        }
+      } else {
+        setSelectedVersionId(null);
+        setDiffData(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
     if (initialData) return;
     let active = true;
     void (async () => {
       try {
-        const [st, cm] = await Promise.all([
+        const [st, cm, syms] = await Promise.all([
           fetchStatus(),
           fetchCommits(0, 200),
+          fetchSymbols("", 0, 200),
         ]);
         if (!active) return;
         setStatus(st);
+        const symList = syms.items ?? [];
+        setIndexedSymbols(symList);
+        if (symList.length > 0 && !pathInput) {
+          void loadSymbolByLocation(symList[0].path, symList[0].startLine);
+        }
         const list = cm.commits ?? [];
         setCommits(list);
         if (list.length > 0) {
@@ -83,6 +174,12 @@ export function App(props) {
     };
   }, [initialData]);
 
+  const handleThemeChange = (/** @type {'system'|'light'|'dark'} */ choice) => {
+    setThemeChoice(choice);
+    writeStoredTheme(choice);
+    setResolvedTheme(applyTheme(choice));
+  };
+
   const handleSelectCommitIndex = async (/** @type {number} */ idx) => {
     setSelectedCommitIndex(idx);
     const target = commits[idx];
@@ -95,15 +192,12 @@ export function App(props) {
     }
   };
 
-  const handleSelectVersion = async (
-    /** @type {number} */ versionId,
-    /** @type {number} */ symId = symbol?.symbolId,
-  ) => {
-    if (!symId) return;
+  const handleSelectVersion = async (/** @type {number} */ versionId) => {
+    if (!symbol?.symbolId) return;
     setSelectedVersionId(versionId);
     setDiffLoading(true);
     try {
-      const diff = await fetchSymbolDiff(symId, versionId);
+      const diff = await fetchSymbolDiff(symbol.symbolId, versionId);
       setDiffData(diff);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -112,43 +206,59 @@ export function App(props) {
     }
   };
 
-  const handleLookup = async (/** @type {any} */ e) => {
+  const handleLookup = (/** @type {any} */ e) => {
     e.preventDefault();
-    setError(null);
     const line = Number.parseInt(lineInput, 10);
     if (!pathInput.trim() || !Number.isInteger(line) || line <= 0) {
-      setError("Enter a valid file path and positive 1-based line number.");
+      setError(
+        "Enter a valid repository-relative path and positive 1-based line number.",
+      );
       return;
     }
-
-    setLoading(true);
-    try {
-      const resolved = await resolveSymbol(pathInput.trim(), line);
-      const sym = resolved.symbol;
-      setSymbol(sym);
-
-      const [hist, co, sus] = await Promise.all([
-        fetchSymbolHistory(sym.symbolId, 0, 200),
-        fetchCochange(sym.symbolId, 150),
-        fetchSuspects(sym.symbolId, 50),
-      ]);
-      setHistory(hist);
-      setCochange(co.items ?? []);
-      setSuspects(sus.suspects ?? []);
-
-      const latest = hist.versions?.[hist.versions.length - 1];
-      if (latest) {
-        await handleSelectVersion(latest.id, sym.symbolId);
-      } else {
-        setSelectedVersionId(null);
-        setDiffData(null);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
+    void loadSymbolByLocation(pathInput.trim(), line);
   };
+
+  const groupedSymbols = useMemo(() => {
+    const q = railFilter.trim().toLowerCase();
+    const filtered = q
+      ? indexedSymbols.filter(
+          (s) =>
+            s.path.toLowerCase().includes(q) ||
+            s.qualifiedName.toLowerCase().includes(q),
+        )
+      : indexedSymbols;
+    /** @type {Array<[string, typeof filtered]>} */
+    const groups = [];
+    /** @type {Map<string, typeof filtered>} */
+    const byPath = new Map();
+    for (const s of filtered) {
+      let arr = byPath.get(s.path);
+      if (!arr) {
+        arr = [];
+        byPath.set(s.path, arr);
+        groups.push([s.path, arr]);
+      }
+      arr.push(s);
+    }
+    return groups;
+  }, [indexedSymbols, railFilter]);
+
+  const suspectOids = useMemo(
+    () =>
+      new Set(
+        suspects.map((/** @type {{ commitOid: string }} */ s) => s.commitOid),
+      ),
+    [suspects],
+  );
+
+  const selectedEdgeReason = useMemo(() => {
+    if (!selectedVersionId || !history?.edges) return null;
+    const edge = history.edges.find(
+      (/** @type {{ to_version: number }} */ e) =>
+        e.to_version === selectedVersionId,
+    );
+    return edge ? `${edge.type}: ${edge.reason}` : null;
+  }, [selectedVersionId, history]);
 
   const anyPartial = Boolean(
     status?.partial ||
@@ -161,13 +271,15 @@ export function App(props) {
   return h(
     "div",
     { className: "app-shell" },
+    h("a", { href: "#workspace", className: "skip-link" }, "Skip to workspace"),
     h(
       "header",
       { className: "top-bar" },
       h(
         "div",
         { className: "brand" },
-        h("h1", null, "Strata"),
+        h(StrataMark, { size: 18 }),
+        h("span", { className: "wordmark" }, "Strata"),
         h(StatusBadge, {
           partial: anyPartial,
           issueCount: totalIssues,
@@ -175,65 +287,288 @@ export function App(props) {
         }),
       ),
       h(
-        "form",
-        { className: "lookup-form", onSubmit: handleLookup },
-        h("input", {
-          type: "text",
-          value: pathInput,
-          placeholder: "src/module.js",
-          "aria-label": "Symbol file path",
-          onChange: (/** @type {any} */ e) => setPathInput(e.target.value),
-        }),
-        h("input", {
-          type: "number",
-          min: 1,
-          value: lineInput,
-          "aria-label": "Line number",
-          onChange: (/** @type {any} */ e) => setLineInput(e.target.value),
-        }),
+        "div",
+        { className: "top-actions" },
         h(
           "button",
-          { type: "submit", className: "btn-primary", disabled: loading },
-          loading ? "Loading..." : "Inspect Symbol",
+          {
+            type: "button",
+            className: "btn-secondary btn-compact mono",
+            onClick: () => setPaletteOpen(true),
+          },
+          "Search symbols (Ctrl+K)",
+        ),
+        h(
+          "div",
+          {
+            className: "segmented",
+            role: "group",
+            "aria-label": "Theme selection",
+          },
+          ["system", "light", "dark"].map((choice) =>
+            h(
+              "button",
+              {
+                key: choice,
+                type: "button",
+                "aria-pressed": themeChoice === choice ? "true" : "false",
+                onClick: () =>
+                  handleThemeChange(
+                    /** @type {'system'|'light'|'dark'} */ (choice),
+                  ),
+              },
+              choice.charAt(0).toUpperCase() + choice.slice(1),
+            ),
+          ),
         ),
       ),
     ),
-    error
-      ? h("div", { className: "error-banner", role: "alert" }, error)
-      : null,
-    symbol
-      ? h(
-          "div",
-          { className: "symbol-banner" },
-          h("strong", null, symbol.qualifiedName),
-          ` (${symbol.kind}) · ${symbol.path}:${symbol.startLine}-${symbol.endLine} · #${symbol.symbolId}`,
-        )
-      : null,
     h(
-      "main",
-      { className: "grid-layout" },
-      h(TimelinePanel, {
-        versions: history?.versions ?? [],
-        selectedVersionId,
-        onSelectVersion: (id) => void handleSelectVersion(id),
-      }),
-      h(DiffPanel, { diffData, loading: diffLoading }),
+      "div",
+      { className: "workbench" },
+      h(
+        "aside",
+        { className: "rail", "aria-label": "Indexed symbols" },
+        h(
+          "div",
+          { className: "rail-header" },
+          h(
+            "h2",
+            { className: "panel-heading", style: { margin: 0 } },
+            "Symbols",
+          ),
+          h(
+            "div",
+            { className: "field-group" },
+            h(
+              "label",
+              { className: "field-label", htmlFor: "rail-filter" },
+              "Filter indexed symbols",
+            ),
+            h("input", {
+              id: "rail-filter",
+              className: "input mono",
+              type: "text",
+              value: railFilter,
+              onChange: (/** @type {any} */ e) => setRailFilter(e.target.value),
+            }),
+          ),
+        ),
+        h(
+          "div",
+          { className: "rail-list" },
+          groupedSymbols.length === 0
+            ? h(
+                "p",
+                { className: "muted", style: { padding: "12px" } },
+                "No indexed symbols loaded.",
+              )
+            : groupedSymbols.map(([filePath, list]) =>
+                h(
+                  "div",
+                  { key: filePath },
+                  h("div", { className: "rail-file" }, filePath),
+                  list.map((s) =>
+                    h(
+                      "button",
+                      {
+                        key: s.symbolId,
+                        type: "button",
+                        className: `rail-item ${symbol?.symbolId === s.symbolId ? "selected" : ""}`,
+                        onClick: () =>
+                          void loadSymbolByLocation(s.path, s.startLine),
+                      },
+                      h(
+                        "span",
+                        { className: "rail-item-name" },
+                        s.qualifiedName,
+                      ),
+                      h(
+                        "span",
+                        { className: "rail-item-meta" },
+                        `${s.kind} :${s.startLine}`,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+        ),
+      ),
+      h(
+        "main",
+        { id: "workspace", className: "workspace" },
+        h(
+          "form",
+          { className: "lookup-bar", onSubmit: handleLookup },
+          h(
+            "div",
+            { className: "field-group", style: { flex: 1, minWidth: "200px" } },
+            h(
+              "label",
+              { className: "field-label", htmlFor: "lookup-path" },
+              "File path (repo-relative)",
+            ),
+            h("input", {
+              id: "lookup-path",
+              className: "input mono",
+              type: "text",
+              value: pathInput,
+              onChange: (/** @type {any} */ e) => setPathInput(e.target.value),
+            }),
+          ),
+          h(
+            "div",
+            { className: "field-group", style: { width: "90px" } },
+            h(
+              "label",
+              { className: "field-label", htmlFor: "lookup-line" },
+              "Line",
+            ),
+            h("input", {
+              id: "lookup-line",
+              className: "input mono tabular",
+              type: "number",
+              min: 1,
+              value: lineInput,
+              onChange: (/** @type {any} */ e) => setLineInput(e.target.value),
+            }),
+          ),
+          h(
+            "button",
+            { type: "submit", className: "btn-primary", disabled: loading },
+            loading ? "Loading..." : "Inspect symbol",
+          ),
+        ),
+        h(
+          "div",
+          { className: "tabs", role: "tablist", "aria-label": "Views" },
+          [
+            ["timeline", "Timeline & Diff"],
+            ["cochange", "Co-change"],
+            ["dependencies", "Dependencies"],
+            ["status", "Index status"],
+          ].map(([id, label]) =>
+            h(
+              "button",
+              {
+                key: id,
+                type: "button",
+                role: "tab",
+                className: "tab",
+                "aria-selected": activeTab === id ? "true" : "false",
+                onClick: () =>
+                  setActiveTab(
+                    /** @type {'timeline'|'cochange'|'dependencies'|'status'} */ (
+                      id
+                    ),
+                  ),
+              },
+              label,
+            ),
+          ),
+        ),
+        h(
+          "div",
+          { className: "workspace-body" },
+          error
+            ? h(
+                "div",
+                { className: "banner is-error", role: "alert" },
+                h(
+                  "span",
+                  null,
+                  `Query failed: ${error}. Select a symbol from the left rail or verify the path is indexed.`,
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn-secondary btn-compact",
+                    onClick: () => void navigator.clipboard?.writeText(error),
+                  },
+                  "Copy diagnostics",
+                ),
+              )
+            : null,
+          anyPartial
+            ? h(
+                "div",
+                { className: "banner" },
+                h(
+                  "span",
+                  null,
+                  `${totalIssues} index issue(s) recorded or query budget reached. History may have gaps.`,
+                ),
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn-secondary btn-compact",
+                    onClick: () => setActiveTab("status"),
+                  },
+                  "See index status",
+                ),
+              )
+            : null,
+          symbol
+            ? h(
+                "p",
+                { className: "mono muted", style: { marginTop: 0 } },
+                `${symbol.qualifiedName} (${symbol.kind}) · ${symbol.path}:${symbol.startLine}-${symbol.endLine} · #${symbol.symbolId}`,
+              )
+            : null,
+          activeTab === "timeline"
+            ? h(
+                "div",
+                {
+                  style: {
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "24px",
+                  },
+                },
+                h(TimelinePanel, {
+                  versions: history?.versions ?? [],
+                  suspectOids,
+                  selectedVersionId,
+                  onSelectVersion: (id) => void handleSelectVersion(id),
+                }),
+                h(DiffPanel, {
+                  diffData,
+                  edgeReason: selectedEdgeReason,
+                  loading: diffLoading,
+                }),
+              )
+            : activeTab === "cochange"
+              ? h(CochangeGraphPanel, {
+                  rootSymbol: symbol,
+                  partners: cochange,
+                  resolvedTheme,
+                })
+              : activeTab === "dependencies"
+                ? h(DependencyExplorerPanel, {
+                    commits,
+                    selectedCommitIndex,
+                    onSelectCommitIndex: (idx) =>
+                      void handleSelectCommitIndex(idx),
+                    nodes: depGraph.nodes ?? [],
+                    edges: depGraph.edges ?? [],
+                    resolvedTheme,
+                  })
+                : h(StatusPanel, { status }),
+        ),
+      ),
       h(EvidencePanel, {
         edges: history?.edges ?? [],
         refactors: history?.refactors ?? [],
         suspects,
       }),
-      h(CochangeGraphPanel, {
-        rootSymbol: symbol,
-        partners: cochange,
-      }),
-      h(DependencyExplorerPanel, {
-        commits,
-        selectedCommitIndex,
-        onSelectCommitIndex: (idx) => void handleSelectCommitIndex(idx),
-        nodes: depGraph.nodes ?? [],
-        edges: depGraph.edges ?? [],
-      }),
     ),
+    h(CommandPalette, {
+      open: paletteOpen,
+      onClose: () => setPaletteOpen(false),
+      symbols: indexedSymbols,
+      onSelectSymbol: (s) => void loadSymbolByLocation(s.path, s.startLine),
+    }),
   );
 }

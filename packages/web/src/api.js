@@ -85,3 +85,17 @@ export function fetchCommits(cursor = 0, limit = 200) {
 export function fetchStatus() {
   return fetchJson("/api/status");
 }
+
+/**
+ * @param {string} [q]
+ * @param {number} [cursor]
+ * @param {number} [limit]
+ */
+export function fetchSymbols(q = "", cursor = 0, limit = 200) {
+  const params = new URLSearchParams({
+    cursor: String(cursor),
+    limit: String(limit),
+  });
+  if (q.trim()) params.set("q", q.trim());
+  return fetchJson(`/api/symbols?${params.toString()}`);
+}

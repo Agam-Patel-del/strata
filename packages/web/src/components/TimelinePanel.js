@@ -2,13 +2,13 @@
 
 import React, { useMemo, useState } from "react";
 import { computeVisibleWindow } from "../virtualize.js";
+import { ChangeBadge, ChangeShape } from "./ChangeBadge.js";
 
 const h = React.createElement;
-const ROW_HEIGHT = 56;
-const VIEWPORT_HEIGHT = 360;
+const ROW_HEIGHT = 44;
+const VIEWPORT_HEIGHT = 396;
 
 const CHANGE_CLASSES = [
-  "all",
   "add",
   "behavior",
   "signature",
@@ -16,23 +16,32 @@ const CHANGE_CLASSES = [
   "rename",
   "move",
   "refactor",
+  "delete",
 ];
 
 /**
- * Virtualized symbol timeline with author and change-class filters.
+ * Virtualized symbol timeline with Strata bands, shape+color+text filter chips,
+ * suspect overlay ring, keyboard navigation, and accessible table toggle.
  * @param {{
  *   versions: Array<{ id: number, commit_oid: string, commit_seq: number, path: string, qualified_name: string, start_line: number, end_line: number, change_class: string|null, author_name: string|null, authored_at: number, message: string|null }>,
+ *   suspectOids?: Set<string>,
  *   selectedVersionId: number|null,
  *   onSelectVersion: (versionId: number) => void,
  * }} props
  */
 export function TimelinePanel({
   versions,
+  suspectOids = new Set(),
   selectedVersionId,
   onSelectVersion,
 }) {
   const [authorFilter, setAuthorFilter] = useState("all");
-  const [classFilter, setClassFilter] = useState("all");
+  const [activeClasses, setActiveClasses] = useState(
+    /** @type {Set<string>} */ (new Set()),
+  );
+  const [viewMode, setViewMode] = useState(
+    /** @type {'timeline'|'table'} */ ("timeline"),
+  );
   const [scrollTop, setScrollTop] = useState(0);
 
   const authors = useMemo(() => {
@@ -49,14 +58,39 @@ export function TimelinePanel({
         return false;
       }
       if (
-        classFilter !== "all" &&
-        (v.change_class ?? "unknown") !== classFilter
+        activeClasses.size > 0 &&
+        !activeClasses.has(v.change_class ?? "unknown")
       ) {
         return false;
       }
       return true;
     });
-  }, [versions, authorFilter, classFilter]);
+  }, [versions, authorFilter, activeClasses]);
+
+  const toggleClass = (/** @type {string} */ cls) => {
+    setActiveClasses((prev) => {
+      const next = new Set(prev);
+      if (next.has(cls)) next.delete(cls);
+      else next.add(cls);
+      return next;
+    });
+    setScrollTop(0);
+  };
+
+  const handleKeyDown = (/** @type {any} */ e) => {
+    if (filtered.length === 0) return;
+    const idx = filtered.findIndex((v) => v.id === selectedVersionId);
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const next =
+        filtered[Math.min(filtered.length - 1, Math.max(0, idx + 1))];
+      if (next) onSelectVersion(next.id);
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      const prev = filtered[Math.max(0, idx - 1)];
+      if (prev) onSelectVersion(prev.id);
+    }
+  };
 
   const win = computeVisibleWindow(
     filtered.length,
@@ -68,29 +102,25 @@ export function TimelinePanel({
 
   return h(
     "section",
-    { className: "panel", "data-testid": "timeline-panel" },
+    {
+      "data-testid": "timeline-panel",
+      onKeyDown: handleKeyDown,
+    },
     h(
       "div",
-      { className: "panel-header" },
-      h("h2", null, `Symbol Timeline (${filtered.length})`),
+      { className: "section-head" },
+      h(
+        "h2",
+        { className: "section-title" },
+        `Symbol Timeline (${filtered.length})`,
+      ),
       h(
         "div",
-        { className: "filters" },
+        { style: { display: "flex", gap: "8px", alignItems: "center" } },
         h(
           "select",
           {
-            "aria-label": "Filter by change class",
-            value: classFilter,
-            onChange: (/** @type {any} */ e) => {
-              setClassFilter(e.target.value);
-              setScrollTop(0);
-            },
-          },
-          CHANGE_CLASSES.map((c) => h("option", { key: c, value: c }, c)),
-        ),
-        h(
-          "select",
-          {
+            className: "input",
             "aria-label": "Filter by author",
             value: authorFilter,
             onChange: (/** @type {any} */ e) => {
@@ -100,68 +130,169 @@ export function TimelinePanel({
           },
           authors.map((a) => h("option", { key: a, value: a }, a)),
         ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "btn-secondary btn-compact",
+            onClick: () =>
+              setViewMode((m) => (m === "timeline" ? "table" : "timeline")),
+          },
+          viewMode === "timeline" ? "View as table" : "View as timeline",
+        ),
       ),
+    ),
+    h(
+      "div",
+      {
+        className: "chip-row",
+        role: "group",
+        "aria-label": "Change class filter and legend",
+      },
+      CHANGE_CLASSES.map((cls) => {
+        const pressed = activeClasses.has(cls);
+        return h(
+          "button",
+          {
+            key: cls,
+            type: "button",
+            className: "filter-chip",
+            "aria-pressed": pressed ? "true" : "false",
+            onClick: () => toggleClass(cls),
+          },
+          h(ChangeShape, { changeClass: cls, size: 11 }),
+          h("span", null, cls),
+        );
+      }),
     ),
     filtered.length === 0
       ? h(
           "p",
-          { className: "muted" },
-          "No symbol versions match the current filters.",
+          { className: "empty-prose" },
+          "No commits match the selected filters. Clear a filter or select another symbol from the left rail.",
         )
-      : h(
-          "div",
-          {
-            className: "timeline-viewport",
-            style: { height: `${VIEWPORT_HEIGHT}px`, overflowY: "auto" },
-            onScroll: (/** @type {any} */ e) =>
-              setScrollTop(e.currentTarget.scrollTop),
-          },
-          h(
-            "div",
-            { style: { height: `${win.totalHeight}px`, position: "relative" } },
+      : viewMode === "table"
+        ? h(
+            "table",
+            { className: "data-table" },
             h(
-              "div",
-              {
-                style: {
-                  position: "absolute",
-                  top: `${win.offsetTop}px`,
-                  left: 0,
-                  right: 0,
-                },
-              },
+              "thead",
+              null,
+              h(
+                "tr",
+                null,
+                h("th", null, "Class"),
+                h("th", null, "Commit"),
+                h("th", null, "Message"),
+                h("th", null, "Author"),
+                h("th", null, "Location"),
+              ),
+            ),
+            h(
+              "tbody",
+              null,
               visibleRows.map((v) => {
                 const cls = v.change_class ?? "unknown";
                 const subject = (v.message ?? "").split(/\r?\n/)[0];
                 const isSelected = v.id === selectedVersionId;
                 return h(
-                  "button",
+                  "tr",
                   {
                     key: v.id,
-                    type: "button",
-                    className: `timeline-row ${isSelected ? "selected" : ""}`,
-                    style: { height: `${ROW_HEIGHT}px` },
+                    className: isSelected ? "selected" : "",
                     onClick: () => onSelectVersion(v.id),
+                    style: { cursor: "pointer" },
                   },
-                  h("span", { className: `class-pill class-${cls}` }, cls),
+                  h("td", null, h(ChangeBadge, { changeClass: cls })),
+                  h("td", { className: "mono" }, v.commit_oid.slice(0, 7)),
+                  h("td", null, subject || "(no message)"),
+                  h("td", { className: "muted" }, v.author_name ?? "unknown"),
                   h(
-                    "span",
-                    { className: "commit-oid" },
-                    v.commit_oid.slice(0, 8),
-                  ),
-                  h(
-                    "span",
-                    { className: "commit-msg" },
-                    subject || "(no message)",
-                  ),
-                  h(
-                    "span",
-                    { className: "commit-meta" },
-                    `${v.author_name ?? "unknown"} · ${v.path}:${v.start_line}-${v.end_line}`,
+                    "td",
+                    { className: "mono muted tabular" },
+                    `${v.path}:${v.start_line}-${v.end_line}`,
                   ),
                 );
               }),
             ),
+          )
+        : h(
+            "div",
+            {
+              className: "timeline-viewport",
+              style: {
+                maxHeight: `${VIEWPORT_HEIGHT}px`,
+                overflowY:
+                  win.totalHeight > VIEWPORT_HEIGHT ? "auto" : "hidden",
+              },
+              onScroll: (/** @type {any} */ e) =>
+                setScrollTop(e.currentTarget.scrollTop),
+            },
+            h(
+              "div",
+              {
+                style: { height: `${win.totalHeight}px`, position: "relative" },
+              },
+              h(
+                "div",
+                {
+                  style: {
+                    position: "absolute",
+                    top: `${win.offsetTop}px`,
+                    left: 0,
+                    right: 0,
+                  },
+                },
+                visibleRows.map((v, idx) => {
+                  const cls = v.change_class ?? "unknown";
+                  const subject = (v.message ?? "").split(/\r?\n/)[0];
+                  const isSelected = v.id === selectedVersionId;
+                  const isSuspect = suspectOids.has(v.commit_oid);
+                  const bandMonth = new Date(
+                    (v.authored_at || 0) * 1000,
+                  ).getUTCMonth();
+                  const altBand = bandMonth % 2 === 1;
+                  const rowIndex = win.startIndex + idx;
+                  return h(
+                    "button",
+                    {
+                      key: v.id,
+                      type: "button",
+                      "data-row-index": rowIndex,
+                      className: `timeline-row ${altBand ? "band-alt" : ""} ${isSelected ? "selected" : ""} ${isSuspect ? "is-suspect" : ""}`,
+                      style: { height: `${ROW_HEIGHT}px` },
+                      onClick: () => onSelectVersion(v.id),
+                    },
+                    h(
+                      "span",
+                      { className: "mark-slot" },
+                      h(ChangeBadge, { changeClass: cls }),
+                    ),
+                    h(
+                      "span",
+                      { className: "mono muted" },
+                      v.commit_oid.slice(0, 7),
+                    ),
+                    h(
+                      "span",
+                      {
+                        style: {
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        },
+                      },
+                      subject || "(no message)",
+                    ),
+                    h(
+                      "span",
+                      { className: "mono muted tabular" },
+                      `${v.author_name ?? "unknown"} · :${v.start_line}-${v.end_line}`,
+                    ),
+                  );
+                }),
+              ),
+            ),
           ),
-        ),
   );
 }

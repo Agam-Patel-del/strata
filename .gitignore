@@ -1,1 +1,53 @@
+# Dependencies
 node_modules/
+.pnpm-store/
+
+# Strata local index and runtime data
+.strata/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Build outputs
+packages/web/dist/
+dist/
+build/
+
+# Test, coverage, and profiler artifacts
+coverage/
+.vitest/
+*.cpuprofile
+*.heapprofile
+0x-*.html
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# OS and editor metadata
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+
+# Local agent docs and specs (kept locally, excluded from Git)
+STRATA.md
+AGENTS.md
+skills/
+docs/
+

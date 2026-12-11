@@ -46,6 +46,9 @@ const diffQuerySchema = z.object({
   fromVersion: z.coerce.number().int().positive().optional(),
   toVersion: z.coerce.number().int().positive(),
 });
+const symbolsListQuerySchema = paginationSchema.extend({
+  q: z.string().max(200).optional(),
+});
 
 /**
  * Read a bounded slice of lines for a symbol version from Git using `spawn` (never `exec`).
@@ -187,6 +190,61 @@ export function createApp(options) {
         partial,
       },
       "issuesByStage",
+      maxResponseBytes,
+    );
+  });
+
+  // GET /api/symbols?q=&cursor=&limit=
+  app.get("/api/symbols", (req, res) => {
+    const start = Date.now();
+    const parsed = symbolsListQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: "Invalid symbols query parameters",
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const { cursor, limit, q } = parsed.data;
+    const term = q ? `%${q.trim()}%` : null;
+    const rows =
+      /** @type {Array<{ symbol_id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number }>} */ (
+        db
+          .prepare(
+            `
+            SELECT symbol_id, path, qualified_name, kind, start_line, end_line
+            FROM lineage_state
+            WHERE (? IS NULL OR path LIKE ? OR qualified_name LIKE ?)
+            ORDER BY path ASC, start_line ASC, symbol_id ASC
+            LIMIT ? OFFSET ?
+          `,
+          )
+          .all(term, term, term, limit + 1, cursor)
+      );
+
+    const hasMore = rows.length > limit;
+    const items = (hasMore ? rows.slice(0, limit) : rows).map((r) => ({
+      symbolId: r.symbol_id,
+      path: r.path,
+      qualifiedName: r.qualified_name,
+      kind: r.kind,
+      startLine: r.start_line,
+      endLine: r.end_line,
+    }));
+    const nextCursor = hasMore ? String(cursor + items.length) : null;
+    const partial = Date.now() - start > queryBudgetMs;
+
+    sendBoundedJson(
+      res,
+      {
+        items,
+        cursor: String(cursor),
+        nextCursor,
+        hasMore,
+        partial,
+      },
+      "items",
       maxResponseBytes,
     );
   });
