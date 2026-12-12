@@ -24,3 +24,5 @@ export {
   isExcluded,
   languageForPath,
 } from "./parse/index.js";
+
+export { collectWithBudget, createQueryBudget } from "./query/budget.js";

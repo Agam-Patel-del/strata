@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { indexRepository, openDatabase, parseConfig } from "@strata/core";
 import {
   buildLineage,
+  getSymbolHistoryPage,
   getSymbolsAtCommit,
   resolveSymbolAtLocation,
 } from "../src/index.js";
@@ -112,5 +113,75 @@ describe("excluded duplicate blobs (C3)", () => {
     expect(
       db.prepare("SELECT path, qualified_name FROM lineage_state").all(),
     ).toEqual([{ path: "src/b.js", qualified_name: "shared" }]);
+  });
+});
+
+describe("long symbol histories (H6)", () => {
+  it("pages through every version, oldest-first and newest-first", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-long-history-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const builder = new FixtureRepoBuilder(repo);
+    for (let i = 0; i < 260; i += 1) {
+      builder.write(
+        "lib.js",
+        `export function hot(x) {\n  return x + ${i};\n}\n`,
+      );
+      builder.commit(`c${i}`);
+    }
+    const db = openDatabase(":memory:");
+    cleanups.push(() => db.close());
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    const symbolId = /** @type {{ id: number }} */ (
+      db.prepare("SELECT id FROM symbols").get()
+    ).id;
+
+    for (const order of /** @type {const} */ (["asc", "desc"])) {
+      /** @type {number[]} */
+      const seqs = [];
+      /** @type {string|null} */
+      let cursor = null;
+      let pages = 0;
+      do {
+        const page =
+          /** @type {NonNullable<ReturnType<typeof getSymbolHistoryPage>>} */ (
+            getSymbolHistoryPage(db, symbolId, { cursor, limit: 100, order })
+          );
+        expect(page.totalVersions).toBe(260);
+        expect(page.partial).toBe(false);
+        for (const v of page.versions)
+          seqs.push(/** @type {number} */ (v.commit_seq));
+        // Every version after the first has its incoming edge on the same page.
+        expect(page.edges.length).toBeGreaterThanOrEqual(
+          page.versions.length - 1,
+        );
+        cursor = page.nextCursor;
+        pages += 1;
+      } while (cursor);
+      expect(pages).toBe(3);
+      expect(seqs).toHaveLength(260);
+      const sorted = [...seqs].sort((a, b) => a - b);
+      expect(seqs).toEqual(order === "asc" ? sorted : sorted.reverse());
+    }
+  }, 120_000);
+
+  it("returns partial results instead of running past the budget", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-budget-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("lib.js", "export function f() {\n  return 1;\n}\n");
+    builder.commit("c1");
+    const db = openDatabase(":memory:");
+    cleanups.push(() => db.close());
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    const symbolId = /** @type {{ id: number }} */ (
+      db.prepare("SELECT id FROM symbols").get()
+    ).id;
+    const page = getSymbolHistoryPage(db, symbolId, { budgetMs: -1 });
+    expect(page?.partial).toBe(true);
+    expect(page?.hasMore).toBe(true);
   });
 });

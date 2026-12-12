@@ -19,6 +19,9 @@ function computeSzzConfigHash(config) {
         bugFixKeywords: config.analysis.bugFixKeywords,
         szzMaxBlameLinesPerHunk: config.analysis.szzMaxBlameLinesPerHunk,
         szzMaxFixCommits: config.analysis.szzMaxFixCommits,
+        // 2: blame follows first parents in first-parent mode; dropped lines recorded.
+        blameVersion: 2,
+        historyMode: config.history.mode,
       }),
     )
     .digest("hex");
@@ -298,6 +301,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
   const timeoutMs = config.limits.gitInactivityTimeoutMs;
   const maxFixCommits = config.analysis.szzMaxFixCommits;
   const maxBlameLines = config.analysis.szzMaxBlameLinesPerHunk;
+  const firstParentOnly = config.history.mode === "first-parent";
 
   const selectCommits = db.prepare(`
     SELECT oid, seq, message, skipped_reason
@@ -495,6 +499,9 @@ export async function runSzz(db, repoPath, config, options = {}) {
                       "--porcelain",
                       "-M",
                       "-C",
+                      // In first-parent mode only first-parent commits are
+                      // indexed; attribute side-branch lines to their merge.
+                      ...(firstParentOnly ? ["--first-parent"] : []),
                       `-L${startLine},${endLine}`,
                       targetOid,
                       "--",
@@ -535,18 +542,27 @@ export async function runSzz(db, repoPath, config, options = {}) {
                   });
                 }
                 const blamed = parsePorcelainBlame(blameRes.stdout, targetPath);
+                /** @type {Record<string, number>} */
+                const dropped = {};
                 for (const b of blamed) {
                   const suspectCommit =
                     /** @type {{ oid: string, seq: number, file_count: number, skipped_reason: string|null }|undefined} */ (
                       selectCommitByOid.get(b.commitOid)
                     );
-                  if (!suspectCommit || suspectCommit.skipped_reason !== null) {
+                  if (!suspectCommit) {
+                    // Before `since`, or outside a shallow clone.
+                    dropped.not_indexed = (dropped.not_indexed ?? 0) + 1;
+                    continue;
+                  }
+                  if (suspectCommit.skipped_reason !== null) {
+                    dropped.skipped_commit = (dropped.skipped_commit ?? 0) + 1;
                     continue;
                   }
                   if (
                     suspectCommit.file_count >
                     config.limits.maxFilesPerCommitForSymbols
                   ) {
+                    dropped.over_file_cap = (dropped.over_file_cap ?? 0) + 1;
                     continue;
                   }
 
@@ -630,6 +646,22 @@ export async function runSzz(db, repoPath, config, options = {}) {
                       origPaths: new Set([targetPath]),
                     });
                   }
+                }
+                const droppedTotal = Object.values(dropped).reduce(
+                  (sum, n) => sum + n,
+                  0,
+                );
+                if (droppedTotal > 0) {
+                  pendingIssues.push({
+                    oid: commit.oid,
+                    path: targetPath,
+                    kind: "szz_blame_lines_dropped",
+                    detail: `${droppedTotal} blamed line(s) in ${targetPath} -L${startLine},${endLine} could not be linked: ${Object.entries(
+                      dropped,
+                    )
+                      .map(([reason, n]) => `${reason}=${n}`)
+                      .join(", ")}`,
+                  });
                 }
               };
 

@@ -1,7 +1,11 @@
 // @ts-check
 
 import { gunzipSync } from "node:zlib";
-import { EXTRACTOR_VERSION } from "@strata/core";
+import {
+  EXTRACTOR_VERSION,
+  collectWithBudget,
+  createQueryBudget,
+} from "@strata/core";
 
 /**
  * @typedef {object} ResolvedSymbolVersion
@@ -286,6 +290,117 @@ export function getSymbolHistory(db, symbolId, options = {}) {
     );
 
   return { symbol, versions, edges };
+}
+
+/**
+ * Parse a history cursor: `"<commit_seq>:<version_id>"` (keyset), or empty/`"0"`
+ * for the first page.
+ * @param {string|undefined|null} cursor
+ * @returns {{ seq: number, id: number }|null}
+ */
+export function parseHistoryCursor(cursor) {
+  if (!cursor || cursor === "0") return null;
+  const match = /^(\d+):(\d+)$/.exec(cursor);
+  if (!match) throw new Error(`Invalid history cursor: ${cursor}`);
+  return { seq: Number(match[1]), id: Number(match[2]) };
+}
+
+/**
+ * One page of a symbol's version timeline, keyset-paginated by `(commit_seq, id)`
+ * so every page costs the same however long the history is, plus the lineage edges
+ * that enter or leave the page's versions (with their evidence).
+ *
+ * Bounded: at most `limit` versions and `4 * limit` edges, read with `stmt.iterate`
+ * under `budgetMs`; if the budget runs out, the rows gathered so far are returned
+ * with `partial: true` and `nextCursor` continues from the last returned version.
+ * @param {import("better-sqlite3").Database} db
+ * @param {number} symbolId
+ * @param {{ cursor?: string|null, limit?: number, order?: "asc"|"desc", budgetMs?: number }} [options]
+ */
+export function getSymbolHistoryPage(db, symbolId, options = {}) {
+  const limit = Math.max(1, Math.min(options.limit ?? 50, 1000));
+  const order = options.order === "desc" ? "desc" : "asc";
+  const budget = createQueryBudget(options.budgetMs ?? 2_000);
+  const after = parseHistoryCursor(options.cursor);
+
+  const symbol =
+    /** @type {{ id: number, kind: string, first_commit_seq: number, last_commit_seq: number|null }|undefined} */ (
+      db
+        .prepare(
+          "SELECT id, kind, first_commit_seq, last_commit_seq FROM symbols WHERE id = ?",
+        )
+        .get(symbolId)
+    );
+  if (!symbol) return null;
+
+  const totalVersions = /** @type {{ n: number }} */ (
+    db
+      .prepare("SELECT COUNT(*) AS n FROM symbol_versions WHERE symbol_id = ?")
+      .get(symbolId)
+  ).n;
+
+  const cmp = order === "asc" ? ">" : "<";
+  const dir = order === "asc" ? "ASC" : "DESC";
+  const versionsStmt = db.prepare(`
+    SELECT sv.*, c.author_name, c.authored_at, c.message
+    FROM symbol_versions sv
+    JOIN commits c ON c.oid = sv.commit_oid
+    WHERE sv.symbol_id = ? AND (sv.commit_seq, sv.id) ${cmp} (?, ?)
+    ORDER BY sv.commit_seq ${dir}, sv.id ${dir}
+    LIMIT ?
+  `);
+  const page =
+    /** @type {{ rows: Array<{ id: number, commit_seq: number } & Record<string, unknown>>, partial: boolean }} */ (
+      collectWithBudget(
+        versionsStmt,
+        [
+          symbolId,
+          after?.seq ?? (order === "asc" ? -1 : Number.MAX_SAFE_INTEGER),
+          after?.id ?? (order === "asc" ? -1 : Number.MAX_SAFE_INTEGER),
+          limit + 1,
+        ],
+        { maxRows: limit + 1, budget },
+      )
+    );
+  const hasMore = page.rows.length > limit || page.partial;
+  const versions = page.rows.slice(0, limit);
+  const last = versions[versions.length - 1];
+  const nextCursor = hasMore && last ? `${last.commit_seq}:${last.id}` : null;
+
+  /** @type {Array<Record<string, unknown>>} */
+  let edges = [];
+  let edgesPartial = false;
+  if (versions.length > 0) {
+    const ids = versions.map((v) => v.id);
+    const placeholders = ids.map(() => "?").join(", ");
+    const edgeStmt = db.prepare(`
+      SELECT from_version, to_version, type, score, reason, 'incoming' AS direction
+      FROM lineage_edges WHERE to_version IN (${placeholders})
+      UNION ALL
+      SELECT from_version, to_version, type, score, reason, 'outgoing' AS direction
+      FROM lineage_edges
+      WHERE from_version IN (${placeholders})
+        AND to_version NOT IN (${placeholders})
+      ORDER BY to_version ASC, from_version ASC, type ASC
+    `);
+    const edgeRows = collectWithBudget(edgeStmt, [...ids, ...ids, ...ids], {
+      maxRows: limit * 4,
+      budget,
+    });
+    edges = /** @type {Array<Record<string, unknown>>} */ (edgeRows.rows);
+    edgesPartial = edgeRows.partial;
+  }
+
+  return {
+    symbol,
+    versions,
+    edges,
+    totalVersions,
+    order,
+    nextCursor,
+    hasMore,
+    partial: page.partial || edgesPartial,
+  };
 }
 
 /**

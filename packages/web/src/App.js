@@ -144,11 +144,17 @@ export function App(props) {
       const sym = resolved.symbol;
       setSymbol(sym);
 
-      const [hist, co, sus] = await Promise.all([
-        fetchSymbolHistory(sym.symbolId, 0, 200),
+      const [newestPage, co, sus] = await Promise.all([
+        // Newest first, so the latest version is always loaded; older pages are
+        // fetched on demand from the timeline.
+        fetchSymbolHistory(sym.symbolId, { limit: 200, order: "desc" }),
         fetchCochange(sym.symbolId, 150),
         fetchSuspects(sym.symbolId, 50),
       ]);
+      const hist = {
+        ...newestPage,
+        versions: [...(newestPage.versions ?? [])].reverse(),
+      };
       setHistory(hist);
       setCochange(co.items ?? []);
       setSuspects(sus.suspects ?? []);
@@ -251,6 +257,47 @@ export function App(props) {
       setDepGraph(deps);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadOlderVersions = async () => {
+    if (!symbol?.symbolId || !history?.hasMore || !history.nextCursor) return;
+    if (loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await fetchSymbolHistory(symbol.symbolId, {
+        cursor: history.nextCursor,
+        limit: 200,
+        order: "desc",
+      });
+      setHistory((/** @type {any} */ prev) => {
+        if (!prev || prev.symbol?.id !== page.symbol?.id) return prev;
+        const seenEdges = new Set(
+          (prev.edges ?? []).map(
+            (/** @type {any} */ e) =>
+              `${e.from_version}:${e.to_version}:${e.type}`,
+          ),
+        );
+        return {
+          ...prev,
+          versions: [...[...(page.versions ?? [])].reverse(), ...prev.versions],
+          edges: [
+            ...(prev.edges ?? []),
+            ...(page.edges ?? []).filter(
+              (/** @type {any} */ e) =>
+                !seenEdges.has(`${e.from_version}:${e.to_version}:${e.type}`),
+            ),
+          ],
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore,
+          partial: Boolean(prev.partial || page.partial),
+        };
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingOlder(false);
     }
   };
 
@@ -629,6 +676,10 @@ export function App(props) {
                 },
                 h(TimelinePanel, {
                   versions: history?.versions ?? [],
+                  totalVersions: history?.totalVersions ?? 0,
+                  hasOlder: Boolean(history?.hasMore),
+                  loadingOlder,
+                  onLoadOlder: () => void loadOlderVersions(),
                   suspectOids,
                   selectedVersionId,
                   onSelectVersion: (id) => void handleSelectVersion(id),

@@ -15,6 +15,8 @@ const HISTORY_META_KEYS = [
   "repo_path",
   "history_config",
   "symbols_last_seq",
+  "imports_last_seq",
+  "imports_graph_key",
 ];
 
 /**
@@ -65,6 +67,7 @@ export function resetHistoryIndex(db) {
       "UPDATE index_issues SET commit_oid = NULL WHERE stage = 'symbol-index'",
     ).run();
     db.prepare("DELETE FROM index_issues WHERE stage <> 'symbol-index'").run();
+    db.prepare("DELETE FROM import_edges").run();
     db.prepare("DELETE FROM file_changes").run();
     db.prepare("DELETE FROM commit_parents").run();
     db.prepare("DELETE FROM commits").run();

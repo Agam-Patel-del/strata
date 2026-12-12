@@ -3,9 +3,14 @@
 import { spawn } from "node:child_process";
 import express from "express";
 import { z } from "zod";
-import { getIndexStatus, openReadOnlyDatabase } from "@strata/core";
 import {
-  getSymbolHistory,
+  collectWithBudget,
+  createQueryBudget,
+  getIndexStatus,
+  openReadOnlyDatabase,
+} from "@strata/core";
+import {
+  getSymbolHistoryPage,
   getSymbolsAtCommit,
   resolveSymbolAtLocation,
 } from "@strata/lineage";
@@ -14,6 +19,7 @@ import {
   getCommitChangeSummary,
   getRefactorAttribution,
   getSuspectsForSymbol,
+  importEdgesAtSeq,
 } from "@strata/analysis";
 
 const DEFAULT_LIMIT = 50;
@@ -25,6 +31,14 @@ const symbolIdSchema = z.coerce.number().int().positive();
 const paginationSchema = z.object({
   cursor: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
+});
+const historyQuerySchema = z.object({
+  cursor: z
+    .string()
+    .regex(/^(0|\d+:\d+)$/, "cursor must be a nextCursor value")
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
+  order: z.enum(["asc", "desc"]).default("asc"),
 });
 const resolveSymbolQuerySchema = z.object({
   path: z.string().min(1),
@@ -40,7 +54,11 @@ const suspectsQuerySchema = paginationSchema.extend({
 const commitOidSchema = z
   .string()
   .regex(/^[0-9a-f]{40}$/i, "oid must be a 40-character hex OID");
-const dependenciesQuerySchema = paginationSchema.extend({
+const dependenciesQuerySchema = z.object({
+  // "0" or the opaque nextCursor of the previous page.
+  cursor: z.string().max(4096).default("0"),
+  limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
+  unresolved: z.enum(["0", "1"]).default("0"),
   commit: z
     .string()
     .regex(/^[0-9a-f]{40}$/i, "commit must be a 40-character hex OID")
@@ -219,10 +237,11 @@ export function createApp(options) {
 
     const { cursor, limit, q } = parsed.data;
     const term = q ? `%${q.trim()}%` : null;
-    const rows =
-      /** @type {Array<{ symbol_id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number }>} */ (
-        db
-          .prepare(
+    // A substring search cannot use an index; step it under the time budget.
+    const scan =
+      /** @type {{ rows: Array<{ symbol_id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number }>, partial: boolean }} */ (
+        collectWithBudget(
+          db.prepare(
             `
             SELECT symbol_id, path, qualified_name, kind, start_line, end_line
             FROM lineage_state
@@ -230,11 +249,14 @@ export function createApp(options) {
             ORDER BY path ASC, start_line ASC, symbol_id ASC
             LIMIT ? OFFSET ?
           `,
-          )
-          .all(term, term, term, limit + 1, cursor)
+          ),
+          [term, term, term, limit + 1, cursor],
+          { maxRows: limit + 1, budget: createQueryBudget(queryBudgetMs) },
+        )
       );
+    const rows = scan.rows;
 
-    const hasMore = rows.length > limit;
+    const hasMore = rows.length > limit || scan.partial;
     const items = (hasMore ? rows.slice(0, limit) : rows).map((r) => ({
       symbolId: r.symbol_id,
       path: r.path,
@@ -244,7 +266,7 @@ export function createApp(options) {
       endLine: r.end_line,
     }));
     const nextCursor = hasMore ? String(cursor + items.length) : null;
-    const partial = Date.now() - start > queryBudgetMs;
+    const partial = scan.partial || Date.now() - start > queryBudgetMs;
 
     sendBoundedJson(
       res,
@@ -274,10 +296,13 @@ export function createApp(options) {
 
     const { cursor, limit, q } = parsed.data;
     const term = q ? `%${q.trim()}%` : null;
-    const rows = /** @type {Array<{ path: string, symbol_count: number }>} */ (
-      db
-        .prepare(
-          `
+    // Grouped in path order straight off idx_lineage_state_path, so rows stream
+    // and the scan can stop at the budget.
+    const scan =
+      /** @type {{ rows: Array<{ path: string, symbol_count: number }>, partial: boolean }} */ (
+        collectWithBudget(
+          db.prepare(
+            `
           SELECT path, COUNT(*) AS symbol_count
           FROM lineage_state
           WHERE (? IS NULL OR path LIKE ?)
@@ -285,17 +310,20 @@ export function createApp(options) {
           ORDER BY path ASC
           LIMIT ? OFFSET ?
         `,
+          ),
+          [term, term, limit + 1, cursor],
+          { maxRows: limit + 1, budget: createQueryBudget(queryBudgetMs) },
         )
-        .all(term, term, limit + 1, cursor)
-    );
+      );
+    const rows = scan.rows;
 
-    const hasMore = rows.length > limit;
+    const hasMore = rows.length > limit || scan.partial;
     const items = (hasMore ? rows.slice(0, limit) : rows).map((r) => ({
       path: r.path,
       symbolCount: r.symbol_count,
     }));
     const nextCursor = hasMore ? String(cursor + items.length) : null;
-    const partial = Date.now() - start > queryBudgetMs;
+    const partial = scan.partial || Date.now() - start > queryBudgetMs;
 
     sendBoundedJson(
       res,
@@ -423,7 +451,7 @@ export function createApp(options) {
   app.get("/api/symbol/:id/history", (req, res) => {
     const start = Date.now();
     const idParsed = symbolIdSchema.safeParse(req.params.id);
-    const pageParsed = paginationSchema.safeParse(req.query);
+    const pageParsed = historyQuerySchema.safeParse(req.query);
     if (!idParsed.success || !pageParsed.success) {
       res.status(400).json({
         error: "Invalid symbol history parameters",
@@ -436,44 +464,61 @@ export function createApp(options) {
     }
 
     const symbolId = idParsed.data;
-    const { cursor, limit } = pageParsed.data;
-    const fullHistory = getSymbolHistory(db, symbolId, { limit: 1000 });
-    if (!fullHistory) {
+    const { cursor, limit, order } = pageParsed.data;
+    const page = getSymbolHistoryPage(db, symbolId, {
+      cursor: cursor ?? null,
+      limit,
+      order,
+      budgetMs: queryBudgetMs,
+    });
+    if (!page) {
       res.status(404).json({ error: `Symbol ${symbolId} not found` });
       return;
     }
 
-    const slice = fullHistory.versions.slice(cursor, cursor + limit);
-    const hasMore = cursor + slice.length < fullHistory.versions.length;
-    const nextCursor = hasMore ? String(cursor + slice.length) : null;
-
+    // Issues on any path this symbol lived at, during its lifetime: covers
+    // commits with no version row (skipped commits, preserved state). Capped.
     const issueCount = /** @type {{ count: number }} */ (
       db
         .prepare(
           `
-          SELECT COUNT(*) AS count
-          FROM index_issues ii
-          JOIN symbol_versions sv ON sv.commit_oid = ii.commit_oid AND sv.path = ii.path
-          WHERE sv.symbol_id = ?
+          SELECT COUNT(*) AS count FROM (
+            SELECT 1
+            FROM index_issues ii
+            JOIN commits c ON c.oid = ii.commit_oid
+            WHERE ii.path IN (
+                SELECT DISTINCT path FROM symbol_versions WHERE symbol_id = ?
+              )
+              AND c.seq >= ?
+              AND (? IS NULL OR c.seq <= ?)
+            LIMIT 1000
+          )
         `,
         )
-        .get(symbolId)
+        .get(
+          symbolId,
+          page.symbol.first_commit_seq,
+          page.symbol.last_commit_seq,
+          page.symbol.last_commit_seq,
+        )
     ).count;
 
     const refactors = getRefactorAttribution(db, symbolId, { limit: 10 });
-    const partial = Date.now() - start > queryBudgetMs || issueCount > 0;
+    const partial =
+      page.partial || Date.now() - start > queryBudgetMs || issueCount > 0;
 
     sendBoundedJson(
       res,
       {
-        symbol: fullHistory.symbol,
-        versions: slice,
-        edges: fullHistory.edges.slice(0, MAX_LIMIT),
+        symbol: page.symbol,
+        versions: page.versions,
+        edges: page.edges,
         refactors,
-        totalVersions: fullHistory.versions.length,
-        cursor: String(cursor),
-        nextCursor,
-        hasMore,
+        totalVersions: page.totalVersions,
+        order: page.order,
+        cursor: cursor ?? "0",
+        nextCursor: page.nextCursor,
+        hasMore: page.hasMore,
         issueCount,
         partial,
       },
@@ -651,8 +696,36 @@ export function createApp(options) {
       return;
     }
 
-    const { commit, cursor, limit } = parsed.data;
-    let targetSeq;
+    const { commit, cursor, limit, unresolved } = parsed.data;
+    /** @type {{ from: string, to: string }|null} */
+    let after = null;
+    if (cursor !== "0") {
+      try {
+        const decoded = JSON.parse(
+          Buffer.from(cursor, "base64url").toString("utf8"),
+        );
+        if (
+          !Array.isArray(decoded) ||
+          decoded.length !== 2 ||
+          typeof decoded[0] !== "string" ||
+          typeof decoded[1] !== "string"
+        ) {
+          throw new Error("bad cursor");
+        }
+        after = { from: decoded[0], to: decoded[1] };
+      } catch {
+        res.status(400).json({ error: "Invalid dependencies cursor" });
+        return;
+      }
+    }
+    const graphSeq = Number(
+      /** @type {{ value: string }|undefined} */ (
+        db
+          .prepare("SELECT value FROM meta WHERE key = 'imports_last_seq'")
+          .get()
+      )?.value ?? "0",
+    );
+    let targetSeq = graphSeq;
     if (commit) {
       const row = /** @type {{ seq: number }|undefined} */ (
         db.prepare("SELECT seq FROM commits WHERE oid = ?").get(commit)
@@ -662,43 +735,42 @@ export function createApp(options) {
         return;
       }
       targetSeq = row.seq;
-    } else {
-      const row = /** @type {{ seq: number|null }} */ (
-        db.prepare("SELECT MAX(commit_seq) AS seq FROM import_edges").get()
-      );
-      targetSeq = row.seq ?? 0;
     }
 
-    const edges = /** @type {Array<{ from_path: string, to_path: string }>} */ (
-      db
-        .prepare(
-          `
-            SELECT from_path, to_path
-            FROM import_edges
-            WHERE commit_seq = ?
-            ORDER BY from_path ASC, to_path ASC
-            LIMIT ? OFFSET ?
-          `,
-        )
-        .all(targetSeq, limit + 1, cursor)
-    );
-
-    const hasMore = edges.length > limit;
-    const pageEdges = hasMore ? edges.slice(0, limit) : edges;
-    const nextCursor = hasMore ? String(cursor + pageEdges.length) : null;
+    const rows = importEdgesAtSeq(db, targetSeq, {
+      after,
+      limit: limit + 1,
+      includeUnresolved: unresolved === "1",
+    });
+    const hasMore = rows.length > limit;
+    const pageEdges = hasMore ? rows.slice(0, limit) : rows;
+    const last = pageEdges[pageEdges.length - 1];
+    const nextCursor =
+      hasMore && last
+        ? Buffer.from(JSON.stringify([last.from_path, last.to_path])).toString(
+            "base64url",
+          )
+        : null;
 
     const nodes = Array.from(
       new Set(pageEdges.flatMap((e) => [e.from_path, e.to_path])),
     ).sort();
-    const partial = Date.now() - start > queryBudgetMs;
+    // The graph only covers commits the import pass has reached.
+    const partial = Date.now() - start > queryBudgetMs || targetSeq > graphSeq;
 
     sendBoundedJson(
       res,
       {
         commitSeq: targetSeq,
+        graphSeq,
         nodes,
-        edges: pageEdges.map((e) => ({ from: e.from_path, to: e.to_path })),
-        cursor: String(cursor),
+        edges: pageEdges.map((e) => ({
+          from: e.from_path,
+          to: e.to_path,
+          resolved: e.resolved === 1,
+          sinceSeq: e.added_seq,
+        })),
+        cursor,
         nextCursor,
         hasMore,
         partial,

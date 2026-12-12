@@ -111,9 +111,9 @@ describe("HTTP query API server", () => {
       // Seed import_edges for dependency graph endpoint test
       rwDb
         .prepare(
-          "INSERT INTO import_edges (commit_seq, from_path, to_path) VALUES (?, ?, ?)",
+          "INSERT INTO import_edges (from_path, to_path, resolved, added_seq, removed_seq) VALUES (?, ?, 1, ?, NULL)",
         )
-        .run(3, "src/a.js", "src/b.js");
+        .run("src/a.js", "src/b.js", 3);
     } finally {
       rwDb.close();
     }
@@ -154,7 +154,11 @@ describe("HTTP query API server", () => {
       const hp1 = await histPage1.json();
       expect(hp1.versions).toHaveLength(2);
       expect(hp1.hasMore).toBe(true);
-      expect(hp1.nextCursor).toBe("2");
+      // Keyset cursor "<commit_seq>:<version_id>" of the last returned version.
+      expect(hp1.nextCursor).toBe(
+        `${hp1.versions[1].commit_seq}:${hp1.versions[1].id}`,
+      );
+      expect(hp1.totalVersions).toBe(3);
 
       const histPage2 = await fetch(
         `${baseUrl}/api/symbol/${symbolId}/history?cursor=${hp1.nextCursor}&limit=2`,
@@ -164,6 +168,22 @@ describe("HTTP query API server", () => {
       expect(hp2.versions).toHaveLength(1);
       expect(hp2.hasMore).toBe(false);
       expect(hp2.nextCursor).toBeNull();
+
+      // Newest first, same versions in reverse.
+      const desc = await (
+        await fetch(
+          `${baseUrl}/api/symbol/${symbolId}/history?limit=10&order=desc`,
+        )
+      ).json();
+      expect(desc.versions.map((/** @type {any} */ v) => v.id)).toEqual(
+        [...hp1.versions, ...hp2.versions]
+          .map((/** @type {any} */ v) => v.id)
+          .reverse(),
+      );
+      expect(
+        (await fetch(`${baseUrl}/api/symbol/${symbolId}/history?cursor=bogus`))
+          .status,
+      ).toBe(400);
 
       // Invalid & missing symbol IDs
       expect((await fetch(`${baseUrl}/api/symbol/abc/history`)).status).toBe(
@@ -205,7 +225,9 @@ describe("HTTP query API server", () => {
       );
       expect(depRes.status).toBe(200);
       const depBody = await depRes.json();
-      expect(depBody.edges).toEqual([{ from: "src/a.js", to: "src/b.js" }]);
+      expect(depBody.edges).toEqual([
+        { from: "src/a.js", to: "src/b.js", resolved: true, sinceSeq: 3 },
+      ]);
       expect(depBody.nodes).toEqual(["src/a.js", "src/b.js"]);
 
       const commitsRes = await fetch(

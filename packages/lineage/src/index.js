@@ -9,6 +9,8 @@ export { matchCommit } from "./matcher.js";
 export {
   getLineageStats,
   getSymbolHistory,
+  getSymbolHistoryPage,
+  parseHistoryCursor,
   getSymbolsAtCommit,
   resolveSymbolAtLocation,
 } from "./queries.js";

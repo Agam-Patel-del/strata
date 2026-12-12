@@ -27,14 +27,18 @@ export function resolveSymbol(path, line, commit) {
 }
 
 /**
+ * One page of a symbol's history. Pages are keyset-paginated: pass the previous
+ * page's `nextCursor` to continue. `order: "desc"` starts from the newest version.
  * @param {number} symbolId
- * @param {number} [cursor]
- * @param {number} [limit]
+ * @param {{ cursor?: string|null, limit?: number, order?: "asc"|"desc" }} [options]
  */
-export function fetchSymbolHistory(symbolId, cursor = 0, limit = 200) {
-  return fetchJson(
-    `/api/symbol/${symbolId}/history?cursor=${cursor}&limit=${limit}`,
-  );
+export function fetchSymbolHistory(symbolId, options = {}) {
+  const params = new URLSearchParams({
+    limit: String(options.limit ?? 200),
+    order: options.order ?? "asc",
+  });
+  if (options.cursor) params.set("cursor", options.cursor);
+  return fetchJson(`/api/symbol/${symbolId}/history?${params.toString()}`);
 }
 
 /**

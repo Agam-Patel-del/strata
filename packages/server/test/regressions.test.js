@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { indexRepository, openDatabase, parseConfig } from "@strata/core";
 import { buildLineage } from "@strata/lineage";
+import { analyzeRepository } from "@strata/analysis";
 import { FixtureRepoBuilder } from "../../../fixtures/build-lineage-fixtures.js";
 import { startServer } from "../src/index.js";
 
@@ -73,5 +74,102 @@ describe("GET /api/file at a historical commit (H7)", () => {
       `${base}/api/file?path=lib.js&commit=${"a".repeat(40)}`,
     );
     expect(missing.status).toBe(404);
+  });
+});
+
+describe("GET /api/symbol/:id/history issue surfacing (H10)", () => {
+  it("counts stale-state issues from commits skipped for symbol indexing", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-srv-skip-"));
+    const dbDir = mkdtempSync(join(tmpdir(), "strata-srv-skip-db-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    cleanups.push(() => rmSync(dbDir, { recursive: true, force: true }));
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("b.js", "export function stale() {\n  return 1;\n}\n");
+    builder.commit("c1");
+    // Over the file cap: skipped for symbol indexing, b.js's new blob never parsed.
+    builder.write("b.js", "export function stale() {\n  return 2;\n}\n");
+    builder.write("x.js", "export const x = 1;\n");
+    builder.write("y.js", "export const y = 1;\n");
+    builder.commit("c2 mass commit");
+
+    const dbPath = join(dbDir, "index.db");
+    const db = openDatabase(dbPath);
+    const config = parseConfig({ limits: { maxFilesPerCommitForSymbols: 2 } });
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    const symbolId = /** @type {{ symbol_id: number }} */ (
+      db
+        .prepare(
+          "SELECT symbol_id FROM symbol_versions WHERE qualified_name = 'stale'",
+        )
+        .get()
+    ).symbol_id;
+    db.close();
+
+    const handle = await startServer({ dbPath, repoPath: repo, port: 0 });
+    cleanups.push(() => handle.close());
+    const history = await (
+      await fetch(
+        `http://127.0.0.1:${handle.port}/api/symbol/${symbolId}/history`,
+      )
+    ).json();
+    // Only one version row (c1), but the skipped c2 left it stale: flagged.
+    expect(history.totalVersions).toBe(1);
+    expect(history.issueCount).toBeGreaterThanOrEqual(1);
+    expect(history.partial).toBe(true);
+  });
+});
+
+describe("GET /api/graph/dependencies (H1)", () => {
+  it("serves the import graph extracted from the repository at each commit", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-srv-deps-"));
+    const dbDir = mkdtempSync(join(tmpdir(), "strata-srv-deps-db-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    cleanups.push(() => rmSync(dbDir, { recursive: true, force: true }));
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("src/app.js", 'import { util } from "./util.js";\nutil();\n');
+    builder.write("src/util.js", "export function util() {}\n");
+    const c1 = builder.commit("c1");
+    builder.write(
+      "src/app.js",
+      'import { util } from "./util.js";\nimport { log } from "./log.js";\nutil();\nlog();\n',
+    );
+    builder.write("src/log.js", "export function log() {}\n");
+    const c2 = builder.commit("c2");
+
+    const dbPath = join(dbDir, "index.db");
+    const db = openDatabase(dbPath);
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    await analyzeRepository(db, repo, config);
+    db.close();
+
+    const handle = await startServer({ dbPath, repoPath: repo, port: 0 });
+    cleanups.push(() => handle.close());
+    const base = `http://127.0.0.1:${handle.port}/api/graph/dependencies`;
+    const edgesAt = async (/** @type {string} */ query) =>
+      (await (await fetch(`${base}?${query}`)).json()).edges.map(
+        (/** @type {any} */ e) => `${e.from}->${e.to}`,
+      );
+
+    expect(await edgesAt(`commit=${c1}`)).toEqual(["src/app.js->src/util.js"]);
+    expect(await edgesAt(`commit=${c2}`)).toEqual([
+      "src/app.js->src/log.js",
+      "src/app.js->src/util.js",
+    ]);
+    // Keyset pagination: one edge per page.
+    const page1 = await (await fetch(`${base}?limit=1`)).json();
+    expect(page1.hasMore).toBe(true);
+    const page2 = await (
+      await fetch(`${base}?limit=1&cursor=${page1.nextCursor}`)
+    ).json();
+    expect([...page1.edges, ...page2.edges].map((e) => e.to)).toEqual([
+      "src/log.js",
+      "src/util.js",
+    ]);
+    expect((await fetch(`${base}?cursor=not-a-cursor`)).status).toBe(400);
   });
 });

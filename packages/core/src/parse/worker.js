@@ -10,6 +10,7 @@ const grammarDirectory = require
   .resolve("tree-sitter-wasms/package.json")
   .replace(/package\.json$/, "out/");
 const MAX_SYMBOLS_PER_BLOB = 10_000;
+const MAX_IMPORTS_PER_BLOB = 1_000;
 const languageCache = new Map();
 let initialized = false;
 /** @type {Parser|null} */
@@ -354,9 +355,69 @@ function qualify(parent, name) {
 }
 
 /**
- * Parse source code and extract symbols with deterministic hashes/sketches.
+ * Module specifiers this file depends on, in source order, deduplicated: ES
+ * `import ... from "x"`, `export ... from "x"`, `import("x")` and `require("x")`
+ * with a plain string literal. Dynamic specifiers (template literals with
+ * substitutions, variables) cannot be resolved statically and are not reported.
+ * @param {Parser.SyntaxNode} root
+ * @returns {{ imports: string[], truncated: boolean }}
+ */
+function extractImports(root) {
+  /** @type {string[]} */
+  const imports = [];
+  const seen = new Set();
+  let truncated = false;
+  /** @param {Parser.SyntaxNode|null} node */
+  const add = (node) => {
+    if (!node || node.type !== "string") return;
+    const text = node.text;
+    if (text.length < 2) return;
+    const specifier = text.slice(1, -1);
+    if (specifier.length === 0 || specifier.length > 500 || seen.has(specifier))
+      return;
+    if (imports.length >= MAX_IMPORTS_PER_BLOB) {
+      truncated = true;
+      return;
+    }
+    seen.add(specifier);
+    imports.push(specifier);
+  };
+  /** @type {Parser.SyntaxNode[]} */
+  const stack = [root];
+  let visited = 0;
+  while (stack.length > 0) {
+    const node = /** @type {Parser.SyntaxNode} */ (stack.pop());
+    visited += 1;
+    if ((visited & 255) === 0) checkDeadline();
+    if (node.type === "import_statement" || node.type === "export_statement") {
+      add(node.childForFieldName("source"));
+    } else if (node.type === "call_expression") {
+      const fn = node.childForFieldName("function");
+      const args = node.childForFieldName("arguments");
+      if (
+        fn &&
+        args &&
+        (fn.type === "import" ||
+          (fn.type === "identifier" && fn.text === "require")) &&
+        args.namedChildCount === 1
+      ) {
+        add(args.namedChild(0));
+      }
+    }
+    // Children pushed in reverse so they pop in source order.
+    for (let i = node.namedChildCount - 1; i >= 0; i -= 1) {
+      const child = node.namedChild(i);
+      if (child) stack.push(child);
+    }
+  }
+  return { imports, truncated };
+}
+
+/**
+ * Parse source code and extract symbols with deterministic hashes/sketches, and the
+ * file's import specifiers.
  * @param {{ source: string, language: string, timeoutMs: number }} job
- * @returns {Promise<{ status: "ok"|"partial", symbols: ExtractedSymbol[], partialReason: string|null }>}
+ * @returns {Promise<{ status: "ok"|"partial", symbols: ExtractedSymbol[], imports: string[], partialReason: string|null }>}
  */
 export default async function parseSource(job) {
   if (!initialized) {
@@ -391,7 +452,13 @@ export default async function parseSource(job) {
       throw new Error("parse_timeout: parsing exceeded the parse timeout");
     }
     const extracted = extractSymbols(tree.rootNode);
+    const importResult = extractImports(tree.rootNode);
     const reasons = [];
+    if (importResult.truncated) {
+      reasons.push(
+        `Import extraction stopped at ${MAX_IMPORTS_PER_BLOB} specifiers`,
+      );
+    }
     if (tree.rootNode.hasError()) {
       reasons.push(
         "Tree-sitter recovered symbols from a file containing syntax errors",
@@ -405,6 +472,7 @@ export default async function parseSource(job) {
     return {
       status: reasons.length > 0 ? "partial" : "ok",
       symbols: extracted.symbols,
+      imports: importResult.imports,
       partialReason: reasons.length > 0 ? reasons.join("; ") : null,
     };
   } finally {

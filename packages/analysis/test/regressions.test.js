@@ -295,3 +295,88 @@ describe("bisect robustness (M15)", () => {
     expect(existsSync(marker)).toBe(false);
   }, 60_000);
 });
+
+describe("SZZ on merge-based history (H8)", () => {
+  it("attributes lines introduced on a side branch to the merge in first-parent mode", async () => {
+    const repo = makeRepo();
+    const t = 1_700_700_000;
+    commitFiles(
+      repo,
+      { "src/calc.js": "export function total(a, b) {\n  return a + b;\n}\n" },
+      "feat: total",
+      t,
+    );
+    execFileSync("git", ["checkout", "-q", "-b", "feature"], { cwd: repo });
+    commitFiles(
+      repo,
+      { "src/calc.js": "export function total(a, b) {\n  return a - b;\n}\n" },
+      "feat: tweak total",
+      t + 600,
+    );
+    execFileSync("git", ["checkout", "-q", "main"], { cwd: repo });
+    execFileSync(
+      "git",
+      ["merge", "-q", "--no-ff", "-m", "Merge feature", "feature"],
+      {
+        cwd: repo,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_DATE: `${t + 1200} +0000`,
+          GIT_COMMITTER_DATE: `${t + 1200} +0000`,
+        },
+      },
+    );
+    const mergeOid = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repo,
+      encoding: "utf8",
+    }).trim();
+    commitFiles(
+      repo,
+      {
+        "src/calc.js":
+          "export function total(a, b) {\n  return a + b + 0;\n}\n",
+      },
+      "fix: total adds again",
+      t + 1800,
+    );
+
+    const db = memoryDb();
+    await fullPipeline(db, repo, parseConfig({}));
+    const links = /** @type {Array<{ suspect_commit_oid: string }>} */ (
+      db.prepare("SELECT suspect_commit_oid FROM szz_links").all()
+    );
+    // Without --first-parent, blame names the side-branch commit, which is not
+    // indexed in first-parent mode, and the link was silently dropped.
+    expect(links.map((l) => l.suspect_commit_oid)).toEqual([mergeOid]);
+  });
+
+  it("records blamed lines it cannot link instead of dropping them silently", async () => {
+    const repo = makeRepo();
+    const t = 1_700_800_000;
+    const base = commitFiles(
+      repo,
+      { "src/calc.js": "export function total(a, b) {\n  return a - b;\n}\n" },
+      "feat: total",
+      t,
+    );
+    commitFiles(repo, { "README.md": "docs\n" }, "docs: readme", t + 600);
+    commitFiles(
+      repo,
+      { "src/calc.js": "export function total(a, b) {\n  return a + b;\n}\n" },
+      "fix: total adds",
+      t + 1200,
+    );
+    const db = memoryDb();
+    // The commit that introduced the line is before `since`, so it is not indexed.
+    await fullPipeline(db, repo, parseConfig({ history: { since: base } }));
+    const issues = /** @type {Array<{ detail: string }>} */ (
+      db
+        .prepare(
+          "SELECT detail FROM index_issues WHERE kind = 'szz_blame_lines_dropped'",
+        )
+        .all()
+    );
+    expect(issues).toHaveLength(1);
+    expect(issues[0].detail).toMatch(/not_indexed=1/);
+  });
+});

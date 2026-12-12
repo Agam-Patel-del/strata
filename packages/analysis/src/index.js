@@ -15,6 +15,12 @@ import {
   mineCochange,
   mineCochangeSteps,
 } from "./cochange.js";
+import {
+  buildImportGraph,
+  buildImportGraphSteps,
+  importEdgesAtSeq,
+  resolveImport,
+} from "./imports.js";
 import { getRefactorAttribution } from "./refactor.js";
 import {
   isBugFixCommit,
@@ -57,7 +63,16 @@ export async function analyzeRepository(db, repoPath, config, options = {}) {
         stage: "analysis_cochange",
         ...cooperative,
       });
-  const szzSkipped = cochangeRun === null || cochangeRun.interrupted;
+  const importsRun =
+    cochangeRun === null || cochangeRun.interrupted
+      ? null
+      : await runStepsCooperative(
+          buildImportGraphSteps(db, config, {
+            stopAfterSeq: options.stopAfterSeq,
+          }),
+          { stage: "analysis_imports", ...cooperative },
+        );
+  const szzSkipped = importsRun === null || importsRun.interrupted;
   const szz = szzSkipped
     ? {
         fixCommitsScanned: 0,
@@ -96,12 +111,23 @@ export async function analyzeRepository(db, repoPath, config, options = {}) {
       filePairs: 0,
       lastSeq: 0,
     },
+    imports: importsRun?.result ?? {
+      commitsProcessed: 0,
+      edgesAdded: 0,
+      edgesRemoved: 0,
+      unresolved: 0,
+      lastSeq: 0,
+    },
     szz,
     suspects,
   };
 }
 
 export {
+  buildImportGraph,
+  buildImportGraphSteps,
+  importEdgesAtSeq,
+  resolveImport,
   classifyChanges,
   classifySymbolVersion,
   computeSuspects,

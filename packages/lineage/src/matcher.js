@@ -281,46 +281,10 @@ export function matchCommit(
     issues: [],
   };
 
-  if (commit.skippedReason !== null) {
-    /** @type {Map<string, ActiveSymbol[]>} */
-    const renamedTargets = new Map();
-    /** @type {Set<string>} */
-    const consumedPaths = new Set();
-
-    for (const change of changes) {
-      if (change.status === "D") {
-        const oldSymbols = currentState.get(change.path) ?? [];
-        consumedPaths.add(change.path);
-        for (const oldSym of oldSymbols) {
-          mutations.closedSymbols.push({
-            symbolId: oldSym.symbolId,
-            lastCommitSeq: commit.seq,
-          });
-          mutations.stateDeletes.push(oldSym.symbolId);
-        }
-      } else if (change.status === "R" && change.oldPath) {
-        const oldSymbols = currentState.get(change.oldPath) ?? [];
-        consumedPaths.add(change.oldPath);
-        if (oldSymbols.length > 0) {
-          const moved = oldSymbols.map((sym) => ({
-            ...sym,
-            path: change.path,
-          }));
-          renamedTargets.set(change.path, moved);
-          for (const sym of moved) {
-            mutations.stateUpserts.push({
-              ...sym,
-              encodedSketch: encodeSketch(sym.sketch),
-            });
-          }
-        }
-      }
-    }
-
-    for (const path of consumedPaths) currentState.delete(path);
-    for (const [path, syms] of renamedTargets) currentState.set(path, syms);
-    return mutations;
-  }
+  // Commits skipped by the symbol pass (e.g. over the file cap) go through the
+  // normal matcher: files whose blobs are cached from other commits get real
+  // lineage; the rest keep their prior state and are recorded as stale.
+  const skippedCommit = commit.skippedReason !== null;
 
   /**
    * @typedef {object} FileContext
@@ -401,12 +365,34 @@ export function matchCommit(
                 }
               }
             }
+            mutations.issues.push(
+              skippedCommit && blobResult.status === "missing"
+                ? {
+                    commitOid: commit.oid,
+                    path: change.path,
+                    blobOid: change.newBlob,
+                    kind: "skipped_commit_stale_state",
+                    detail: `Commit skipped for symbol indexing (${commit.skippedReason}); ${oldSymbols.length} symbol(s) at ${change.path} keep their prior state until the file changes again`,
+                  }
+                : {
+                    commitOid: commit.oid,
+                    path: change.path,
+                    blobOid: change.newBlob,
+                    kind: "unparseable_blob_preserved_state",
+                    detail: `Preserved ${oldSymbols.length} prior symbol(s) at ${change.path} because blob ${change.newBlob} had status '${blobResult.status}'`,
+                  },
+            );
+          } else if (
+            skippedCommit &&
+            blobResult.status === "missing" &&
+            (change.status === "A" || change.status === "C")
+          ) {
             mutations.issues.push({
               commitOid: commit.oid,
               path: change.path,
               blobOid: change.newBlob,
-              kind: "unparseable_blob_preserved_state",
-              detail: `Preserved ${oldSymbols.length} prior symbol(s) at ${change.path} because blob ${change.newBlob} had status '${blobResult.status}'`,
+              kind: "skipped_commit_stale_state",
+              detail: `Commit skipped for symbol indexing (${commit.skippedReason}); symbols added at ${change.path} appear at the next commit that changes the file`,
             });
           }
         } else if (

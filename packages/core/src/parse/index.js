@@ -16,8 +16,9 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  * extracted symbols or to what is cached; old rows are purged on the next index.
  * 2: exclusion is no longer cached per blob (cache held path-based skips), and
  *    transient read/watchdog failures are no longer cached.
+ * 3: import specifiers are extracted and cached in `imports_json`.
  */
-export const EXTRACTOR_VERSION = 2;
+export const EXTRACTOR_VERSION = 3;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;
@@ -166,12 +167,13 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
 
   const insertCache = db.prepare(`
     INSERT INTO blob_symbols
-      (blob_oid, extractor_version, language, status, symbols_json)
-    VALUES (?, ?, ?, ?, ?)
+      (blob_oid, extractor_version, language, status, symbols_json, imports_json)
+    VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(blob_oid, extractor_version) DO UPDATE SET
       language = excluded.language,
       status = excluded.status,
-      symbols_json = excluded.symbols_json
+      symbols_json = excluded.symbols_json,
+      imports_json = excluded.imports_json
   `);
   const setMeta = db.prepare(`
     INSERT INTO meta (key, value) VALUES ('extractor_version', ?)
@@ -233,7 +235,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     LIMIT ?
   `);
   const rowBatchSize = 500;
-  /** @type {Array<{ oid: string, language: string, status: string, symbols: Buffer|null }>} */
+  /** @type {Array<{ oid: string, language: string, status: string, symbols: Buffer|null, imports?: Buffer|null }>} */
   let cacheBatch = [];
   let parsed = 0;
   let skipped = 0;
@@ -251,6 +253,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
           record.language,
           record.status,
           record.symbols,
+          record.imports ?? null,
         );
       }
     })();
@@ -317,7 +320,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
   };
 
   /**
-   * @param {{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, partialReason: string|null }>, path: string, commitOid: string, language: string, watchdog: { fired: boolean } }} task
+   * @param {{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, imports?: string[], partialReason: string|null }>, path: string, commitOid: string, language: string, watchdog: { fired: boolean } }} task
    */
   const finishTask = async (task) => {
     let result;
@@ -329,6 +332,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
         language: task.language,
         status: result.status,
         symbols: compressed,
+        imports: gzipSync(Buffer.from(JSON.stringify(result.imports ?? []))),
       });
       if (result.status === "partial") {
         partial += 1;

@@ -27,6 +27,10 @@ const CHANGE_CLASSES = [
  *   suspectOids?: Set<string>,
  *   selectedVersionId: number|null,
  *   onSelectVersion: (versionId: number) => void,
+ *   totalVersions?: number,
+ *   hasOlder?: boolean,
+ *   loadingOlder?: boolean,
+ *   onLoadOlder?: () => void,
  * }} props
  */
 export function TimelinePanel({
@@ -34,6 +38,10 @@ export function TimelinePanel({
   suspectOids = new Set(),
   selectedVersionId,
   onSelectVersion,
+  totalVersions = 0,
+  hasOlder = false,
+  loadingOlder = false,
+  onLoadOlder,
 }) {
   const [authorFilter, setAuthorFilter] = useState("all");
   const [activeClasses, setActiveClasses] = useState(
@@ -112,8 +120,23 @@ export function TimelinePanel({
       h(
         "h2",
         { className: "section-title" },
-        `Symbol Timeline (${filtered.length})`,
+        totalVersions > versions.length
+          ? `Symbol Timeline (${filtered.length} of ${totalVersions})`
+          : `Symbol Timeline (${filtered.length})`,
       ),
+      hasOlder && onLoadOlder
+        ? h(
+            "button",
+            {
+              type: "button",
+              className: "btn-secondary btn-compact",
+              "data-testid": "timeline-load-older",
+              disabled: loadingOlder,
+              onClick: () => onLoadOlder(),
+            },
+            loadingOlder ? "Loading older…" : "Load older versions",
+          )
+        : null,
       h(
         "div",
         { style: { display: "flex", gap: "8px", alignItems: "center" } },
@@ -225,8 +248,18 @@ export function TimelinePanel({
                 overflowY:
                   win.totalHeight > VIEWPORT_HEIGHT ? "auto" : "hidden",
               },
-              onScroll: (/** @type {any} */ e) =>
-                setScrollTop(e.currentTarget.scrollTop),
+              onScroll: (/** @type {any} */ e) => {
+                setScrollTop(e.currentTarget.scrollTop);
+                // Oldest versions are at the top: reaching it loads the next page.
+                if (
+                  e.currentTarget.scrollTop === 0 &&
+                  hasOlder &&
+                  !loadingOlder &&
+                  onLoadOlder
+                ) {
+                  onLoadOlder();
+                }
+              },
             },
             h(
               "div",

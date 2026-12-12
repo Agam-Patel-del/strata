@@ -532,9 +532,19 @@ describe("symbol identity and lineage matching", () => {
           )
           .all()
       );
-    expect(versions).toHaveLength(2);
-    expect(versions[0].symbol_id).toBe(versions[1].symbol_id);
-    expect(versions.map((v) => v.commit_seq)).toEqual([1, 3]);
+    // c2's a.js blob is cached (it is c3's old blob), so the change made in the
+    // skipped commit is matched normally instead of being credited to c3.
+    expect(versions.map((v) => v.commit_seq)).toEqual([1, 2, 3]);
+    expect(new Set(versions.map((v) => v.symbol_id)).size).toBe(1);
+    // b.js and c.js were never parsed: recorded as stale, not silently empty.
+    const stale = /** @type {Array<{ path: string }>} */ (
+      db
+        .prepare(
+          "SELECT path FROM index_issues WHERE kind = 'skipped_commit_stale_state' ORDER BY path",
+        )
+        .all()
+    );
+    expect(stale.map((r) => r.path)).toEqual(["b.js", "c.js"]);
   });
 
   it("detects absorb merges and exercises LSH candidate bucketing on large files", async () => {
