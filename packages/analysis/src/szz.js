@@ -2,8 +2,11 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { cpus } from "node:os";
 import { isMassFormatOrRenameCommit } from "./cochange.js";
 
+/** Fix commits whose git diff/blame work runs at the same time. */
+const SZZ_CONCURRENCY = Math.max(1, Math.min(8, cpus().length));
 const MAX_GIT_OUTPUT_BYTES = 2 * 1024 * 1024;
 const COMMIT_CHUNK_SIZE = 200;
 
@@ -20,7 +23,9 @@ function computeSzzConfigHash(config) {
         szzMaxBlameLinesPerHunk: config.analysis.szzMaxBlameLinesPerHunk,
         szzMaxFixCommits: config.analysis.szzMaxFixCommits,
         // 2: blame follows first parents in first-parent mode; dropped lines recorded.
-        blameVersion: 2,
+        // 3: filtered commits are skipped with --ignore-rev instead of re-blaming
+        //    their parent at the same line number.
+        blameVersion: 3,
         historyMode: config.history.mode,
       }),
     )
@@ -143,10 +148,10 @@ export function parseDiffDeletedRanges(diffText) {
  * Parse `git blame --porcelain` output into per-commit blamed line entries.
  * @param {string} blameText
  * @param {string} fallbackPath
- * @returns {Array<{ commitOid: string, origPath: string, origLine: number }>}
+ * @returns {Array<{ commitOid: string, origPath: string, origLine: number, finalLine: number }>}
  */
 export function parsePorcelainBlame(blameText, fallbackPath) {
-  /** @type {Array<{ commitOid: string, origPath: string, origLine: number }>} */
+  /** @type {Array<{ commitOid: string, origPath: string, origLine: number, finalLine: number }>} */
   const entries = [];
   const lines = blameText.split(/\r?\n/);
 
@@ -155,6 +160,7 @@ export function parsePorcelainBlame(blameText, fallbackPath) {
   /** @type {string|null} */
   let currentOid = null;
   let currentOrigLine = 0;
+  let currentFinalLine = 0;
   let currentPath = fallbackPath;
 
   for (const line of lines) {
@@ -162,6 +168,7 @@ export function parsePorcelainBlame(blameText, fallbackPath) {
     if (header) {
       currentOid = header[1];
       currentOrigLine = Number.parseInt(header[2], 10);
+      currentFinalLine = Number.parseInt(header[3], 10);
       currentPath = commitPaths.get(currentOid) ?? fallbackPath;
       continue;
     }
@@ -176,6 +183,7 @@ export function parsePorcelainBlame(blameText, fallbackPath) {
         commitOid: currentOid,
         origPath: currentPath,
         origLine: currentOrigLine,
+        finalLine: currentFinalLine,
       });
       currentOid = null;
     }
@@ -398,6 +406,352 @@ export async function runSzz(db, repoPath, config, options = {}) {
     commitsInBatch = 0;
   };
 
+  /**
+   * Run SZZ for one fix commit: diff against the first parent, blame the deleted
+   * lines, and return the candidate links and issues. Reads the database but never
+   * writes it, so several fix commits can run concurrently; results are applied in
+   * commit order by the caller.
+   * @param {{ oid: string, seq: number, message: string|null }} commit
+   */
+  const analyzeFix = async (commit) => {
+    /** @type {typeof pendingLinks} */
+    const links = [];
+    /** @type {typeof pendingIssues} */
+    const issues = [];
+    let filtered = 0;
+    const parentRow = /** @type {{ parent_oid: string }|undefined} */ (
+      selectFirstParent.get(commit.oid)
+    );
+    if (parentRow) {
+      let diffRes;
+      try {
+        diffRes = await spawnGitBounded(
+          repoPath,
+          [
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "-M",
+            parentRow.parent_oid,
+            commit.oid,
+          ],
+          timeoutMs,
+        );
+      } catch (error) {
+        issues.push({
+          oid: commit.oid,
+          path: null,
+          kind: "szz_git_error",
+          detail: error instanceof Error ? error.message : String(error),
+        });
+        diffRes = null;
+      }
+
+      if (diffRes) {
+        if (diffRes.timedOut || diffRes.exitCode !== 0) {
+          issues.push({
+            oid: commit.oid,
+            path: null,
+            kind: diffRes.timedOut ? "szz_timeout" : "szz_git_error",
+            detail:
+              diffRes.stderr || `git diff exited with ${diffRes.exitCode}`,
+          });
+        } else {
+          // Output beyond MAX_GIT_OUTPUT_BYTES is dropped. Analyse what was read,
+          // but record it and mark the links so the result is not success-shaped.
+          let inputTruncated = diffRes.truncated;
+          if (diffRes.truncated) {
+            issues.push({
+              oid: commit.oid,
+              path: null,
+              kind: "szz_output_truncated",
+              detail: `git diff output exceeded ${MAX_GIT_OUTPUT_BYTES} bytes; only the first part of the fix diff was analysed`,
+            });
+          }
+          const hunks = parseDiffDeletedRanges(diffRes.stdout);
+          /** @type {Map<string, { suspectOid: string, suspectSeq: number, symbolId: number|null, path: string, lines: number, origPaths: Set<string> }>} */
+          const linkAgg = new Map();
+
+          /**
+           * Blame a line range at `targetOid`. Lines blamed on a filtered
+           * (format/rename/refactor) commit are blamed again at the same target with
+           * that commit ignored (`--ignore-rev`), up to 3 levels, so they reach the
+           * commit that last changed them meaningfully.
+           * @param {string} targetOid
+           * @param {string} targetPath
+           * @param {number} startLine
+           * @param {number} endLine
+           * @param {number} depth
+           * @param {string[]} [ignoreRevs]
+           */
+          const blameRange = async (
+            targetOid,
+            targetPath,
+            startLine,
+            endLine,
+            depth,
+            ignoreRevs = [],
+          ) => {
+            let blameRes;
+            try {
+              blameRes = await spawnGitBounded(
+                repoPath,
+                [
+                  "blame",
+                  "-w",
+                  "--porcelain",
+                  "-M",
+                  "-C",
+                  // In first-parent mode only first-parent commits are
+                  // indexed; attribute side-branch lines to their merge.
+                  ...(firstParentOnly ? ["--first-parent"] : []),
+                  ...ignoreRevs.flatMap((rev) => ["--ignore-rev", rev]),
+                  `-L${startLine},${endLine}`,
+                  targetOid,
+                  "--",
+                  targetPath,
+                ],
+                timeoutMs,
+              );
+            } catch (error) {
+              issues.push({
+                oid: commit.oid,
+                path: targetPath,
+                kind: "szz_git_error",
+                detail: error instanceof Error ? error.message : String(error),
+              });
+              return;
+            }
+
+            if (blameRes.timedOut || blameRes.exitCode !== 0) {
+              issues.push({
+                oid: commit.oid,
+                path: targetPath,
+                kind: blameRes.timedOut ? "szz_timeout" : "szz_git_error",
+                detail:
+                  blameRes.stderr ||
+                  `git blame exited with ${blameRes.exitCode}`,
+              });
+              return;
+            }
+
+            if (blameRes.truncated) {
+              inputTruncated = true;
+              issues.push({
+                oid: commit.oid,
+                path: targetPath,
+                kind: "szz_output_truncated",
+                detail: `git blame -L${startLine},${endLine} output exceeded ${MAX_GIT_OUTPUT_BYTES} bytes; only the first part was analysed`,
+              });
+            }
+            const blamed = parsePorcelainBlame(blameRes.stdout, targetPath);
+            /** @type {Record<string, number>} */
+            const dropped = {};
+            /** @type {number[]} */
+            const filteredLines = [];
+            /** @type {Set<string>} */
+            const filteredOids = new Set();
+            for (const b of blamed) {
+              const suspectCommit =
+                /** @type {{ oid: string, seq: number, file_count: number, skipped_reason: string|null }|undefined} */ (
+                  selectCommitByOid.get(b.commitOid)
+                );
+              if (!suspectCommit) {
+                // Before `since`, or outside a shallow clone.
+                dropped.not_indexed = (dropped.not_indexed ?? 0) + 1;
+                continue;
+              }
+              if (suspectCommit.skipped_reason !== null) {
+                dropped.skipped_commit = (dropped.skipped_commit ?? 0) + 1;
+                continue;
+              }
+              if (
+                suspectCommit.file_count >
+                config.limits.maxFilesPerCommitForSymbols
+              ) {
+                dropped.over_file_cap = (dropped.over_file_cap ?? 0) + 1;
+                continue;
+              }
+
+              let isFiltered = false;
+              const svList =
+                /** @type {Array<{ symbol_id: number, change_class: string|null }>} */ (
+                  selectVersionsForCommit.all(suspectCommit.seq)
+                );
+              const fcList =
+                /** @type {Array<{ status: string, similarity: number|null }>} */ (
+                  selectFileChangesForCommit.all(suspectCommit.oid)
+                );
+              if (isMassFormatOrRenameCommit(fcList, svList)) {
+                isFiltered = true;
+              }
+
+              const symRow =
+                /** @type {{ id: number, symbol_id: number, change_class: string|null, normalized_hash: string }|undefined} */ (
+                  selectSymbolAtLine.get(
+                    suspectCommit.seq,
+                    b.origPath,
+                    b.origLine,
+                    b.origLine,
+                  )
+                );
+
+              if (!isFiltered && symRow) {
+                if (
+                  symRow.change_class === "format" ||
+                  symRow.change_class === "rename" ||
+                  symRow.change_class === "move"
+                ) {
+                  isFiltered = true;
+                } else {
+                  const priorNorm =
+                    /** @type {{ normalized_hash: string }|undefined} */ (
+                      selectIncomingPriorNorm.get(symRow.id)
+                    );
+                  if (
+                    priorNorm &&
+                    priorNorm.normalized_hash === symRow.normalized_hash
+                  ) {
+                    isFiltered = true;
+                  }
+                }
+              }
+
+              if (isFiltered) {
+                filtered += 1;
+                filteredLines.push(b.finalLine);
+                filteredOids.add(suspectCommit.oid);
+                continue;
+              }
+
+              const symbolId = symRow?.symbol_id ?? null;
+              const aggKey = `${suspectCommit.oid}\u0000${b.origPath}\u0000${symbolId ?? 0}`;
+              const existing = linkAgg.get(aggKey);
+              if (existing) {
+                existing.lines += 1;
+                existing.origPaths.add(targetPath);
+              } else {
+                linkAgg.set(aggKey, {
+                  suspectOid: suspectCommit.oid,
+                  suspectSeq: suspectCommit.seq,
+                  symbolId,
+                  path: b.origPath,
+                  lines: 1,
+                  origPaths: new Set([targetPath]),
+                });
+              }
+            }
+            if (filteredLines.length > 0 && depth < 3) {
+              const ignore = [...ignoreRevs, ...filteredOids].sort();
+              filteredLines.sort((x, y) => x - y);
+              let runStart = filteredLines[0];
+              let prev = runStart;
+              for (const line of [...filteredLines.slice(1), -1]) {
+                if (line === prev + 1) {
+                  prev = line;
+                  continue;
+                }
+                await blameRange(
+                  targetOid,
+                  targetPath,
+                  runStart,
+                  prev,
+                  depth + 1,
+                  ignore,
+                );
+                runStart = line;
+                prev = line;
+              }
+            }
+            const droppedTotal = Object.values(dropped).reduce(
+              (sum, n) => sum + n,
+              0,
+            );
+            if (droppedTotal > 0) {
+              issues.push({
+                oid: commit.oid,
+                path: targetPath,
+                kind: "szz_blame_lines_dropped",
+                detail: `${droppedTotal} blamed line(s) in ${targetPath} -L${startLine},${endLine} could not be linked: ${Object.entries(
+                  dropped,
+                )
+                  .map(([reason, n]) => `${reason}=${n}`)
+                  .join(", ")}`,
+              });
+            }
+          };
+
+          for (const hunk of hunks) {
+            const endLine =
+              hunk.startLine + Math.min(hunk.count, maxBlameLines) - 1;
+            await blameRange(
+              parentRow.parent_oid,
+              hunk.oldPath,
+              hunk.startLine,
+              endLine,
+              0,
+            );
+          }
+
+          const fixSubject = (commit.message ?? "")
+            .split(/\r?\n/)[0]
+            .slice(0, 120);
+          for (const agg of linkAgg.values()) {
+            const followedRename =
+              agg.origPaths.size > 0 && !agg.origPaths.has(agg.path);
+            links.push({
+              fixOid: commit.oid,
+              fixSeq: commit.seq,
+              suspectOid: agg.suspectOid,
+              suspectSeq: agg.suspectSeq,
+              symbolId: agg.symbolId,
+              path: agg.path,
+              blamedLines: agg.lines,
+              evidenceJson: JSON.stringify({
+                fixCommitOid: commit.oid,
+                fixCommitSeq: commit.seq,
+                fixSubject,
+                blamedLines: agg.lines,
+                path: agg.path,
+                followedRename,
+                truncatedInput: inputTruncated,
+              }),
+            });
+          }
+        }
+      }
+    }
+    return { links, issues, filtered };
+  };
+
+  /**
+   * Run at most `limit` tasks at once; each call returns the task's promise.
+   * @param {number} limit
+   */
+  const createLimiter = (limit) => {
+    let active = 0;
+    /** @type {Array<() => void>} */
+    const waiting = [];
+    /**
+     * @template T
+     * @param {() => Promise<T>} task
+     * @returns {Promise<T>}
+     */
+    return async (task) => {
+      if (active >= limit) {
+        await new Promise((resolve) => waiting.push(() => resolve(undefined)));
+      }
+      active += 1;
+      try {
+        return await task();
+      } finally {
+        active -= 1;
+        waiting.shift()?.();
+      }
+    };
+  };
+  const limit = createLimiter(SZZ_CONCURRENCY);
+
   while (fixCommitsScanned < maxFixCommits && !options.signal?.aborted) {
     const commits =
       /** @type {Array<{ oid: string, seq: number, message: string|null, skipped_reason: string|null }>} */ (
@@ -410,307 +764,45 @@ export async function runSzz(db, repoPath, config, options = {}) {
       );
     if (commits.length === 0) break;
 
+    // Start the git work for this chunk's fix commits (bounded concurrency) ...
+    /** @type {Map<string, ReturnType<typeof analyzeFix>>} */
+    const scheduled = new Map();
+    /** @type {typeof commits} */
+    const chunk = [];
     for (const commit of commits) {
-      if (options.signal?.aborted) break;
-      cursorSeq = commit.seq;
-      batchMaxSeq = commit.seq;
-      commitsInBatch += 1;
-
+      if (fixCommitsScanned >= maxFixCommits) break;
+      chunk.push(commit);
       if (
         commit.skipped_reason === null &&
         isBugFixCommit(commit.message, config.analysis.bugFixKeywords)
       ) {
         fixCommitsScanned += 1;
-        const parentRow = /** @type {{ parent_oid: string }|undefined} */ (
-          selectFirstParent.get(commit.oid)
+        scheduled.set(
+          commit.oid,
+          limit(() => analyzeFix(commit)),
         );
-        if (parentRow) {
-          let diffRes;
-          try {
-            diffRes = await spawnGitBounded(
-              repoPath,
-              [
-                "diff",
-                "--unified=0",
-                "--no-color",
-                "-M",
-                parentRow.parent_oid,
-                commit.oid,
-              ],
-              timeoutMs,
-            );
-          } catch (error) {
-            pendingIssues.push({
-              oid: commit.oid,
-              path: null,
-              kind: "szz_git_error",
-              detail: error instanceof Error ? error.message : String(error),
-            });
-            diffRes = null;
-          }
-
-          if (diffRes) {
-            if (diffRes.timedOut || diffRes.exitCode !== 0) {
-              pendingIssues.push({
-                oid: commit.oid,
-                path: null,
-                kind: diffRes.timedOut ? "szz_timeout" : "szz_git_error",
-                detail:
-                  diffRes.stderr || `git diff exited with ${diffRes.exitCode}`,
-              });
-            } else {
-              // Output beyond MAX_GIT_OUTPUT_BYTES is dropped. Analyse what was read,
-              // but record it and mark the links so the result is not success-shaped.
-              let inputTruncated = diffRes.truncated;
-              if (diffRes.truncated) {
-                pendingIssues.push({
-                  oid: commit.oid,
-                  path: null,
-                  kind: "szz_output_truncated",
-                  detail: `git diff output exceeded ${MAX_GIT_OUTPUT_BYTES} bytes; only the first part of the fix diff was analysed`,
-                });
-              }
-              const hunks = parseDiffDeletedRanges(diffRes.stdout);
-              /** @type {Map<string, { suspectOid: string, suspectSeq: number, symbolId: number|null, path: string, lines: number, origPaths: Set<string> }>} */
-              const linkAgg = new Map();
-
-              /**
-               * Blame a line range at `targetOid` and trace through filtered format/refactor commits up to `depth`.
-               * @param {string} targetOid
-               * @param {string} targetPath
-               * @param {number} startLine
-               * @param {number} endLine
-               * @param {number} depth
-               */
-              const blameRange = async (
-                targetOid,
-                targetPath,
-                startLine,
-                endLine,
-                depth,
-              ) => {
-                let blameRes;
-                try {
-                  blameRes = await spawnGitBounded(
-                    repoPath,
-                    [
-                      "blame",
-                      "-w",
-                      "--porcelain",
-                      "-M",
-                      "-C",
-                      // In first-parent mode only first-parent commits are
-                      // indexed; attribute side-branch lines to their merge.
-                      ...(firstParentOnly ? ["--first-parent"] : []),
-                      `-L${startLine},${endLine}`,
-                      targetOid,
-                      "--",
-                      targetPath,
-                    ],
-                    timeoutMs,
-                  );
-                } catch (error) {
-                  pendingIssues.push({
-                    oid: commit.oid,
-                    path: targetPath,
-                    kind: "szz_git_error",
-                    detail:
-                      error instanceof Error ? error.message : String(error),
-                  });
-                  return;
-                }
-
-                if (blameRes.timedOut || blameRes.exitCode !== 0) {
-                  pendingIssues.push({
-                    oid: commit.oid,
-                    path: targetPath,
-                    kind: blameRes.timedOut ? "szz_timeout" : "szz_git_error",
-                    detail:
-                      blameRes.stderr ||
-                      `git blame exited with ${blameRes.exitCode}`,
-                  });
-                  return;
-                }
-
-                if (blameRes.truncated) {
-                  inputTruncated = true;
-                  pendingIssues.push({
-                    oid: commit.oid,
-                    path: targetPath,
-                    kind: "szz_output_truncated",
-                    detail: `git blame -L${startLine},${endLine} output exceeded ${MAX_GIT_OUTPUT_BYTES} bytes; only the first part was analysed`,
-                  });
-                }
-                const blamed = parsePorcelainBlame(blameRes.stdout, targetPath);
-                /** @type {Record<string, number>} */
-                const dropped = {};
-                for (const b of blamed) {
-                  const suspectCommit =
-                    /** @type {{ oid: string, seq: number, file_count: number, skipped_reason: string|null }|undefined} */ (
-                      selectCommitByOid.get(b.commitOid)
-                    );
-                  if (!suspectCommit) {
-                    // Before `since`, or outside a shallow clone.
-                    dropped.not_indexed = (dropped.not_indexed ?? 0) + 1;
-                    continue;
-                  }
-                  if (suspectCommit.skipped_reason !== null) {
-                    dropped.skipped_commit = (dropped.skipped_commit ?? 0) + 1;
-                    continue;
-                  }
-                  if (
-                    suspectCommit.file_count >
-                    config.limits.maxFilesPerCommitForSymbols
-                  ) {
-                    dropped.over_file_cap = (dropped.over_file_cap ?? 0) + 1;
-                    continue;
-                  }
-
-                  let isFiltered = false;
-                  const svList =
-                    /** @type {Array<{ symbol_id: number, change_class: string|null }>} */ (
-                      selectVersionsForCommit.all(suspectCommit.seq)
-                    );
-                  const fcList =
-                    /** @type {Array<{ status: string, similarity: number|null }>} */ (
-                      selectFileChangesForCommit.all(suspectCommit.oid)
-                    );
-                  if (isMassFormatOrRenameCommit(fcList, svList)) {
-                    isFiltered = true;
-                  }
-
-                  const symRow =
-                    /** @type {{ id: number, symbol_id: number, change_class: string|null, normalized_hash: string }|undefined} */ (
-                      selectSymbolAtLine.get(
-                        suspectCommit.seq,
-                        b.origPath,
-                        b.origLine,
-                        b.origLine,
-                      )
-                    );
-
-                  if (!isFiltered && symRow) {
-                    if (
-                      symRow.change_class === "format" ||
-                      symRow.change_class === "rename" ||
-                      symRow.change_class === "move"
-                    ) {
-                      isFiltered = true;
-                    } else {
-                      const priorNorm =
-                        /** @type {{ normalized_hash: string }|undefined} */ (
-                          selectIncomingPriorNorm.get(symRow.id)
-                        );
-                      if (
-                        priorNorm &&
-                        priorNorm.normalized_hash === symRow.normalized_hash
-                      ) {
-                        isFiltered = true;
-                      }
-                    }
-                  }
-
-                  if (isFiltered) {
-                    filteredRefactors += 1;
-                    if (depth < 3) {
-                      const suspectParent =
-                        /** @type {{ parent_oid: string }|undefined} */ (
-                          selectFirstParent.get(suspectCommit.oid)
-                        );
-                      if (suspectParent) {
-                        await blameRange(
-                          suspectParent.parent_oid,
-                          b.origPath,
-                          b.origLine,
-                          b.origLine,
-                          depth + 1,
-                        );
-                      }
-                    }
-                    continue;
-                  }
-
-                  const symbolId = symRow?.symbol_id ?? null;
-                  const aggKey = `${suspectCommit.oid}\u0000${b.origPath}\u0000${symbolId ?? 0}`;
-                  const existing = linkAgg.get(aggKey);
-                  if (existing) {
-                    existing.lines += 1;
-                    existing.origPaths.add(targetPath);
-                  } else {
-                    linkAgg.set(aggKey, {
-                      suspectOid: suspectCommit.oid,
-                      suspectSeq: suspectCommit.seq,
-                      symbolId,
-                      path: b.origPath,
-                      lines: 1,
-                      origPaths: new Set([targetPath]),
-                    });
-                  }
-                }
-                const droppedTotal = Object.values(dropped).reduce(
-                  (sum, n) => sum + n,
-                  0,
-                );
-                if (droppedTotal > 0) {
-                  pendingIssues.push({
-                    oid: commit.oid,
-                    path: targetPath,
-                    kind: "szz_blame_lines_dropped",
-                    detail: `${droppedTotal} blamed line(s) in ${targetPath} -L${startLine},${endLine} could not be linked: ${Object.entries(
-                      dropped,
-                    )
-                      .map(([reason, n]) => `${reason}=${n}`)
-                      .join(", ")}`,
-                  });
-                }
-              };
-
-              for (const hunk of hunks) {
-                const endLine =
-                  hunk.startLine + Math.min(hunk.count, maxBlameLines) - 1;
-                await blameRange(
-                  parentRow.parent_oid,
-                  hunk.oldPath,
-                  hunk.startLine,
-                  endLine,
-                  0,
-                );
-              }
-
-              const fixSubject = (commit.message ?? "")
-                .split(/\r?\n/)[0]
-                .slice(0, 120);
-              for (const agg of linkAgg.values()) {
-                const followedRename =
-                  agg.origPaths.size > 0 && !agg.origPaths.has(agg.path);
-                pendingLinks.push({
-                  fixOid: commit.oid,
-                  fixSeq: commit.seq,
-                  suspectOid: agg.suspectOid,
-                  suspectSeq: agg.suspectSeq,
-                  symbolId: agg.symbolId,
-                  path: agg.path,
-                  blamedLines: agg.lines,
-                  evidenceJson: JSON.stringify({
-                    fixCommitOid: commit.oid,
-                    fixCommitSeq: commit.seq,
-                    fixSubject,
-                    blamedLines: agg.lines,
-                    path: agg.path,
-                    followedRename,
-                    truncatedInput: inputTruncated,
-                  }),
-                });
-              }
-            }
-          }
-        }
       }
-
+    }
+    // ... then apply results strictly in commit order.
+    for (const commit of chunk) {
+      if (options.signal?.aborted) break;
+      const pending = scheduled.get(commit.oid);
+      if (pending) {
+        const result = await pending;
+        pendingLinks.push(...result.links);
+        pendingIssues.push(...result.issues);
+        filteredRefactors += result.filtered;
+      }
+      cursorSeq = commit.seq;
+      batchMaxSeq = commit.seq;
+      commitsInBatch += 1;
       if (commitsInBatch >= config.pipeline.batchCommits) {
         flushBatch();
       }
-      if (fixCommitsScanned >= maxFixCommits) break;
+    }
+    if (options.signal?.aborted) {
+      // Let started git work settle (each call is time-bounded) before returning.
+      await Promise.allSettled(scheduled.values());
     }
   }
 

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "repos": [
+    {
+      "name": "ky",
+      "kind": "small TypeScript library",
+      "url": "https://github.com/sindresorhus/ky.git",
+      "sha": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a"
+    },
+    {
+      "name": "express",
+      "kind": "mid-size JavaScript framework",
+      "url": "https://github.com/expressjs/express.git",
+      "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6"
+    },
+    {
+      "name": "zod",
+      "kind": "TypeScript-heavy library",
+      "url": "https://github.com/colinhacks/zod.git",
+      "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48"
+    },
+    {
+      "name": "react",
+      "kind": "large framework monorepo",
+      "url": "https://github.com/facebook/react.git",
+      "sha": "bd1b10d8245dafb4aa78bd459ea546464fd0faa0"
+    }
+  ]
+}

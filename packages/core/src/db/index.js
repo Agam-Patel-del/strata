@@ -18,6 +18,8 @@ export function openDatabase(filename) {
     db.pragma("busy_timeout = 5000");
     db.pragma("journal_mode = WAL");
     db.pragma("synchronous = NORMAL");
+    // Sampled ANALYZE, so refreshing planner statistics stays cheap on big tables.
+    db.pragma("analysis_limit = 1000");
     migrateDatabase(db);
     return db;
   } catch (error) {

@@ -167,13 +167,18 @@ describe("analysis unit helpers", () => {
     ]);
 
     const blame = [
-      `${"1".repeat(40)} 10 10 1`,
+      `${"1".repeat(40)} 10 12 1`,
       "author Strata",
       "filename src/old.js",
       "\treturn a - b;",
     ].join("\n");
     expect(parsePorcelainBlame(blame, "src/new.js")).toEqual([
-      { commitOid: "1".repeat(40), origPath: "src/old.js", origLine: 10 },
+      {
+        commitOid: "1".repeat(40),
+        origPath: "src/old.js",
+        origLine: 10,
+        finalLine: 12,
+      },
     ]);
   });
 });

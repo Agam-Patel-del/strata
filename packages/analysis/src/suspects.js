@@ -116,26 +116,29 @@ export function computeSuspects(db, _config, options = {}) {
     FROM symbol_versions sv
     JOIN commits c ON c.oid = sv.commit_oid
     WHERE sv.symbol_id = ?
-    ORDER BY sv.commit_seq ASC
+    ORDER BY sv.commit_seq ASC, sv.id ASC
   `);
   const selectSzzForSymbol = db.prepare(`
     SELECT fix_commit_oid, fix_commit_seq, suspect_commit_oid, suspect_commit_seq,
            symbol_id, path, blamed_lines, evidence_json
     FROM szz_links
     WHERE symbol_id = ?
-    ORDER BY suspect_commit_seq ASC, fix_commit_seq ASC
+    ORDER BY suspect_commit_seq ASC, fix_commit_seq ASC, path ASC, id ASC
   `);
   const selectSzzByPath = db.prepare(`
     SELECT fix_commit_oid, fix_commit_seq, suspect_commit_oid, suspect_commit_seq,
            symbol_id, path, blamed_lines, evidence_json
     FROM szz_links
-    WHERE symbol_id IS NULL AND suspect_commit_oid = ? AND path = ?
+    -- "+symbol_id": never drive this lookup from idx_szz_symbol (most links can
+    -- have a NULL symbol); suspect_commit_oid is selective.
+    WHERE +symbol_id IS NULL AND suspect_commit_oid = ? AND path = ?
+    ORDER BY fix_commit_seq ASC, id ASC
   `);
   const selectCochangedPartners = db.prepare(`
     SELECT CASE WHEN a = ? THEN b ELSE a END AS partner_id
     FROM cochange
     WHERE level = 'symbol' AND (a = ? OR b = ?)
-    ORDER BY weight DESC
+    ORDER BY weight DESC, partner_id ASC
     LIMIT 25
   `);
   const selectCommitSymbols = db.prepare(
@@ -154,6 +157,12 @@ export function computeSuspects(db, _config, options = {}) {
   let cursorId = 0;
   let symbolsProcessed = 0;
   let suspectsWritten = 0;
+
+  // SZZ links and co-change rows were bulk-written since the last ANALYZE; stale
+  // statistics (e.g. "szz_links is empty") make the planner pick full scans for
+  // the per-symbol lookups below (measured: 48 s vs 2 s on zod).
+  // Sampled (analysis_limit), so this costs milliseconds even on large tables.
+  db.exec("ANALYZE szz_links; ANALYZE cochange; ANALYZE symbol_versions;");
 
   const run = db.transaction(() => {
     if (incremental) {

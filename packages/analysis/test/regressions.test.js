@@ -380,3 +380,58 @@ describe("SZZ on merge-based history (H8)", () => {
     expect(issues[0].detail).toMatch(/not_indexed=1/);
   });
 });
+
+describe("SZZ through filtered commits", () => {
+  it("skips a format-only commit with --ignore-rev instead of re-blaming its parent at the same line", async () => {
+    const repo = makeRepo();
+    const t = 1_700_900_000;
+    // c1 introduces the bug at line 3.
+    commitFiles(
+      repo,
+      {
+        "src/m.js":
+          "export function a() {\n  return 1;\n}\nexport function f(x) {\n  return x - 1;\n}\n",
+      },
+      "feat: add f",
+      t,
+    );
+    // c2 only reformats (adds header comments, splits the expression), so the
+    // line moves past the end of c1's file: re-blaming c1 at that line fails.
+    commitFiles(
+      repo,
+      {
+        "src/m.js":
+          "// header\n// header\n// header\n// header\n// header\n// header\nexport function a() {\n  return 1;\n}\nexport function f(x) {\n  return x\n    - 1;\n}\n",
+      },
+      "style: reformat",
+      t + 600,
+    );
+    commitFiles(
+      repo,
+      {
+        "src/m.js":
+          "// header\n// header\n// header\n// header\n// header\n// header\nexport function a() {\n  return 1;\n}\nexport function f(x) {\n  return x\n    + 1;\n}\n",
+      },
+      "fix: f adds",
+      t + 1200,
+    );
+    const c1 = execFileSync("git", ["rev-list", "--max-parents=0", "HEAD"], {
+      cwd: repo,
+      encoding: "utf8",
+    }).trim();
+
+    const db = memoryDb();
+    await fullPipeline(db, repo, parseConfig({}));
+    const links = /** @type {Array<{ suspect_commit_oid: string }>} */ (
+      db.prepare("SELECT suspect_commit_oid FROM szz_links").all()
+    );
+    expect(links.map((l) => l.suspect_commit_oid)).toEqual([c1]);
+    expect(
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM index_issues WHERE kind = 'szz_git_error'",
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+  });
+});

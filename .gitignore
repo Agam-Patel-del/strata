@@ -51,3 +51,6 @@ AGENTS.md
 skills/
 docs/
 
+
+# Benchmark and evaluation repository clones
+.cache/

@@ -83,28 +83,51 @@ function sha256(input) {
   return createHash("sha256").update(input).digest("hex");
 }
 
+const SKETCH_SEEDS = 64;
+const SHINGLE_SIZE = 3;
+
 /**
+ * MinHash sketch of the token 3-shingles: for each of 64 seeds, the minimum seeded
+ * FNV-1a hash (`hash32(shingle, seed)`) over all shingles.
+ *
+ * Each distinct shingle is built once and all 64 seeded hashes are computed in one
+ * pass over its characters. Duplicates cannot change a minimum, so the result is
+ * identical to hashing every shingle position for every seed, at a fraction of
+ * the cost (that version rebuilt each shingle string 64 times).
  * @param {string[]} tokens
  * @returns {number[]}
  */
 function makeSketch(tokens) {
-  const shingleSize = 3;
-  const sketch = [];
-  for (let seed = 0; seed < 64; seed += 1) {
-    if ((seed & 7) === 0) checkDeadline();
-    let minimum = 0xffffffff;
-    if (tokens.length === 0) {
-      minimum = hash32("", seed);
-    } else {
-      for (let index = 0; index < tokens.length; index += 1) {
-        const shingle = tokens.slice(index, index + shingleSize).join("\u001f");
-        minimum = Math.min(minimum, hash32(shingle, seed));
+  if (tokens.length === 0) {
+    return Array.from({ length: SKETCH_SEEDS }, (_, seed) => hash32("", seed));
+  }
+  const shingles = new Set();
+  for (let index = 0; index < tokens.length; index += 1) {
+    shingles.add(tokens.slice(index, index + SHINGLE_SIZE).join("\u001f"));
+  }
+  const minimum = new Uint32Array(SKETCH_SEEDS).fill(0xffffffff);
+  const state = new Uint32Array(SKETCH_SEEDS);
+  let processed = 0;
+  for (const shingle of shingles) {
+    if ((processed++ & 255) === 0) checkDeadline();
+    for (let seed = 0; seed < SKETCH_SEEDS; seed += 1) {
+      state[seed] = (2166136261 ^ seed) >>> 0;
+    }
+    for (let index = 0; index < shingle.length; index += 1) {
+      const code = shingle.charCodeAt(index);
+      for (let seed = 0; seed < SKETCH_SEEDS; seed += 1) {
+        state[seed] = Math.imul(state[seed] ^ code, 16777619);
       }
     }
-    sketch.push(minimum);
+    for (let seed = 0; seed < SKETCH_SEEDS; seed += 1) {
+      if (state[seed] < minimum[seed]) minimum[seed] = state[seed];
+    }
   }
-  return sketch;
+  return Array.from(minimum);
 }
+
+/** Exported for tests: the sketch function and its reference definition. */
+export const __testing = { makeSketch, hash32 };
 
 /**
  * @param {Parser.SyntaxNode} node
