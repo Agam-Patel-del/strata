@@ -1,6 +1,7 @@
 // @ts-check
 
 import { createHash } from "node:crypto";
+import { runStepsSync } from "@strata/core";
 
 const COMMIT_CHUNK_SIZE = 500;
 const MAX_PAIR_BUFFER = 20_000;
@@ -58,6 +59,8 @@ function computeCochangeConfigHash(config) {
           config.analysis.cochangeMaxSymbolsPerCommit,
         recencyHalfLifeDays: config.cochange.recencyHalfLifeDays,
         minSupport: config.cochange.minSupport,
+        // 2: decayed support stored as a log2 sum against a fixed anchor.
+        decayFormula: 2,
       }),
     )
     .digest("hex");
@@ -102,6 +105,18 @@ export function isMassFormatOrRenameCommit(fileChanges, symbolVersions) {
  * @returns {{ commitsProcessed: number, excludedTooManyFiles: number, excludedMassChange: number, symbolPairs: number, filePairs: number, lastSeq: number }}
  */
 export function mineCochange(db, config, options = {}) {
+  return runStepsSync(mineCochangeSteps(db, config, options));
+}
+
+/**
+ * `mineCochange` as a generator that yields after each commit chunk. Pair counts are
+ * only durable at `flushBatch`; an aborted run redoes commits after that checkpoint.
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @returns {Generator<void, ReturnType<typeof mineCochange>, void>}
+ */
+export function* mineCochangeSteps(db, config, options = {}) {
   const configHash = computeCochangeConfigHash(config);
   const getMeta = db.prepare("SELECT value FROM meta WHERE key = ?");
   const setMeta = db.prepare(
@@ -135,17 +150,6 @@ export function mineCochange(db, config, options = {}) {
   let lastSeq = lastSeqRaw ? Number.parseInt(lastSeqRaw, 10) : 0;
   const stopAfterSeq = options.stopAfterSeq ?? null;
 
-  const refTsRaw = /** @type {{ value: string }|undefined} */ (
-    getMeta.get("analysis_cochange_ref_ts")
-  )?.value;
-  let referenceTimestamp = refTsRaw ? Number.parseInt(refTsRaw, 10) : null;
-  if (referenceTimestamp === null) {
-    const latestTimestampRow = /** @type {{ max_ts: number|null }} */ (
-      db.prepare("SELECT MAX(authored_at) AS max_ts FROM commits").get()
-    );
-    referenceTimestamp = latestTimestampRow.max_ts ?? 0;
-    setMeta.run("analysis_cochange_ref_ts", String(referenceTimestamp));
-  }
   const halfLifeDays = config.cochange.recencyHalfLifeDays;
   const maxFiles = config.limits.maxFilesPerCommitForCochange;
   const maxSymbols = config.analysis.cochangeMaxSymbolsPerCommit;
@@ -181,11 +185,12 @@ export function mineCochange(db, config, options = {}) {
       commit_count = cochange_counts.commit_count + excluded.commit_count
   `);
   const upsertPair = db.prepare(`
-    INSERT INTO cochange_pairs (a, b, level, support, decayed_support)
+    INSERT INTO cochange_pairs (a, b, level, support, decayed_log2)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(a, b, level) DO UPDATE SET
       support = cochange_pairs.support + excluded.support,
-      decayed_support = cochange_pairs.decayed_support + excluded.decayed_support
+      decayed_log2 = max(cochange_pairs.decayed_log2, excluded.decayed_log2)
+        + log2(1 + pow(2, -abs(cochange_pairs.decayed_log2 - excluded.decayed_log2)))
   `);
   const insertIssue = db.prepare(`
     INSERT INTO index_issues (commit_oid, path, blob_oid, stage, kind, detail)
@@ -273,7 +278,7 @@ export function mineCochange(db, config, options = {}) {
   /**
    * @param {number[]} ids
    * @param {'symbol'|'file'} level
-   * @param {number} decay
+   * @param {number} decay log2 of this commit's decay term
    */
   const addPairs = (ids, level, decay) => {
     for (let i = 0; i < ids.length; i++) {
@@ -285,7 +290,7 @@ export function mineCochange(db, config, options = {}) {
         const existing = pairBuffer.get(key);
         if (existing) {
           existing.support += 1;
-          existing.decayed += decay;
+          existing.decayed = log2Add(existing.decayed, decay);
         } else {
           pairBuffer.set(key, { a, b, level, support: 1, decayed: decay });
         }
@@ -333,11 +338,10 @@ export function mineCochange(db, config, options = {}) {
         } else if (isMassFormatOrRenameCommit(fileChanges, symbolVersions)) {
           excludedMassChange += 1;
         } else {
-          const ageDays = Math.max(
-            0,
-            (referenceTimestamp - commit.authored_at) / 86_400,
-          );
-          const decay = Math.pow(0.5, ageDays / halfLifeDays);
+          // log2 of 2^(t / halfLife): relative to a fixed anchor (epoch 0), so
+          // results do not depend on which run mined the commit. Normalized to
+          // the newest commit when the cochange table is materialized.
+          const decay = commit.authored_at / 86_400 / halfLifeDays;
 
           // File-level co-change
           if (fileChanges.length >= 2) {
@@ -375,6 +379,7 @@ export function mineCochange(db, config, options = {}) {
         flushBatch();
       }
     }
+    yield;
   }
 
   flushBatch();
@@ -385,24 +390,7 @@ export function mineCochange(db, config, options = {}) {
     }
   }
 
-  // Materialize filtered cochange table deterministically
-  db.transaction(() => {
-    db.prepare("DELETE FROM cochange").run();
-    db.prepare(
-      `
-      INSERT INTO cochange (a, b, level, support, confidence_ab, confidence_ba, weight)
-      SELECT p.a, p.b, p.level, p.support,
-             CAST(p.support AS REAL) / ca.commit_count AS confidence_ab,
-             CAST(p.support AS REAL) / cb.commit_count AS confidence_ba,
-             p.decayed_support * ((CAST(p.support AS REAL) / ca.commit_count + CAST(p.support AS REAL) / cb.commit_count) / 2.0) AS weight
-      FROM cochange_pairs p
-      JOIN cochange_counts ca ON ca.item_id = p.a AND ca.level = p.level
-      JOIN cochange_counts cb ON cb.item_id = p.b AND cb.level = p.level
-      WHERE p.support >= ? AND ca.commit_count > 0 AND cb.commit_count > 0
-      ORDER BY p.level ASC, p.a ASC, p.b ASC
-    `,
-    ).run(config.cochange.minSupport);
-  })();
+  materializeCochange(db, config, lastSeq);
 
   const symbolPairs = /** @type {{ count: number }} */ (
     db
@@ -423,6 +411,53 @@ export function mineCochange(db, config, options = {}) {
     filePairs,
     lastSeq,
   };
+}
+
+/**
+ * Rebuild the filtered `cochange` table from `cochange_pairs`/`cochange_counts`.
+ *
+ * Recency decay is relative to the newest mined commit, so a new commit changes every
+ * pair's weight by a common factor; the table is therefore always rebuilt, as one
+ * set-based statement in one transaction (readers never see a partial table). Pair
+ * sums store log2(sum of 2^(t/halfLife)), so weight = 2^(decayed_log2 - newest/halfLife)
+ * equals the sum of 0.5^((newest - t)/halfLife), identical however runs were split.
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {number} lastSeq
+ */
+function materializeCochange(db, config, lastSeq) {
+  const newest = /** @type {{ ts: number|null }} */ (
+    db
+      .prepare("SELECT MAX(authored_at) AS ts FROM commits WHERE seq <= ?")
+      .get(lastSeq)
+  ).ts;
+  const newestLog2 =
+    (newest ?? 0) / 86_400 / config.cochange.recencyHalfLifeDays;
+  db.transaction(() => {
+    db.prepare("DELETE FROM cochange").run();
+    db.prepare(
+      `INSERT INTO cochange (a, b, level, support, confidence_ab, confidence_ba, weight)
+       SELECT p.a, p.b, p.level, p.support,
+              CAST(p.support AS REAL) / ca.commit_count AS confidence_ab,
+              CAST(p.support AS REAL) / cb.commit_count AS confidence_ba,
+              pow(2, min(p.decayed_log2 - ?, 1023)) * ((CAST(p.support AS REAL) / ca.commit_count + CAST(p.support AS REAL) / cb.commit_count) / 2.0) AS weight
+       FROM cochange_pairs p
+       JOIN cochange_counts ca ON ca.item_id = p.a AND ca.level = p.level
+       JOIN cochange_counts cb ON cb.item_id = p.b AND cb.level = p.level
+       WHERE p.support >= ? AND ca.commit_count > 0 AND cb.commit_count > 0
+       ORDER BY p.level ASC, p.a ASC, p.b ASC`,
+    ).run(newestLog2, config.cochange.minSupport);
+  })();
+}
+
+/**
+ * log2(2^x + 2^y) without overflow.
+ * @param {number} x
+ * @param {number} y
+ */
+function log2Add(x, y) {
+  const hi = Math.max(x, y);
+  return hi + Math.log2(1 + Math.pow(2, -Math.abs(x - y)));
 }
 
 /**

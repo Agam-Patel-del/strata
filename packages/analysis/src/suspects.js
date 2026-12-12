@@ -1,7 +1,6 @@
 // @ts-check
 
 const SYMBOL_CHUNK_SIZE = 500;
-const MAX_BATCH_ROWS = 50_000;
 
 /**
  * @typedef {object} SuspectEvidence
@@ -37,20 +36,79 @@ const CHANGE_CLASS_WEIGHTS = /** @type {Record<string, number>} */ ({
 });
 
 /**
+ * Inputs a suspect ranking depends on beyond per-symbol rows: if the co-change or
+ * SZZ configuration changed, every symbol's ranking may have changed.
+ * @param {import("better-sqlite3").Database} db
+ */
+function suspectsInputKey(db) {
+  const get = db.prepare("SELECT value FROM meta WHERE key = ?");
+  /** @param {string} key */
+  const value = (key) =>
+    /** @type {{ value: string }|undefined} */ (get.get(key))?.value ?? "";
+  return JSON.stringify([
+    value("analysis_cochange_config_hash"),
+    value("analysis_szz_config_hash"),
+  ]);
+}
+
+/**
  * Compute and persist ranked regression suspects per symbol with evidence items.
  * All results are labeled "suspect", never "cause".
+ *
+ * Incremental: after the first pass, only symbols whose inputs changed since the last
+ * pass (`meta.analysis_suspects_seq`) are recomputed: symbols with new versions, with
+ * new SZZ links (direct or by path), and the co-change partners of symbols with new
+ * versions (their partner weights changed). `rebuild: true`, a reset, or a co-change
+ * or SZZ config change recomputes everything.
+ *
+ * Atomic: each pass runs in one transaction, so readers see either the old or the
+ * new suspects, never a partial table.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} _config
  * @param {{ rebuild?: boolean }} [options]
- * @returns {{ symbolsProcessed: number, suspectsWritten: number }}
+ * @returns {{ symbolsProcessed: number, suspectsWritten: number, incremental: boolean }}
  */
 export function computeSuspects(db, _config, options = {}) {
-  if (options.rebuild ?? true) {
-    db.prepare("DELETE FROM suspects").run();
-  }
+  const getMeta = db.prepare("SELECT value FROM meta WHERE key = ?");
+  const setMeta = db.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
+  const doneSeqRaw = /** @type {{ value: string }|undefined} */ (
+    getMeta.get("analysis_suspects_seq")
+  )?.value;
+  const inputKey = suspectsInputKey(db);
+  const storedKey = /** @type {{ value: string }|undefined} */ (
+    getMeta.get("analysis_suspects_input_key")
+  )?.value;
+  // Suspects cover the commits every input stage has reached: symbol versions
+  // (lineage), change classes, co-change counts and SZZ links.
+  const maxSeq = Math.min(
+    ...[
+      "lineage_last_seq",
+      "analysis_classify_last_seq",
+      "analysis_cochange_last_seq",
+      "analysis_szz_last_seq",
+    ].map((key) =>
+      Number(
+        /** @type {{ value: string }|undefined} */ (getMeta.get(key))?.value ??
+          "0",
+      ),
+    ),
+  );
+  const incremental =
+    !options.rebuild && doneSeqRaw !== undefined && storedKey === inputKey;
+  const doneSeq = incremental ? Number(doneSeqRaw) : 0;
 
-  const selectSymbols = db.prepare(
-    "SELECT id FROM symbols WHERE id > ? ORDER BY id ASC LIMIT ?",
+  db.exec(
+    "CREATE TEMP TABLE IF NOT EXISTS suspects_dirty (symbol_id INTEGER PRIMARY KEY)",
+  );
+  const selectSymbols = incremental
+    ? db.prepare(
+        "SELECT symbol_id AS id FROM temp.suspects_dirty WHERE symbol_id > ? ORDER BY symbol_id ASC LIMIT ?",
+      )
+    : db.prepare("SELECT id FROM symbols WHERE id > ? ORDER BY id ASC LIMIT ?");
+  const deleteSuspectsForSymbol = db.prepare(
+    "DELETE FROM suspects WHERE symbol_id = ?",
   );
   const selectSymbolVersions = db.prepare(`
     SELECT sv.commit_oid, sv.commit_seq, sv.path, sv.change_class,
@@ -97,210 +155,243 @@ export function computeSuspects(db, _config, options = {}) {
   let symbolsProcessed = 0;
   let suspectsWritten = 0;
 
-  while (true) {
-    const symbolRows = /** @type {Array<{ id: number }>} */ (
-      selectSymbols.all(cursorId, SYMBOL_CHUNK_SIZE)
-    );
-    if (symbolRows.length === 0) break;
+  const run = db.transaction(() => {
+    if (incremental) {
+      db.exec("DELETE FROM temp.suspects_dirty");
+      db.prepare(
+        `INSERT OR IGNORE INTO temp.suspects_dirty (symbol_id)
+       SELECT DISTINCT symbol_id FROM symbol_versions WHERE commit_seq > ?`,
+      ).run(doneSeq);
+      // Co-change partners of touched symbols: their pair weights changed.
+      db.prepare(
+        `INSERT OR IGNORE INTO temp.suspects_dirty (symbol_id)
+       SELECT c.b FROM temp.suspects_dirty d
+       JOIN cochange c ON c.level = 'symbol' AND c.a = d.symbol_id
+       UNION
+       SELECT c.a FROM temp.suspects_dirty d
+       JOIN cochange c ON c.level = 'symbol' AND c.b = d.symbol_id`,
+      ).run();
+      db.prepare(
+        `INSERT OR IGNORE INTO temp.suspects_dirty (symbol_id)
+       SELECT symbol_id FROM szz_links
+       WHERE fix_commit_seq > ? AND symbol_id IS NOT NULL
+       UNION
+       SELECT sv.symbol_id FROM szz_links l
+       JOIN symbol_versions sv ON sv.commit_oid = l.suspect_commit_oid AND sv.path = l.path
+       WHERE l.fix_commit_seq > ? AND l.symbol_id IS NULL`,
+      ).run(doneSeq, doneSeq);
+    } else {
+      db.prepare("DELETE FROM suspects").run();
+    }
 
-    /** @type {Array<{ symbolId: number, commitOid: string, commitSeq: number, score: number, rank: number, evidenceJson: string }>} */
-    const batchRows = [];
-
-    for (const sym of symbolRows) {
-      cursorId = sym.id;
-      symbolsProcessed += 1;
-
-      const versions =
-        /** @type {Array<{ commit_oid: string, commit_seq: number, path: string, change_class: string|null, author_name: string|null, author_email: string|null, authored_at: number, message: string|null }>} */ (
-          selectSymbolVersions.all(sym.id)
-        );
-      if (versions.length === 0) continue;
-
-      const szzRows =
-        /** @type {Array<{ fix_commit_oid: string, fix_commit_seq: number, suspect_commit_oid: string, suspect_commit_seq: number, symbol_id: number|null, path: string, blamed_lines: number, evidence_json: string }>} */ (
-          selectSzzForSymbol.all(sym.id)
-        );
-
-      /** @type {Map<string, typeof szzRows>} */
-      const szzBySuspectOid = new Map();
-      for (const row of szzRows) {
-        let list = szzBySuspectOid.get(row.suspect_commit_oid);
-        if (!list) {
-          list = [];
-          szzBySuspectOid.set(row.suspect_commit_oid, list);
-        }
-        list.push(row);
-      }
-
-      /** @type {Map<string, number>} */
-      const authorCounts = new Map();
-      for (const v of versions) {
-        const key = v.author_email ?? v.author_name ?? "unknown";
-        authorCounts.set(key, (authorCounts.get(key) ?? 0) + 1);
-      }
-
-      const partnerIds = new Set(
-        /** @type {Array<{ partner_id: number }>} */ (
-          selectCochangedPartners.all(sym.id, sym.id, sym.id)
-        ).map((r) => r.partner_id),
+    while (true) {
+      const symbolRows = /** @type {Array<{ id: number }>} */ (
+        selectSymbols.all(cursorId, SYMBOL_CHUNK_SIZE)
       );
+      if (symbolRows.length === 0) break;
 
-      /** @type {Array<{ commitOid: string, commitSeq: number, score: number, evidence: SuspectEvidence[] }>} */
-      const candidates = [];
+      /** @type {Array<{ symbolId: number, commitOid: string, commitSeq: number, score: number, rank: number, evidenceJson: string }>} */
+      const batchRows = [];
 
-      for (const v of versions) {
-        const cls = v.change_class ?? "add";
-        const classWeight = CHANGE_CLASS_WEIGHTS[cls] ?? 0;
-        const directSzz = szzBySuspectOid.get(v.commit_oid) ?? [];
-        const fallbackSzz =
-          directSzz.length === 0
-            ? /** @type {typeof szzRows} */ (
-                selectSzzByPath.all(v.commit_oid, v.path)
-              )
-            : [];
-        const szzLinks = directSzz.length > 0 ? directSzz : fallbackSzz;
+      for (const sym of symbolRows) {
+        cursorId = sym.id;
+        symbolsProcessed += 1;
+        if (incremental) deleteSuspectsForSymbol.run(sym.id);
 
-        if (classWeight === 0 && szzLinks.length === 0) {
-          continue;
-        }
+        const versions =
+          /** @type {Array<{ commit_oid: string, commit_seq: number, path: string, change_class: string|null, author_name: string|null, author_email: string|null, authored_at: number, message: string|null }>} */ (
+            selectSymbolVersions.all(sym.id)
+          );
+        if (versions.length === 0) continue;
 
-        /** @type {SuspectEvidence[]} */
-        const evidence = [];
-        let score = 0;
+        const szzRows =
+          /** @type {Array<{ fix_commit_oid: string, fix_commit_seq: number, suspect_commit_oid: string, suspect_commit_seq: number, symbol_id: number|null, path: string, blamed_lines: number, evidence_json: string }>} */ (
+            selectSzzForSymbol.all(sym.id)
+          );
 
-        if (classWeight > 0) {
-          score += classWeight;
-          if (cls === "behavior") {
-            evidence.push({
-              kind: "behavior_change",
-              weight: classWeight,
-              detail:
-                "Commit modified symbol behavior (normalized AST changed)",
-            });
-          } else if (cls === "signature") {
-            evidence.push({
-              kind: "signature_change",
-              weight: classWeight,
-              detail: "Commit modified symbol signature",
-            });
+        /** @type {Map<string, typeof szzRows>} */
+        const szzBySuspectOid = new Map();
+        for (const row of szzRows) {
+          let list = szzBySuspectOid.get(row.suspect_commit_oid);
+          if (!list) {
+            list = [];
+            szzBySuspectOid.set(row.suspect_commit_oid, list);
           }
+          list.push(row);
         }
 
-        if (szzLinks.length > 0) {
-          const totalBlamedLines = szzLinks.reduce(
-            (sum, l) => sum + l.blamed_lines,
-            0,
-          );
-          const szzWeight =
-            0.4 * Math.min(1, szzLinks.length) +
-            0.05 * Math.min(1, totalBlamedLines / 10);
-          score += szzWeight;
-
-          const fixOids = szzLinks
-            .map((l) => l.fix_commit_oid.slice(0, 8))
-            .slice(0, 3)
-            .join(", ");
-          evidence.push({
-            kind: "szz_link",
-            weight: Number(szzWeight.toFixed(4)),
-            detail: `SZZ blamed ${totalBlamedLines} line(s) changed in later fix commit(s): ${fixOids}`,
-          });
-
-          const minFixSeq = Math.min(...szzLinks.map((l) => l.fix_commit_seq));
-          const distance = Math.max(1, minFixSeq - v.commit_seq);
-          const proxWeight = 0.15 / (1 + Math.log1p(distance));
-          score += proxWeight;
-          evidence.push({
-            kind: "fix_proximity",
-            weight: Number(proxWeight.toFixed(4)),
-            detail: `${distance} commit(s) before fix commit`,
-          });
+        /** @type {Map<string, number>} */
+        const authorCounts = new Map();
+        for (const v of versions) {
+          const key = v.author_email ?? v.author_name ?? "unknown";
+          authorCounts.set(key, (authorCounts.get(key) ?? 0) + 1);
         }
 
-        const authorKey = v.author_email ?? v.author_name ?? "unknown";
-        const authorChurn = authorCounts.get(authorKey) ?? 1;
-        if (authorChurn >= 2 && score > 0) {
-          const churnWeight = 0.1 * Math.min(1, authorChurn / 5);
-          score += churnWeight;
-          evidence.push({
-            kind: "author_churn",
-            weight: Number(churnWeight.toFixed(4)),
-            detail: `Author touched this symbol ${authorChurn} time(s)`,
-          });
-        }
+        const partnerIds = new Set(
+          /** @type {Array<{ partner_id: number }>} */ (
+            selectCochangedPartners.all(sym.id, sym.id, sym.id)
+          ).map((r) => r.partner_id),
+        );
 
-        if (partnerIds.size > 0 && score > 0) {
-          const commitSyms = /** @type {Array<{ symbol_id: number }>} */ (
-            selectCommitSymbols.all(v.commit_seq)
-          );
-          let cochangedHits = 0;
-          for (const cs of commitSyms) {
-            if (cs.symbol_id !== sym.id && partnerIds.has(cs.symbol_id)) {
-              cochangedHits += 1;
+        /** @type {Array<{ commitOid: string, commitSeq: number, score: number, evidence: SuspectEvidence[] }>} */
+        const candidates = [];
+
+        for (const v of versions) {
+          const cls = v.change_class ?? "add";
+          const classWeight = CHANGE_CLASS_WEIGHTS[cls] ?? 0;
+          const directSzz = szzBySuspectOid.get(v.commit_oid) ?? [];
+          const fallbackSzz =
+            directSzz.length === 0
+              ? /** @type {typeof szzRows} */ (
+                  selectSzzByPath.all(v.commit_oid, v.path)
+                )
+              : [];
+          const szzLinks = directSzz.length > 0 ? directSzz : fallbackSzz;
+
+          if (classWeight === 0 && szzLinks.length === 0) {
+            continue;
+          }
+
+          /** @type {SuspectEvidence[]} */
+          const evidence = [];
+          let score = 0;
+
+          if (classWeight > 0) {
+            score += classWeight;
+            if (cls === "behavior") {
+              evidence.push({
+                kind: "behavior_change",
+                weight: classWeight,
+                detail:
+                  "Commit modified symbol behavior (normalized AST changed)",
+              });
+            } else if (cls === "signature") {
+              evidence.push({
+                kind: "signature_change",
+                weight: classWeight,
+                detail: "Commit modified symbol signature",
+              });
             }
           }
-          if (cochangedHits > 0) {
-            const cochangeWeight = 0.1 * Math.min(1, cochangedHits / 3);
-            score += cochangeWeight;
+
+          if (szzLinks.length > 0) {
+            const totalBlamedLines = szzLinks.reduce(
+              (sum, l) => sum + l.blamed_lines,
+              0,
+            );
+            const szzWeight =
+              0.4 * Math.min(1, szzLinks.length) +
+              0.05 * Math.min(1, totalBlamedLines / 10);
+            score += szzWeight;
+
+            const fixOids = szzLinks
+              .map((l) => l.fix_commit_oid.slice(0, 8))
+              .slice(0, 3)
+              .join(", ");
             evidence.push({
-              kind: "cochange_spike",
-              weight: Number(cochangeWeight.toFixed(4)),
-              detail: `${cochangedHits} co-change partner symbol(s) also changed in this commit`,
+              kind: "szz_link",
+              weight: Number(szzWeight.toFixed(4)),
+              detail: `SZZ blamed ${totalBlamedLines} line(s) changed in later fix commit(s): ${fixOids}`,
+            });
+
+            const minFixSeq = Math.min(
+              ...szzLinks.map((l) => l.fix_commit_seq),
+            );
+            const distance = Math.max(1, minFixSeq - v.commit_seq);
+            const proxWeight = 0.15 / (1 + Math.log1p(distance));
+            score += proxWeight;
+            evidence.push({
+              kind: "fix_proximity",
+              weight: Number(proxWeight.toFixed(4)),
+              detail: `${distance} commit(s) before fix commit`,
+            });
+          }
+
+          const authorKey = v.author_email ?? v.author_name ?? "unknown";
+          const authorChurn = authorCounts.get(authorKey) ?? 1;
+          if (authorChurn >= 2 && score > 0) {
+            const churnWeight = 0.1 * Math.min(1, authorChurn / 5);
+            score += churnWeight;
+            evidence.push({
+              kind: "author_churn",
+              weight: Number(churnWeight.toFixed(4)),
+              detail: `Author touched this symbol ${authorChurn} time(s)`,
+            });
+          }
+
+          if (partnerIds.size > 0 && score > 0) {
+            const commitSyms = /** @type {Array<{ symbol_id: number }>} */ (
+              selectCommitSymbols.all(v.commit_seq)
+            );
+            let cochangedHits = 0;
+            for (const cs of commitSyms) {
+              if (cs.symbol_id !== sym.id && partnerIds.has(cs.symbol_id)) {
+                cochangedHits += 1;
+              }
+            }
+            if (cochangedHits > 0) {
+              const cochangeWeight = 0.1 * Math.min(1, cochangedHits / 3);
+              score += cochangeWeight;
+              evidence.push({
+                kind: "cochange_spike",
+                weight: Number(cochangeWeight.toFixed(4)),
+                detail: `${cochangedHits} co-change partner symbol(s) also changed in this commit`,
+              });
+            }
+          }
+
+          if (score > 0 && evidence.length > 0) {
+            candidates.push({
+              commitOid: v.commit_oid,
+              commitSeq: v.commit_seq,
+              score: Number(score.toFixed(6)),
+              evidence,
             });
           }
         }
 
-        if (score > 0 && evidence.length > 0) {
-          candidates.push({
-            commitOid: v.commit_oid,
-            commitSeq: v.commit_seq,
-            score: Number(score.toFixed(6)),
-            evidence,
+        candidates.sort(
+          (a, b) =>
+            b.score - a.score ||
+            b.commitSeq - a.commitSeq ||
+            a.commitOid.localeCompare(b.commitOid),
+        );
+
+        for (let i = 0; i < candidates.length; i++) {
+          const c = candidates[i];
+          batchRows.push({
+            symbolId: sym.id,
+            commitOid: c.commitOid,
+            commitSeq: c.commitSeq,
+            score: c.score,
+            rank: i + 1,
+            evidenceJson: JSON.stringify(c.evidence),
           });
         }
       }
 
-      candidates.sort(
-        (a, b) =>
-          b.score - a.score ||
-          b.commitSeq - a.commitSeq ||
-          a.commitOid.localeCompare(b.commitOid),
-      );
-
-      for (let i = 0; i < candidates.length; i++) {
-        const c = candidates[i];
-        batchRows.push({
-          symbolId: sym.id,
-          commitOid: c.commitOid,
-          commitSeq: c.commitSeq,
-          score: c.score,
-          rank: i + 1,
-          evidenceJson: JSON.stringify(c.evidence),
-        });
+      for (const row of batchRows) {
+        upsertSuspect.run(
+          row.symbolId,
+          row.commitOid,
+          row.commitSeq,
+          row.score,
+          row.rank,
+          row.evidenceJson,
+        );
+        suspectsWritten += 1;
       }
     }
 
-    if (batchRows.length > 0) {
-      db.transaction(() => {
-        for (let i = 0; i < batchRows.length; i += MAX_BATCH_ROWS) {
-          const slice = batchRows.slice(i, i + MAX_BATCH_ROWS);
-          for (const row of slice) {
-            upsertSuspect.run(
-              row.symbolId,
-              row.commitOid,
-              row.commitSeq,
-              row.score,
-              row.rank,
-              row.evidenceJson,
-            );
-            suspectsWritten += 1;
-          }
-        }
-      })();
-    }
-  }
+    db.exec("DELETE FROM temp.suspects_dirty");
+    setMeta.run("analysis_suspects_seq", String(maxSeq));
+    setMeta.run("analysis_suspects_input_key", inputKey);
+  });
+  // One transaction for the whole pass: rows are written per chunk of symbols (memory
+  // stays bounded by the chunk), but readers see the change only at commit.
+  run();
 
-  return { symbolsProcessed, suspectsWritten };
+  return { symbolsProcessed, suspectsWritten, incremental };
 }
 
 /**

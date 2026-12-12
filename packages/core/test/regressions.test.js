@@ -101,7 +101,16 @@ describe("git log stream decoding (C4)", () => {
     ];
 
     const db = memoryDb();
-    await parseGitLogStream(db, Readable.from(chunks), 1, 500, 300, () => {});
+    const parsed = await parseGitLogStream(
+      db,
+      Readable.from(chunks),
+      1,
+      500,
+      300,
+      () => {},
+    );
+    // The stream ended cleanly, so the caller persists the trailing commit.
+    parsed.persistTail();
     const paths = db.prepare("SELECT path FROM file_changes").all();
     expect(paths).toEqual([{ path: name }]);
   });

@@ -259,8 +259,10 @@ function spawnGitBounded(repoPath, args, timeoutMs) {
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
- * @returns {Promise<{ fixCommitsScanned: number, linksCreated: number, filteredRefactors: number, issueCount: number, lastSeq: number }>}
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, signal?: AbortSignal }} [options]
+ *   On `signal` abort, the commit in progress is abandoned, completed commits are
+ *   flushed and checkpointed, and `interrupted` is true.
+ * @returns {Promise<{ fixCommitsScanned: number, linksCreated: number, filteredRefactors: number, issueCount: number, lastSeq: number, interrupted: boolean }>}
  */
 export async function runSzz(db, repoPath, config, options = {}) {
   const configHash = computeSzzConfigHash(config);
@@ -392,7 +394,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
     commitsInBatch = 0;
   };
 
-  while (fixCommitsScanned < maxFixCommits) {
+  while (fixCommitsScanned < maxFixCommits && !options.signal?.aborted) {
     const commits =
       /** @type {Array<{ oid: string, seq: number, message: string|null, skipped_reason: string|null }>} */ (
         selectCommits.all(
@@ -405,6 +407,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
     if (commits.length === 0) break;
 
     for (const commit of commits) {
+      if (options.signal?.aborted) break;
       cursorSeq = commit.seq;
       batchMaxSeq = commit.seq;
       commitsInBatch += 1;
@@ -701,5 +704,6 @@ export async function runSzz(db, repoPath, config, options = {}) {
     filteredRefactors,
     issueCount,
     lastSeq,
+    interrupted: Boolean(options.signal?.aborted),
   };
 }

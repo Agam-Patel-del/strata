@@ -8,13 +8,12 @@ import {
   createSignalCoordinator,
   getIndexStatus,
   indexRepository,
-  indexSymbols,
   openDatabase,
   openReadOnlyDatabase,
   parseConfig,
 } from "@strata/core";
 import {
-  buildLineage,
+  buildLineageAsync,
   getSymbolHistory,
   resolveSymbolAtLocation,
 } from "@strata/lineage";
@@ -192,19 +191,16 @@ export function createCli(io = {}) {
       });
       try {
         writeErr(`Indexing ${repoPath} into ${dbPath}...`);
+        // indexRepository runs the (checkpointed) symbol pass itself.
         const history = await indexRepository(db, repoPath, config, {
           signal: coordinator.signal,
           reindex: Boolean(opts.reindex),
         });
-        const symbols = coordinator.isInterrupted()
-          ? history.symbolIndex
-          : await indexSymbols(db, repoPath, config, {
-              signal: coordinator.signal,
-            });
+        const symbols = history.symbolIndex;
         const lineage = coordinator.isInterrupted()
           ? { symbolsCreated: 0, versionsCreated: 0, edgesCreated: 0 }
-          : buildLineage(db, config, {
-              rebuild: Boolean(opts.reindex),
+          : await buildLineageAsync(db, config, {
+              signal: coordinator.signal,
             });
         const analysis = coordinator.isInterrupted()
           ? {
@@ -213,7 +209,7 @@ export function createCli(io = {}) {
               szz: { linksCreated: 0 },
             }
           : await analyzeRepository(db, repoPath, config, {
-              rebuild: Boolean(opts.reindex),
+              signal: coordinator.signal,
             });
 
         const payload = {
@@ -229,7 +225,9 @@ export function createCli(io = {}) {
           opts.json,
           payload,
           [
-            `Indexed ${repoPath}`,
+            coordinator.isInterrupted()
+              ? `Interrupted; progress is checkpointed. Run \`strata index\` again to resume.`
+              : `Indexed ${repoPath}`,
             `  Commits  : ${history.commitCount} (${history.issueCount} history issues)`,
             `  Blobs    : ${symbols.parsed} parsed, ${symbols.skipped} skipped, ${symbols.failed} failed`,
             `  Lineage  : ${lineage.symbolsCreated} symbols, ${lineage.versionsCreated} versions, ${lineage.edgesCreated} edges`,

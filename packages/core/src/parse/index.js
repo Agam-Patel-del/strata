@@ -21,6 +21,27 @@ export const EXTRACTOR_VERSION = 2;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;
+/** Issue kinds whose blobs are not cached and are retried by the next run. */
+export const TRANSIENT_BLOB_ISSUE_KINDS = /** @type {const} */ ([
+  "git_timeout",
+  "blob_read_failed",
+  "worker_watchdog_timeout",
+]);
+
+/**
+ * Settings that change what the symbol pass caches. When they change, the
+ * `symbols_last_seq` checkpoint is reset so earlier commits are rescanned
+ * (cache hits make the rescan cheap).
+ * @param {import("../config/index.js").StrataConfig} config
+ */
+function symbolCheckpointKey(config) {
+  return JSON.stringify({
+    extractorVersion: EXTRACTOR_VERSION,
+    exclude: config.exclude,
+    maxBlobBytes: config.limits.maxBlobBytes,
+    parseTimeoutMs: config.limits.parseTimeoutMs,
+  });
+}
 
 /**
  * @param {string} path
@@ -97,8 +118,14 @@ function errorMessage(error) {
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("../config/index.js").StrataConfig} config
+ *
+ * Resumable and incremental: progress is checkpointed in `meta.symbols_last_seq`
+ * after each batch of commits is fully parsed and flushed, so a later run only scans
+ * new commits, plus blobs whose earlier attempts failed transiently. On `signal`
+ * abort, in-flight work is drained, the checkpoint is written for the last fully
+ * processed commit, and `interrupted` is true.
  * @param {{ signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
- * @returns {Promise<{ parsed: number, skipped: number, failed: number, partial: number }>}
+ * @returns {Promise<{ parsed: number, skipped: number, failed: number, partial: number, retried: number, interrupted: boolean }>}
  */
 export async function indexSymbols(db, repoPath, config, options = {}) {
   const cpuCount = cpus().length;
@@ -165,6 +192,39 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     ORDER BY seq
     LIMIT ?
   `);
+  const getMetaValue = db.prepare("SELECT value FROM meta WHERE key = ?");
+  const setMetaValue = db.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
+  const checkpointKey = symbolCheckpointKey(config);
+  const storedKey = /** @type {{ value: string }|undefined} */ (
+    getMetaValue.get("symbols_checkpoint_key")
+  )?.value;
+  if (storedKey !== checkpointKey) {
+    setMetaValue.run("symbols_last_seq", "0");
+    setMetaValue.run("symbols_checkpoint_key", checkpointKey);
+  }
+  const startSeq = Number(
+    /** @type {{ value: string }|undefined} */ (
+      getMetaValue.get("symbols_last_seq")
+    )?.value ?? "0",
+  );
+  const transientKindsSql = TRANSIENT_BLOB_ISSUE_KINDS.map(
+    (kind) => `'${kind}'`,
+  ).join(", ");
+  const selectTransientIssues = db.prepare(`
+    SELECT ii.id, ii.blob_oid, ii.path, ii.commit_oid, c.seq
+    FROM index_issues ii
+    LEFT JOIN commits c ON c.oid = ii.commit_oid
+    WHERE ii.stage = 'symbol-index' AND ii.kind IN (${transientKindsSql})
+      AND ii.blob_oid IS NOT NULL AND ii.id > ?
+    ORDER BY ii.id
+    LIMIT ?
+  `);
+  const deleteIssue = db.prepare("DELETE FROM index_issues WHERE id = ?");
+  const selectCacheStatus = db.prepare(
+    "SELECT status FROM blob_symbols WHERE blob_oid = ? AND extractor_version = ?",
+  );
   const changesForCommit = db.prepare(`
     SELECT path, old_path, old_blob, new_blob
     FROM file_changes
@@ -502,7 +562,68 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
   });
 
   try {
-    let lastSeq = -1;
+    // 1. Retry blobs that failed transiently in earlier runs. Their issues are
+    //    removed first and re-recorded if the retry fails again.
+    /** @type {Map<string, number|null>} oid -> earliest commit seq it was needed at */
+    const retriedOids = new Map();
+    let issueCursor = 0;
+    while (!options.signal?.aborted) {
+      const rows =
+        /** @type {Array<{ id: number, blob_oid: string, path: string|null, commit_oid: string|null, seq: number|null }>} */ (
+          selectTransientIssues.all(issueCursor, rowBatchSize)
+        );
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        issueCursor = row.id;
+        deleteIssue.run(row.id);
+        const previous = retriedOids.get(row.blob_oid);
+        if (
+          previous === undefined ||
+          (row.seq !== null && (previous === null || row.seq < previous))
+        ) {
+          retriedOids.set(row.blob_oid, row.seq);
+        }
+        const language = row.path ? languageForPath(row.path) : null;
+        if (!row.path || !language) continue;
+        await enqueueBlob(
+          row.blob_oid,
+          row.path,
+          row.commit_oid ?? "",
+          language,
+        );
+        if (pending.length >= maxInFlight) {
+          const oldest = pending.shift();
+          if (oldest) await finishTask(oldest);
+        }
+      }
+    }
+    await drainAndFlush(false);
+    // Lineage that already passed a retried blob used preserved prior state there;
+    // ask it to rebuild from the earliest affected commit.
+    let dirtyFromSeq = null;
+    for (const [oid, seq] of retriedOids) {
+      const status = /** @type {{ status: string }|undefined} */ (
+        selectCacheStatus.get(oid, EXTRACTOR_VERSION)
+      )?.status;
+      if ((status === "ok" || status === "partial") && seq !== null) {
+        dirtyFromSeq =
+          dirtyFromSeq === null ? seq : Math.min(dirtyFromSeq, seq);
+      }
+    }
+    if (dirtyFromSeq !== null) {
+      const existing = /** @type {{ value: string }|undefined} */ (
+        getMetaValue.get("lineage_dirty_from_seq")
+      )?.value;
+      const merged =
+        existing === undefined
+          ? dirtyFromSeq
+          : Math.min(Number(existing), dirtyFromSeq);
+      setMetaValue.run("lineage_dirty_from_seq", String(merged));
+    }
+
+    // 2. Scan commits after the checkpoint.
+    let lastSeq = startSeq;
+    let completedSeq = startSeq;
     while (true) {
       if (options.signal?.aborted) break;
       const commitBatch = /** @type {{ oid: string, seq: number }[]} */ (
@@ -552,15 +673,30 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
             }
           }
         }
+        if (!options.signal?.aborted) completedSeq = commit.seq;
         await memoryGuard.check();
       }
+      // Everything enqueued for commits <= completedSeq is now parsed and flushed.
+      await drainAndFlush(false);
+      setMetaValue.run("symbols_last_seq", String(completedSeq));
     }
 
     await drainAndFlush(false);
+    setMetaValue.run("symbols_last_seq", String(completedSeq));
     setMeta.run(EXTRACTOR_VERSION);
-    db.pragma("optimize");
-    db.pragma("analyze");
-    return { parsed, skipped, failed, partial };
+    const interrupted = Boolean(options.signal?.aborted);
+    if (!interrupted) {
+      db.pragma("optimize");
+      db.pragma("analyze");
+    }
+    return {
+      parsed,
+      skipped,
+      failed,
+      partial,
+      retried: retriedOids.size,
+      interrupted,
+    };
   } finally {
     heartbeat.stop();
     await Promise.allSettled([sizeReader.close(), contentReader.close()]);

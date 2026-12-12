@@ -1,7 +1,12 @@
 // @ts-check
 
 import { gunzipSync } from "node:zlib";
-import { EXTRACTOR_VERSION, resetDerivedData } from "@strata/core";
+import {
+  EXTRACTOR_VERSION,
+  resetDerivedData,
+  runStepsCooperative,
+  runStepsSync,
+} from "@strata/core";
 import { matchCommit } from "./matcher.js";
 import { computeLineageConfigHash, decodeSketch } from "./scoring.js";
 
@@ -129,17 +134,82 @@ function resetLineageTables(db) {
 }
 
 /**
+ * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number }} LineageResult
+ */
+
+/**
  * Build or incrementally resume symbol identity and lineage edges across indexed commits.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
  * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
- * @returns {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number }}
+ * @returns {LineageResult}
  */
 export function buildLineage(db, config, options = {}) {
+  return runStepsSync(buildLineageSteps(db, config, options));
+}
+
+/**
+ * Cooperative variant of `buildLineage`: yields to the event loop between commit
+ * chunks, stops at a chunk boundary when `signal` aborts (the last committed batch
+ * is the checkpoint), emits heartbeats and checks memory.
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
+ * @returns {Promise<LineageResult & { interrupted: boolean }>}
+ */
+export async function buildLineageAsync(db, config, options = {}) {
+  const run = await runStepsCooperative(
+    buildLineageSteps(db, config, options),
+    {
+      stage: "lineage",
+      signal: options.signal,
+      heapLimitBytes: options.heapLimitBytes,
+      onHeartbeat: options.onHeartbeat,
+    },
+  );
+  if (run.interrupted) {
+    const lastSeq = Number(getMeta(db, "lineage_last_seq") ?? "0");
+    return {
+      commitsProcessed: 0,
+      symbolsCreated: 0,
+      versionsCreated: 0,
+      edgesCreated: 0,
+      activeSymbols: 0,
+      issueCount: 0,
+      rebuilt: false,
+      lastSeq,
+      interrupted: true,
+    };
+  }
+  return { ...run.result, interrupted: false };
+}
+
+/**
+ * The lineage pass as a generator that yields after each commit chunk.
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @returns {Generator<void, LineageResult, void>}
+ */
+export function* buildLineageSteps(db, config, options = {}) {
   const configHash = computeLineageConfigHash(config);
   const previousHash = getMeta(db, "lineage_config_hash");
+  // Set by the symbol pass when a blob that failed transiently earlier is now
+  // parsed. If lineage already went past that commit, it used preserved prior state
+  // there, so rebuild from cached blobs (no re-parsing) to pick up the real symbols.
+  const dirtyFromRaw = getMeta(db, "lineage_dirty_from_seq");
+  const processedRaw = getMeta(db, "lineage_last_seq");
+  const dirtyFromSeq = dirtyFromRaw === null ? null : Number(dirtyFromRaw);
+  const dirtyRebuild =
+    dirtyFromSeq !== null &&
+    processedRaw !== null &&
+    dirtyFromSeq <= Number(processedRaw);
+  if (dirtyFromRaw !== null) {
+    db.prepare("DELETE FROM meta WHERE key = 'lineage_dirty_from_seq'").run();
+  }
   const shouldRebuild =
     Boolean(options.rebuild) ||
+    dirtyRebuild ||
     (previousHash !== null && previousHash !== configHash);
 
   if (shouldRebuild) {
@@ -476,6 +546,7 @@ export function buildLineage(db, config, options = {}) {
         flushBatch();
       }
     }
+    yield;
   }
 
   flushBatch();

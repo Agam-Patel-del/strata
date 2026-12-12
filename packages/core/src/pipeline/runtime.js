@@ -132,7 +132,8 @@ export function createHeartbeatMonitor(options) {
 }
 
 /**
- * Attach SIGINT/SIGTERM listeners to an AbortController so indexing can flush and checkpoint cleanly.
+ * Attach SIGINT/SIGTERM listeners to an AbortController so indexing can flush and checkpoint
+ * cleanly. A second signal exits immediately (status 130/143).
  * @param {() => void} [onSignal]
  * @returns {{ signal: AbortSignal, isInterrupted: () => boolean, dispose: () => void }}
  */
@@ -140,8 +141,14 @@ export function createSignalCoordinator(onSignal) {
   const controller = new AbortController();
   let interrupted = false;
 
-  const handler = () => {
-    if (interrupted) return;
+  /** @param {NodeJS.Signals} signal */
+  const handler = (signal) => {
+    if (interrupted) {
+      // Second signal: give up on the graceful drain. Committed batches are durable
+      // (SQLite WAL), so the next run resumes from the last checkpoint.
+      dispose();
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    }
     interrupted = true;
     controller.abort();
     if (onSignal) onSignal();
@@ -160,4 +167,57 @@ export function createSignalCoordinator(onSignal) {
     isInterrupted: () => interrupted,
     dispose,
   };
+}
+
+/**
+ * Run a stage written as a generator to completion synchronously. Stages yield
+ * after each durable checkpoint (a committed batch); the generator's return value
+ * is the stage result.
+ * @template T
+ * @param {Generator<unknown, T, void>} steps
+ * @returns {T}
+ */
+export function runStepsSync(steps) {
+  while (true) {
+    const next = steps.next();
+    if (next.done) return next.value;
+  }
+}
+
+/**
+ * Run a generator stage cooperatively: yield to the event loop between steps so
+ * signals, timers and heartbeats are serviced, stop at the next step boundary when
+ * `signal` aborts, and check memory after each step.
+ *
+ * On abort the generator is closed with `return()`, so its `finally` blocks run;
+ * work after the last committed checkpoint is discarded and redone by the next run.
+ * @template T
+ * @param {Generator<unknown, T, void>} steps
+ * @param {{ stage: string, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} options
+ * @returns {Promise<{ interrupted: true, result: null } | { interrupted: false, result: T }>}
+ */
+export async function runStepsCooperative(steps, options) {
+  const heartbeat = createHeartbeatMonitor({
+    stage: options.stage,
+    onHeartbeat: options.onHeartbeat,
+  });
+  const memoryGuard = createMemoryGuard({
+    stage: options.stage,
+    heapLimitBytes: options.heapLimitBytes,
+  });
+  try {
+    while (true) {
+      if (options.signal?.aborted) {
+        steps.return(/** @type {any} */ (undefined));
+        return { interrupted: true, result: null };
+      }
+      const next = steps.next();
+      if (next.done) return { interrupted: false, result: next.value };
+      heartbeat.beat(1);
+      await memoryGuard.check();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  } finally {
+    heartbeat.stop();
+  }
 }

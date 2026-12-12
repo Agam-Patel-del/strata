@@ -3,6 +3,7 @@
 import { up as initialSchema } from "./001-initial-schema.js";
 import { up as lineageStateSchema } from "./002-lineage-state.js";
 import { up as analysisTablesSchema } from "./003-analysis-tables.js";
+import { up as incrementalIndexes } from "./004-incremental-analysis.js";
 
 /**
  * @typedef {{ version: number, name: string, up: (db: import("better-sqlite3").Database) => void }} Migration
@@ -13,4 +14,5 @@ export const migrations = [
   { version: 1, name: "initial-schema", up: initialSchema },
   { version: 2, name: "lineage-state", up: lineageStateSchema },
   { version: 3, name: "analysis-tables", up: analysisTablesSchema },
+  { version: 4, name: "incremental-analysis", up: incrementalIndexes },
 ];

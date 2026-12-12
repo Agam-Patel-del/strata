@@ -1,6 +1,7 @@
 // @ts-check
 
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { resetHistoryIndex } from "../db/reset.js";
 import { indexSymbols } from "../parse/index.js";
@@ -240,6 +241,13 @@ function writeCommit(stmts, commit, seq, maxFiles) {
  * @param {number} batchCommits
  * @param {number} maxFiles
  * @param {(commit: CommitRecord) => void} onCheckpoint
+ * @param {{ isAborted?: () => boolean }} [options]
+ * @returns {Promise<{ tail: CommitRecord|null, persistTail: () => void }>}
+ *   Completed commits (those followed by another commit header) are persisted in
+ *   batches as they arrive. The trailing commit is only known to be complete if the
+ *   stream ended cleanly, so it is returned and persisted by `persistTail()`, which
+ *   the caller invokes only after git exited with status 0. On abort, consumption
+ *   stops and the in-progress commit is dropped.
  */
 export async function parseGitLogStream(
   db,
@@ -248,6 +256,7 @@ export async function parseGitLogStream(
   batchCommits,
   maxFiles,
   onCheckpoint,
+  options = {},
 ) {
   let pending = "";
   let seq = firstSeq;
@@ -355,8 +364,10 @@ export async function parseGitLogStream(
     if (metadataIndex < 8) metadataIndex += 1;
   };
 
+  const isAborted = options.isAborted ?? (() => false);
   const decoder = new StringDecoder("utf8");
   for await (const chunk of stdout) {
+    if (isAborted()) break;
     pending += Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
     let nulIndex;
     while ((nulIndex = pending.indexOf("\0")) !== -1) {
@@ -365,20 +376,99 @@ export async function parseGitLogStream(
       consumeToken(token);
     }
   }
+  if (isAborted()) {
+    persistBatch();
+    return { tail: null, persistTail: () => {} };
+  }
   // Flush a trailing incomplete sequence (only present on truncated output).
   pending += decoder.end();
   if (pending.length > 0) consumeToken(pending);
-  if (commit !== null) finishCommit();
   persistBatch();
+  const tail = /** @type {CommitRecord|null} */ (commit);
+  return {
+    tail,
+    persistTail: () => {
+      if (tail === null) return;
+      batch.push(tail);
+      persistBatch();
+    },
+  };
+}
+
+/**
+ * The history-extraction settings an index was built with. Changing any of them
+ * changes which commits and file changes are stored, so it requires `--reindex`.
+ * @param {import("../config/index.js").StrataConfig} config
+ */
+export function historyConfigFingerprint(config) {
+  return {
+    mode: config.history.mode,
+    since: config.history.since,
+    renameThreshold: config.history.renameThreshold,
+    maxFilesPerCommitForSymbols: config.limits.maxFilesPerCommitForSymbols,
+  };
+}
+
+/**
+ * Refuse to extend an index whose history was extracted with different settings.
+ * Indexes created before this check (config_hash "stage-2-initial") adopt the
+ * current settings.
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("../config/index.js").StrataConfig} config
+ */
+function checkHistoryConfig(db, config) {
+  const current = historyConfigFingerprint(config);
+  const stored = /** @type {{ value: string }|undefined} */ (
+    db.prepare("SELECT value FROM meta WHERE key = 'history_config'").get()
+  );
+  const commitCount = /** @type {{ n: number }} */ (
+    db.prepare("SELECT COUNT(*) AS n FROM commits").get()
+  ).n;
+  if (!stored || commitCount === 0) return;
+  /** @type {Record<string, unknown>} */
+  const previous = JSON.parse(stored.value);
+  const changed = Object.keys(current).filter(
+    (key) =>
+      JSON.stringify(previous[key] ?? null) !==
+      JSON.stringify(/** @type {Record<string, unknown>} */ (current)[key]),
+  );
+  if (changed.length > 0) {
+    throw new Error(
+      `History settings changed since this index was built (${changed
+        .map(
+          (key) =>
+            `${key}: ${JSON.stringify(previous[key] ?? null)} -> ${JSON.stringify(/** @type {Record<string, unknown>} */ (current)[key])}`,
+        )
+        .join(
+          ", ",
+        )}). Run \`strata index --reindex\` to rebuild with the new settings.`,
+    );
+  }
+}
+
+/**
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("../config/index.js").StrataConfig} config
+ */
+function storeHistoryConfig(db, config) {
+  const json = JSON.stringify(historyConfigFingerprint(config));
+  const setMeta = db.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  );
+  setMeta.run("history_config", json);
+  setMeta.run("config_hash", createHash("sha256").update(json).digest("hex"));
 }
 
 /**
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("../config/index.js").StrataConfig} config
- * @param {{ signal?: AbortSignal, reindex?: boolean, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
+ * @param {{ signal?: AbortSignal, reindex?: boolean, skipSymbols?: boolean, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
  *   `reindex` drops the indexed history and all derived data first (the parse cache is kept).
- * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, reindexed: boolean, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number } }>}
+ *   `skipSymbols` stops after history extraction (callers that run `indexSymbols` themselves).
+ *   On `signal` abort, `git log` is killed, completed commits stay checkpointed, and
+ *   `interrupted` is true.
+ * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, reindexed: boolean, interrupted: boolean, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number, interrupted?: boolean } }>}
  */
 export async function indexRepository(db, repoPath, config, options = {}) {
   await assertSupportedGit(repoPath);
@@ -401,6 +491,7 @@ export async function indexRepository(db, repoPath, config, options = {}) {
     shallowResult.exitCode === 0 && shallowResult.stdout.trim() === "true";
 
   if (options.reindex) resetHistoryIndex(db);
+  checkHistoryConfig(db, config);
 
   const lastRow = /** @type {{ value: string | null }|undefined} */ (
     db.prepare("SELECT value FROM meta WHERE key = 'last_indexed_oid'").get()
@@ -453,6 +544,13 @@ export async function indexRepository(db, repoPath, config, options = {}) {
     cwd: repoPath,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  let aborted = Boolean(options.signal?.aborted);
+  const onAbort = () => {
+    aborted = true;
+    child.kill("SIGTERM");
+  };
+  if (aborted) child.kill("SIGTERM");
+  else options.signal?.addEventListener("abort", onAbort, { once: true });
   let stderr = "";
   let timedOut = false;
   /** @type {ReturnType<typeof setTimeout>|null} */
@@ -490,7 +588,8 @@ export async function indexRepository(db, repoPath, config, options = {}) {
 
   const finishProcessCheck = () => {
     if (!parseDone || !closeDone) return;
-    if (parseError) rejectProcess(parseError);
+    if (aborted) resolveProcess();
+    else if (parseError) rejectProcess(parseError);
     else if (timedOut)
       rejectProcess(new Error(`Git log timed out after ${inactivityMs} ms`));
     else if (closeCode !== 0)
@@ -515,6 +614,8 @@ export async function indexRepository(db, repoPath, config, options = {}) {
   const setMeta = db.prepare(
     `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
   );
+  /** @type {(() => void)|null} */
+  let persistTail = null;
   parseGitLogStream(
     db,
     child.stdout,
@@ -526,8 +627,10 @@ export async function indexRepository(db, repoPath, config, options = {}) {
       setMeta.run("last_indexed_oid", commit.oid);
       setMeta.run("head_oid", headOid);
     },
+    { isAborted: () => aborted },
   )
-    .then(() => {
+    .then((result) => {
+      persistTail = result.persistTail;
       parseDone = true;
       finishProcessCheck();
     })
@@ -537,18 +640,27 @@ export async function indexRepository(db, repoPath, config, options = {}) {
       finishProcessCheck();
     });
 
-  await processDone;
-  if (inactivityTimer) clearTimeout(inactivityTimer);
+  try {
+    await processDone;
+  } finally {
+    if (inactivityTimer) clearTimeout(inactivityTimer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
 
-  setMeta.run("head_oid", headOid);
-  setMeta.run("last_indexed_oid", headOid);
   setMeta.run("repo_path", repoPath);
-  setMeta.run("config_hash", "stage-2-initial");
   setMeta.run("is_shallow", isShallow ? "1" : "0");
+  storeHistoryConfig(db, config);
+  if (!aborted) {
+    // git exited cleanly: the trailing commit is complete, and HEAD is reached.
+    /** @type {() => void} */ (persistTail ?? (() => {}))();
+    setMeta.run("head_oid", headOid);
+    setMeta.run("last_indexed_oid", headOid);
+  }
 
-  const symbolIndex = options.signal?.aborted
-    ? { parsed: 0, skipped: 0, failed: 0, partial: 0 }
-    : await indexSymbols(db, repoPath, config, options);
+  const symbolIndex =
+    aborted || options.skipSymbols
+      ? { parsed: 0, skipped: 0, failed: 0, partial: 0, interrupted: aborted }
+      : await indexSymbols(db, repoPath, config, options);
   const finalIssueCount = /** @type {{ count: number }} */ (
     db.prepare("SELECT COUNT(*) AS count FROM index_issues").get()
   ).count;
@@ -557,6 +669,7 @@ export async function indexRepository(db, repoPath, config, options = {}) {
     commitCount: committedCount,
     issueCount: finalIssueCount,
     reindexed: Boolean(options.reindex),
+    interrupted: aborted || Boolean(symbolIndex.interrupted),
     symbolIndex,
   };
 }

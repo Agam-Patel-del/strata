@@ -166,7 +166,8 @@ describe("M7 reliability, fault injection, and input hazards", () => {
     const db = openDatabase(":memory:");
     try {
       const config = parseConfig({});
-      await indexRepository(db, repoDir, config);
+      // History only: the symbol pass checkpoints scanned commits, so inject first.
+      await indexRepository(db, repoDir, config, { skipSymbols: true });
 
       // Inject a synthetic missing blob OID into file_changes
       db.prepare(

@@ -1,6 +1,10 @@
 // @ts-check
 
-export { buildLineage } from "./builder.js";
+export {
+  buildLineage,
+  buildLineageAsync,
+  buildLineageSteps,
+} from "./builder.js";
 export { matchCommit } from "./matcher.js";
 export {
   getLineageStats,

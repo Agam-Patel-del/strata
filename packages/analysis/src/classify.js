@@ -1,5 +1,7 @@
 // @ts-check
 
+import { runStepsSync } from "@strata/core";
+
 const COMMIT_CHUNK_SIZE = 500;
 const MAX_BATCH_ROWS = 50_000;
 
@@ -115,6 +117,17 @@ export function classifySymbolVersion(version, incomingEdges, priorVersions) {
  * @returns {{ versionsClassified: number, countsByClass: Record<string, number>, lastSeq: number }}
  */
 export function classifyChanges(db, config, options = {}) {
+  return runStepsSync(classifyChangesSteps(db, config, options));
+}
+
+/**
+ * `classifyChanges` as a generator that yields after each committed chunk.
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @returns {Generator<void, { versionsClassified: number, countsByClass: Record<string, number>, lastSeq: number }, void>}
+ */
+export function* classifyChangesSteps(db, config, options = {}) {
   const getMeta = db.prepare("SELECT value FROM meta WHERE key = ?");
   const setMeta = db.prepare(
     "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -239,6 +252,7 @@ export function classifyChanges(db, config, options = {}) {
     })();
 
     versionsClassified += updates.length;
+    yield;
   }
 
   return { versionsClassified, countsByClass, lastSeq };

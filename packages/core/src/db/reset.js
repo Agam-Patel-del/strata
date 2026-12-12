@@ -13,6 +13,8 @@ const HISTORY_META_KEYS = [
   "config_hash",
   "is_shallow",
   "repo_path",
+  "history_config",
+  "symbols_last_seq",
 ];
 
 /**

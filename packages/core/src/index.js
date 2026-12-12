@@ -14,6 +14,8 @@ export {
   createHeartbeatMonitor,
   createMemoryGuard,
   createSignalCoordinator,
+  runStepsCooperative,
+  runStepsSync,
   ResumablePipelineError,
 } from "./pipeline/runtime.js";
 export {
