@@ -1,0 +1,297 @@
+import { execFileSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { indexRepository, openDatabase, parseConfig } from "@strata/core";
+import { buildLineage } from "@strata/lineage";
+import { analyzeRepository, runBisect } from "../src/index.js";
+
+/** @type {Array<() => void>} */
+const cleanups = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+/** @param {string} prefix */
+function tempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function makeRepo() {
+  const dir = tempDir("strata-analysis-regress-");
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Strata Test"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "strata@example.com"], {
+    cwd: dir,
+  });
+  return dir;
+}
+
+/**
+ * @param {string} repo
+ * @param {Record<string, string>} files
+ * @param {string} message
+ * @param {number} ts
+ */
+function commitFiles(repo, files, message, ts) {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = join(repo, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, content, "utf8");
+  }
+  execFileSync("git", ["add", "-A"], { cwd: repo });
+  execFileSync("git", ["commit", "-q", "-m", message], {
+    cwd: repo,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_DATE: `${ts} +0000`,
+      GIT_COMMITTER_DATE: `${ts} +0000`,
+    },
+  });
+  return execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repo,
+    encoding: "utf8",
+  }).trim();
+}
+
+function memoryDb() {
+  const db = openDatabase(":memory:");
+  cleanups.push(() => db.close());
+  return db;
+}
+
+/**
+ * @param {import("better-sqlite3").Database} db
+ * @param {string} repo
+ * @param {import("@strata/core/config").StrataConfig} config
+ * @param {{ reindex?: boolean }} [options]
+ */
+async function fullPipeline(db, repo, config, options = {}) {
+  await indexRepository(db, repo, config, options);
+  buildLineage(db, config);
+  await analyzeRepository(db, repo, config);
+}
+
+/** @param {import("better-sqlite3").Database} db */
+function snapshot(db) {
+  return {
+    symbols: db.prepare("SELECT * FROM symbols ORDER BY id").all(),
+    versions: db
+      .prepare(
+        "SELECT id, symbol_id, commit_oid, path, qualified_name, change_class FROM symbol_versions ORDER BY id",
+      )
+      .all(),
+    edges: db
+      .prepare(
+        "SELECT * FROM lineage_edges ORDER BY from_version, to_version, type",
+      )
+      .all(),
+    cochange: db
+      .prepare(
+        "SELECT a, b, level, support, round(weight, 6) AS w FROM cochange ORDER BY level, a, b",
+      )
+      .all(),
+    szz: db
+      .prepare(
+        "SELECT fix_commit_oid, suspect_commit_oid, symbol_id, path, blamed_lines FROM szz_links ORDER BY fix_commit_seq, suspect_commit_seq, path",
+      )
+      .all(),
+    suspects: db
+      .prepare(
+        "SELECT symbol_id, commit_oid, score, rank FROM suspects ORDER BY symbol_id, rank",
+      )
+      .all(),
+  };
+}
+
+/** @param {string} repo */
+function buildSmallHistory(repo) {
+  const t = 1_700_300_000;
+  commitFiles(
+    repo,
+    {
+      "src/app.js": "export function run(n) {\n  return n + 1;\n}\n",
+      "src/util.js": "export function fmt(n) {\n  return String(n);\n}\n",
+    },
+    "feat: init",
+    t,
+  );
+  commitFiles(
+    repo,
+    {
+      "src/app.js": "export function run(n) {\n  return n + 2;\n}\n",
+      "src/util.js": "export function fmt(n) {\n  return `#${n}`;\n}\n",
+    },
+    "feat: step 2",
+    t + 3600,
+  );
+  return commitFiles(
+    repo,
+    {
+      "src/app.js": "export function run(n) {\n  return n * 2;\n}\n",
+      "src/util.js": "export function fmt(n) {\n  return `[${n}]`;\n}\n",
+    },
+    "fix: multiply instead of add",
+    t + 7200,
+  );
+}
+
+describe("rebuilds after lineage config changes (C1)", () => {
+  it("rebuilds lineage and analysis without foreign key errors and matches a fresh index", async () => {
+    const repo = makeRepo();
+    buildSmallHistory(repo);
+    const configA = parseConfig({ cochange: { minSupport: 2 } });
+    const configB = parseConfig({
+      cochange: { minSupport: 2 },
+      lineage: { similarityThreshold: 0.6 },
+    });
+
+    const db = memoryDb();
+    await fullPipeline(db, repo, configA);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM suspects").get()).not.toEqual({
+      n: 0,
+    });
+
+    // Previously: FOREIGN KEY constraint failed (suspects/szz_links -> symbols).
+    const rebuilt = buildLineage(db, configB);
+    expect(rebuilt.rebuilt).toBe(true);
+    await analyzeRepository(db, repo, configB);
+
+    const fresh = memoryDb();
+    await fullPipeline(fresh, repo, configB);
+    const after = snapshot(db);
+    expect(after).toEqual(snapshot(fresh));
+    const versions = /** @type {Array<{ change_class: string|null }>} */ (
+      after.versions
+    );
+    expect(versions.every((v) => v.change_class !== null)).toBe(true);
+  });
+});
+
+describe("strata index --reindex after a history rewrite (C2)", () => {
+  it("drops history and derived data and matches a fresh index", async () => {
+    const repo = makeRepo();
+    buildSmallHistory(repo);
+    const config = parseConfig({ cochange: { minSupport: 2 } });
+    const db = memoryDb();
+    await fullPipeline(db, repo, config);
+
+    execFileSync("git", ["reset", "-q", "--hard", "HEAD~1"], { cwd: repo });
+    commitFiles(
+      repo,
+      { "src/app.js": "export function run(n) {\n  return n - 1;\n}\n" },
+      "fix: subtract instead",
+      1_700_310_000,
+    );
+
+    await expect(indexRepository(db, repo, config)).rejects.toThrow(
+      "--reindex",
+    );
+    await fullPipeline(db, repo, config, { reindex: true });
+
+    const fresh = memoryDb();
+    await fullPipeline(fresh, repo, config);
+    expect(snapshot(db)).toEqual(snapshot(fresh));
+  });
+});
+
+describe("SZZ truncated git output (H9)", () => {
+  it("records an issue and marks evidence when the fix diff exceeds the output cap", async () => {
+    const repo = makeRepo();
+    const lines = (/** @type {string} */ tag) =>
+      Array.from(
+        { length: 60_000 },
+        (_, i) => `row ${i} ${tag} ${"v".repeat(24)}`,
+      ).join("\n") + "\n";
+    commitFiles(
+      repo,
+      { "data.txt": lines("old") },
+      "feat: data",
+      1_700_400_000,
+    );
+    commitFiles(
+      repo,
+      { "data.txt": lines("new") },
+      "fix: correct data",
+      1_700_400_600,
+    );
+
+    const config = parseConfig({});
+    const db = memoryDb();
+    await fullPipeline(db, repo, config);
+
+    const issues = db
+      .prepare(
+        "SELECT kind FROM index_issues WHERE stage = 'analysis' AND kind = 'szz_output_truncated'",
+      )
+      .all();
+    expect(issues.length).toBeGreaterThan(0);
+    const evidence = db
+      .prepare("SELECT evidence_json FROM szz_links")
+      .all()
+      .map((row) =>
+        JSON.parse(
+          /** @type {{ evidence_json: string }} */ (row).evidence_json,
+        ),
+      );
+    expect(evidence.length).toBeGreaterThan(0);
+    expect(evidence.every((e) => e.truncatedInput === true)).toBe(true);
+  }, 60_000);
+});
+
+describe("bisect robustness (M15)", () => {
+  /** @returns {{ repo: string, oids: string[] }} */
+  function counterRepo() {
+    const repo = makeRepo();
+    /** @type {string[]} */
+    const oids = [];
+    for (let i = 1; i <= 6; i += 1) {
+      oids.push(
+        commitFiles(repo, { counter: `${i}\n` }, `c${i}`, 1_700_500_000 + i),
+      );
+    }
+    return { repo, oids };
+  }
+
+  it("finds the first bad commit even when the test prints more than 1 MiB", async () => {
+    const { repo, oids } = counterRepo();
+    const result = await runBisect({
+      repoPath: repo,
+      goodRev: oids[0],
+      badRev: oids[5],
+      // ~1.5 MB of output per step, then fail from c4 on.
+      cmd: "head -c 1500000 /dev/zero | tr '\\0' x; echo; test $(cat counter) -lt 4",
+      stepTimeoutMs: 20_000,
+    });
+    expect(result.introducedCommitOid).toBe(oids[3]);
+    expect(result.steps).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("kills the whole process group of a step that times out", async () => {
+    const { repo, oids } = counterRepo();
+    const markerDir = tempDir("strata-bisect-marker-");
+    const marker = join(markerDir, "orphan-ran");
+    await expect(
+      runBisect({
+        repoPath: repo,
+        goodRev: oids[0],
+        badRev: oids[5],
+        // A background child that would outlive the shell if only `sh` were killed.
+        cmd: `(sleep 1; touch '${marker}') & sleep 30`,
+        stepTimeoutMs: 300,
+      }),
+    ).rejects.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(existsSync(marker)).toBe(false);
+  }, 60_000);
+});

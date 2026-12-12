@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
-import { indexRepository, openDatabase, parseConfig } from "../src/index.js";
+import {
+  EXTRACTOR_VERSION,
+  indexRepository,
+  openDatabase,
+  parseConfig,
+} from "../src/index.js";
 
 /** @type {Array<{ repo: string, db: import("better-sqlite3").Database }>} */
 const resources = [];
@@ -103,9 +108,9 @@ describe("TypeScript and JavaScript symbol extraction", () => {
     const cache = /** @type {{ status: string, symbols_json: Buffer }} */ (
       db
         .prepare(
-          "SELECT status, symbols_json FROM blob_symbols WHERE extractor_version = 1",
+          "SELECT status, symbols_json FROM blob_symbols WHERE extractor_version = ?",
         )
-        .get()
+        .get(EXTRACTOR_VERSION)
     );
     const symbols = JSON.parse(gunzipSync(cache.symbols_json).toString("utf8"));
     const names = symbols.map(

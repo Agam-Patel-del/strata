@@ -1,7 +1,15 @@
 // @ts-check
 
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
+import { resetHistoryIndex } from "../db/reset.js";
 import { indexSymbols } from "../parse/index.js";
+
+/**
+ * Oldest Git that supports `--diff-merges=first-parent`, which first-parent extraction
+ * needs so merge commits show their changes against the first parent.
+ */
+export const MIN_GIT_VERSION = /** @type {const} */ ([2, 31, 0]);
 
 /** @typedef {object} CommitRecord
  * @property {string} oid
@@ -57,6 +65,39 @@ function runGit(repoPath, args) {
       resolve({ stdout, stderr, exitCode: exitCode ?? 1 }),
     );
   });
+}
+
+/**
+ * Parse `git --version` output such as `git version 2.39.3 (Apple Git-145)`.
+ * @param {string} output
+ * @returns {[number, number, number]|null}
+ */
+export function parseGitVersion(output) {
+  const match = /git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(output);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)];
+}
+
+/**
+ * Fail early with a clear message when the installed Git is older than {@link MIN_GIT_VERSION}.
+ * @param {string} repoPath
+ */
+async function assertSupportedGit(repoPath) {
+  const result = await runGit(repoPath, ["--version"]);
+  const version = parseGitVersion(result.stdout);
+  if (!version) {
+    throw new Error(
+      `Cannot determine Git version from "${result.stdout.trim()}"`,
+    );
+  }
+  for (let index = 0; index < 3; index += 1) {
+    if (version[index] > MIN_GIT_VERSION[index]) return;
+    if (version[index] < MIN_GIT_VERSION[index]) {
+      throw new Error(
+        `Git ${version.join(".")} is too old; Strata needs Git >= ${MIN_GIT_VERSION.join(".")}`,
+      );
+    }
+  }
 }
 
 /** @param {string} value */
@@ -190,14 +231,17 @@ function writeCommit(stmts, commit, seq, maxFiles) {
 }
 
 /**
+ * Parse a streamed `git log --raw -z` byte stream and persist commits in batches.
+ * Exported for tests. Chunks are decoded with a streaming UTF-8 decoder so multi-byte
+ * characters split across chunk boundaries are reassembled instead of corrupted.
  * @param {import("better-sqlite3").Database} db
- * @param {NodeJS.ReadableStream} stdout
+ * @param {AsyncIterable<Buffer|string>} stdout
  * @param {number} firstSeq
  * @param {number} batchCommits
  * @param {number} maxFiles
  * @param {(commit: CommitRecord) => void} onCheckpoint
  */
-async function parseGitLogStream(
+export async function parseGitLogStream(
   db,
   stdout,
   firstSeq,
@@ -311,8 +355,9 @@ async function parseGitLogStream(
     if (metadataIndex < 8) metadataIndex += 1;
   };
 
+  const decoder = new StringDecoder("utf8");
   for await (const chunk of stdout) {
-    pending += Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+    pending += Buffer.isBuffer(chunk) ? decoder.write(chunk) : String(chunk);
     let nulIndex;
     while ((nulIndex = pending.indexOf("\0")) !== -1) {
       const token = pending.slice(0, nulIndex);
@@ -320,6 +365,8 @@ async function parseGitLogStream(
       consumeToken(token);
     }
   }
+  // Flush a trailing incomplete sequence (only present on truncated output).
+  pending += decoder.end();
   if (pending.length > 0) consumeToken(pending);
   if (commit !== null) finishCommit();
   persistBatch();
@@ -329,10 +376,12 @@ async function parseGitLogStream(
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("../config/index.js").StrataConfig} config
- * @param {{ signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
- * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number } }>}
+ * @param {{ signal?: AbortSignal, reindex?: boolean, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
+ *   `reindex` drops the indexed history and all derived data first (the parse cache is kept).
+ * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, reindexed: boolean, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number } }>}
  */
 export async function indexRepository(db, repoPath, config, options = {}) {
+  await assertSupportedGit(repoPath);
   const headResult = await runGit(repoPath, [
     "rev-parse",
     "--verify",
@@ -351,6 +400,8 @@ export async function indexRepository(db, repoPath, config, options = {}) {
   const isShallow =
     shallowResult.exitCode === 0 && shallowResult.stdout.trim() === "true";
 
+  if (options.reindex) resetHistoryIndex(db);
+
   const lastRow = /** @type {{ value: string | null }|undefined} */ (
     db.prepare("SELECT value FROM meta WHERE key = 'last_indexed_oid'").get()
   );
@@ -365,7 +416,7 @@ export async function indexRepository(db, repoPath, config, options = {}) {
     ]);
     if (ancestor.exitCode !== 0) {
       throw new Error(
-        "Index history was rewritten; reindex is required before incremental indexing can continue.",
+        `Indexed commit ${lastIndexedOid.slice(0, 12)} is no longer an ancestor of HEAD (history was rewritten by a rebase, reset or force-push). Run \`strata index --reindex\` to rebuild the index; parsed symbols are cached and will not be re-parsed.`,
       );
     }
   }
@@ -383,7 +434,11 @@ export async function indexRepository(db, repoPath, config, options = {}) {
     "--no-abbrev",
     "-M" + String(config.history.renameThreshold),
   ];
-  if (config.history.mode === "first-parent") args.push("--first-parent");
+  if (config.history.mode === "first-parent") {
+    // Explicit: show merge commits' changes against their first parent. Implied by
+    // --first-parent only since Git 2.31; without it merges would show no changes.
+    args.push("--first-parent", "--diff-merges=first-parent");
+  }
   args.push(
     "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%ct%x00%s%x00%b%x00",
     "--raw",
@@ -501,6 +556,7 @@ export async function indexRepository(db, repoPath, config, options = {}) {
     headOid,
     commitCount: committedCount,
     issueCount: finalIssueCount,
+    reindexed: Boolean(options.reindex),
     symbolIndex,
   };
 }

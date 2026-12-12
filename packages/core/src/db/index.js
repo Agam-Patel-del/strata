@@ -3,6 +3,8 @@
 import Database from "better-sqlite3";
 import { migrations } from "./migrations/index.js";
 
+export { resetDerivedData, resetHistoryIndex } from "./reset.js";
+
 /**
  * Open a Strata SQLite database and apply any pending numbered migrations.
  * @param {string} filename

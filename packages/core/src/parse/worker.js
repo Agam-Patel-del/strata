@@ -14,6 +14,20 @@ const languageCache = new Map();
 let initialized = false;
 /** @type {Parser|null} */
 let parser = null;
+/**
+ * Deadline (performance.now() ms) of the job currently running in this worker.
+ * Extraction checks it cooperatively so a huge file cannot run unbounded after parsing.
+ */
+let jobDeadline = Number.POSITIVE_INFINITY;
+
+/** Throw the parse timeout error once the current job's deadline has passed. */
+function checkDeadline() {
+  if (performance.now() > jobDeadline) {
+    throw new Error(
+      "parse_timeout: symbol extraction exceeded the parse timeout",
+    );
+  }
+}
 
 /**
  * @typedef {object} ExtractedSymbol
@@ -76,6 +90,7 @@ function makeSketch(tokens) {
   const shingleSize = 3;
   const sketch = [];
   for (let seed = 0; seed < 64; seed += 1) {
+    if ((seed & 7) === 0) checkDeadline();
     let minimum = 0xffffffff;
     if (tokens.length === 0) {
       minimum = hash32("", seed);
@@ -195,6 +210,7 @@ function extractSymbols(root) {
       truncated = true;
       return;
     }
+    checkDeadline();
 
     if (
       node.type === "class_declaration" ||
@@ -353,14 +369,26 @@ export default async function parseSource(job) {
   if (parser === null)
     throw new Error("Tree-sitter parser initialization failed");
   parser.setLanguage(language);
+  // The timeout covers parsing and extraction and is measured from when this job
+  // starts running in the worker, never from submission (queue wait would make
+  // timeouts depend on machine load).
   const startedAt = performance.now();
+  jobDeadline = startedAt + job.timeoutMs;
   /** @type {Parser.Tree|null} */
   let tree = null;
   try {
     parser.setTimeoutMicros(job.timeoutMs * 1000);
-    tree = parser.parse(job.source);
+    try {
+      tree = parser.parse(job.source);
+    } catch (error) {
+      // web-tree-sitter reports its own timeout as a generic "Parsing failed".
+      if (performance.now() - startedAt >= job.timeoutMs) {
+        throw new Error("parse_timeout: parsing exceeded the parse timeout");
+      }
+      throw error;
+    }
     if (performance.now() - startedAt >= job.timeoutMs || tree === null) {
-      throw new Error("parse_timeout");
+      throw new Error("parse_timeout: parsing exceeded the parse timeout");
     }
     const extracted = extractSymbols(tree.rootNode);
     const reasons = [];
@@ -380,6 +408,7 @@ export default async function parseSource(job) {
       partialReason: reasons.length > 0 ? reasons.join("; ") : null,
     };
   } finally {
+    jobDeadline = Number.POSITIVE_INFINITY;
     tree?.delete();
     parser.reset();
     parser.setTimeoutMicros(0);

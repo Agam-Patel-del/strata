@@ -8,10 +8,19 @@ import {
   createHeartbeatMonitor,
   createMemoryGuard,
 } from "../pipeline/runtime.js";
-import { CatFileBatch } from "./cat-file.js";
+import { CatFileBatch, CatFileUnavailableError } from "./cat-file.js";
+import { ResumablePipelineError } from "../pipeline/runtime.js";
 
-export const EXTRACTOR_VERSION = 1;
+/**
+ * Version of the extractor output stored in `blob_symbols`. Bump on any change to
+ * extracted symbols or to what is cached; old rows are purged on the next index.
+ * 2: exclusion is no longer cached per blob (cache held path-based skips), and
+ *    transient read/watchdog failures are no longer cached.
+ */
+export const EXTRACTOR_VERSION = 2;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
+/** Upper bound on oids remembered as transiently failed within one run. */
+const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;
 
 /**
  * @param {string} path
@@ -112,6 +121,10 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       maxQueue: maxInFlight,
     });
   let pool = createWorkerPool();
+  // A job waits behind at most MAX_FILES_IN_FLIGHT_PER_WORKER - 1 others on its
+  // worker, each bounded by the in-worker timeout; add slack for worker startup.
+  const watchdogMs =
+    (MAX_FILES_IN_FLIGHT_PER_WORKER + 1) * config.limits.parseTimeoutMs + 2_000;
   let submittedSinceRecycle = 0;
   const sizeReader = new CatFileBatch(
     repoPath,
@@ -141,6 +154,11 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     "SELECT 1 FROM blob_symbols WHERE blob_oid = ? AND extractor_version = ?",
   );
   const insertIssue = db.prepare(issueInsertSql);
+  // Rows from older extractor versions can never be read again; drop them so the
+  // cache does not grow with every version bump.
+  db.prepare("DELETE FROM blob_symbols WHERE extractor_version <> ?").run(
+    EXTRACTOR_VERSION,
+  );
   const commits = db.prepare(`
     SELECT oid, seq FROM commits
     WHERE skipped_reason IS NULL AND seq > ?
@@ -181,8 +199,15 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     setMeta.run(EXTRACTOR_VERSION);
   };
 
-  /** @type {Array<{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, partialReason: string|null }>, path: string, commitOid: string, language: string }>} */
+  /** @type {Array<{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, partialReason: string|null }>, path: string, commitOid: string, language: string, watchdog: { fired: boolean } }>} */
   const pending = [];
+  /**
+   * Oids whose read or parse failed for a transient reason (Git timeout or a dead
+   * process, or the hang watchdog). Not cached, so a later run retries them; kept
+   * here so this run does not retry the same blob for every commit that touches it.
+   * @type {Set<string>}
+   */
+  const transientFailures = new Set();
   /** @type {Map<string, Promise<unknown>>} */
   const active = new Map();
   /** @type {Set<string>} */
@@ -224,8 +249,15 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     })();
   };
 
+  /** @param {string} oid */
+  const rememberTransientFailure = (oid) => {
+    if (transientFailures.size < MAX_TRANSIENT_FAILURES_TRACKED) {
+      transientFailures.add(oid);
+    }
+  };
+
   /**
-   * @param {{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, partialReason: string|null }>, path: string, commitOid: string, language: string }} task
+   * @param {{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, partialReason: string|null }>, path: string, commitOid: string, language: string, watchdog: { fired: boolean } }} task
    */
   const finishTask = async (task) => {
     let result;
@@ -252,29 +284,79 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       }
     } catch (error) {
       const detail = errorMessage(error);
-      const isTimeout =
-        detail.includes("parse_timeout") ||
-        detail.toLowerCase().includes("abort");
-      cacheBatch.push({
-        oid: task.oid,
-        language: task.language,
-        status: "failed",
-        symbols: null,
-      });
       failed += 1;
-      queueIssue(
-        task.commitOid,
-        task.path,
-        task.oid,
-        isTimeout ? "parse_timeout" : "parse_failed",
-        detail,
-      );
+      if (task.watchdog.fired) {
+        // The worker never answered within the hang watchdog. This depends on load
+        // and scheduling, so it is recorded but not cached: a later run retries it.
+        rememberTransientFailure(task.oid);
+        queueIssue(
+          task.commitOid,
+          task.path,
+          task.oid,
+          "worker_watchdog_timeout",
+          `Parse worker did not finish within ${watchdogMs} ms (not cached; retried on the next run): ${detail}`,
+        );
+      } else {
+        // In-worker parse/extraction timeouts and parser errors are properties of
+        // the blob content, so they are cached and not retried.
+        cacheBatch.push({
+          oid: task.oid,
+          language: task.language,
+          status: "failed",
+          symbols: null,
+        });
+        queueIssue(
+          task.commitOid,
+          task.path,
+          task.oid,
+          detail.includes("parse_timeout") ? "parse_timeout" : "parse_failed",
+          detail,
+        );
+      }
     } finally {
       active.delete(task.oid);
-      queuedCacheOids.add(task.oid);
+      if (!task.watchdog.fired) queuedCacheOids.add(task.oid);
     }
     if (cacheBatch.length >= 500) flushCache();
     if (issueBatch.length >= 100) flushIssues();
+  };
+
+  /**
+   * Read a blob's size, then its content, from the long-lived cat-file processes.
+   * One retry covers a process that died or hung (it is respawned on the next
+   * request); a second failure is reported to the caller.
+   * @param {string} oid
+   * @returns {Promise<{ kind: "missing", detail: string } | { kind: "too_large", size: number } | { kind: "content", content: Buffer }>}
+   */
+  const fetchBlob = async (oid) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const metadata = await sizeReader.check(oid);
+        if (!metadata.found || metadata.type !== "blob") {
+          return {
+            kind: "missing",
+            detail: metadata.found
+              ? `Expected blob object but found ${metadata.type}`
+              : "Git object is missing",
+          };
+        }
+        if (metadata.size === null) {
+          throw new Error("git cat-file did not return an object size");
+        }
+        if (metadata.size > config.limits.maxBlobBytes) {
+          return { kind: "too_large", size: metadata.size };
+        }
+        const object = await contentReader.read(oid);
+        if (!object.found || object.content === null) {
+          return { kind: "missing", detail: "Git object is missing" };
+        }
+        return { kind: "content", content: object.content };
+      } catch (error) {
+        if (error instanceof CatFileUnavailableError || attempt >= 1) {
+          throw error;
+        }
+      }
+    }
   };
 
   /**
@@ -284,162 +366,113 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
    * @param {string} language
    */
   const enqueueBlob = async (oid, path, commitOid, language) => {
+    // Exclusion depends on the path, not the content: check it before the
+    // content-keyed cache and never cache it, so the same blob at an included
+    // path (e.g. src/ next to a built copy in dist/) is still parsed.
+    if (isExcluded(path, config.exclude)) return;
     if (
       cachedBlob.get(oid, EXTRACTOR_VERSION) ||
       active.has(oid) ||
-      queuedCacheOids.has(oid)
+      queuedCacheOids.has(oid) ||
+      transientFailures.has(oid)
     ) {
       return;
     }
 
-    if (isExcluded(path, config.exclude)) {
-      cacheBatch.push({
-        oid,
-        language,
-        status: "skipped",
-        symbols: null,
-      });
-      queuedCacheOids.add(oid);
-      skipped += 1;
-      return;
-    }
-
+    /** @type {Awaited<ReturnType<typeof fetchBlob>>} */
+    let blob;
     try {
-      const metadata = await sizeReader.check(oid);
-      if (!metadata.found || metadata.type !== "blob") {
-        cacheBatch.push({
-          oid,
-          language,
-          status: "failed",
-          symbols: null,
-        });
-        queuedCacheOids.add(oid);
-        failed += 1;
-        queueIssue(
-          commitOid,
-          path,
-          oid,
-          "missing_blob",
-          metadata.found
-            ? `Expected blob object but found ${metadata.type}`
-            : "Git object is missing",
-        );
-        return;
-      }
-      if (metadata.size === null) {
-        throw new Error("git cat-file did not return an object size");
-      }
-      if (metadata.size > config.limits.maxBlobBytes) {
-        cacheBatch.push({
-          oid,
-          language,
-          status: "skipped",
-          symbols: null,
-        });
-        queuedCacheOids.add(oid);
-        skipped += 1;
-        queueIssue(
-          commitOid,
-          path,
-          oid,
-          "blob_too_large",
-          `Blob is ${metadata.size} bytes; configured maximum is ${config.limits.maxBlobBytes}`,
-        );
-        return;
-      }
-
-      const object = await contentReader.read(oid);
-      if (!object.found || object.content === null) {
-        cacheBatch.push({
-          oid,
-          language,
-          status: "failed",
-          symbols: null,
-        });
-        queuedCacheOids.add(oid);
-        failed += 1;
-        queueIssue(
-          commitOid,
-          path,
-          oid,
-          "missing_blob",
-          "Git object is missing",
-        );
-        return;
-      }
-
-      if (object.content.subarray(0, 8192).includes(0)) {
-        cacheBatch.push({
-          oid,
-          language,
-          status: "skipped",
-          symbols: null,
-        });
-        queuedCacheOids.add(oid);
-        skipped += 1;
-        queueIssue(commitOid, path, oid, "binary", "Blob contains a NUL byte");
-        return;
-      }
-
-      const source = new TextDecoder("utf-8", { fatal: false }).decode(
-        object.content,
-      );
-      if (source.startsWith("version https://git-lfs.github.com/spec/v1")) {
-        cacheBatch.push({
-          oid,
-          language,
-          status: "skipped",
-          symbols: null,
-        });
-        queuedCacheOids.add(oid);
-        skipped += 1;
-        queueIssue(
-          commitOid,
-          path,
-          oid,
-          "lfs_pointer",
-          "Blob is a Git LFS pointer",
-        );
-        return;
-      }
-
-      const controller = new AbortController();
-      const timeout = setTimeout(
-        () => controller.abort(),
-        config.limits.parseTimeoutMs + 250,
-      );
-      const promise = pool
-        .run(
-          {
-            source,
-            language,
-            timeoutMs: config.limits.parseTimeoutMs,
-          },
-          { signal: controller.signal },
-        )
-        .finally(() => clearTimeout(timeout));
-      submittedSinceRecycle += 1;
-      active.set(oid, promise);
-      pending.push({ oid, promise, path, commitOid, language });
+      blob = await fetchBlob(oid);
     } catch (error) {
+      if (error instanceof CatFileUnavailableError) {
+        throw new ResumablePipelineError(
+          `Git object reads keep failing; aborting symbol indexing (progress is checkpointed): ${error.message}`,
+          { code: "GIT_UNAVAILABLE", stage: "symbol_index", resumable: true },
+        );
+      }
+      // Transient (timeout, dead process): record, do not cache, retry next run.
       const detail = errorMessage(error);
-      const isTimeout = detail.includes("inactivity timeout");
-      cacheBatch.push({
-        oid,
-        language,
-        status: "failed",
-        symbols: null,
-      });
-      queuedCacheOids.add(oid);
+      rememberTransientFailure(oid);
       failed += 1;
       queueIssue(
         commitOid,
         path,
         oid,
-        isTimeout ? "git_timeout" : "blob_read_failed",
-        detail,
+        detail.includes("inactivity timeout")
+          ? "git_timeout"
+          : "blob_read_failed",
+        `${detail} (not cached; retried on the next run)`,
       );
+      return;
     }
+
+    if (blob.kind === "missing") {
+      cacheBatch.push({ oid, language, status: "failed", symbols: null });
+      queuedCacheOids.add(oid);
+      failed += 1;
+      queueIssue(commitOid, path, oid, "missing_blob", blob.detail);
+      return;
+    }
+    if (blob.kind === "too_large") {
+      cacheBatch.push({ oid, language, status: "skipped", symbols: null });
+      queuedCacheOids.add(oid);
+      skipped += 1;
+      queueIssue(
+        commitOid,
+        path,
+        oid,
+        "blob_too_large",
+        `Blob is ${blob.size} bytes; configured maximum is ${config.limits.maxBlobBytes}`,
+      );
+      return;
+    }
+
+    const content = blob.content;
+    if (content.subarray(0, 8192).includes(0)) {
+      cacheBatch.push({ oid, language, status: "skipped", symbols: null });
+      queuedCacheOids.add(oid);
+      skipped += 1;
+      queueIssue(commitOid, path, oid, "binary", "Blob contains a NUL byte");
+      return;
+    }
+
+    const source = new TextDecoder("utf-8", { fatal: false }).decode(content);
+    if (source.startsWith("version https://git-lfs.github.com/spec/v1")) {
+      cacheBatch.push({ oid, language, status: "skipped", symbols: null });
+      queuedCacheOids.add(oid);
+      skipped += 1;
+      queueIssue(
+        commitOid,
+        path,
+        oid,
+        "lfs_pointer",
+        "Blob is a Git LFS pointer",
+      );
+      return;
+    }
+
+    // The parse/extraction timeout is enforced inside the worker, measured from when
+    // the job starts running. This watchdog only catches a worker that never answers;
+    // it starts at submission, so it allows for the queue wait of the jobs ahead.
+    const watchdog = { fired: false };
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      watchdog.fired = true;
+      controller.abort();
+    }, watchdogMs);
+    const promise = pool
+      .run(
+        {
+          source,
+          language,
+          timeoutMs: config.limits.parseTimeoutMs,
+        },
+        { signal: controller.signal },
+      )
+      .finally(() => clearTimeout(timer));
+    submittedSinceRecycle += 1;
+    active.set(oid, promise);
+    pending.push({ oid, promise, path, commitOid, language, watchdog });
   };
 
   const heartbeat = createHeartbeatMonitor({

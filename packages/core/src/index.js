@@ -5,6 +5,8 @@ export {
   migrateDatabase,
   openDatabase,
   openReadOnlyDatabase,
+  resetDerivedData,
+  resetHistoryIndex,
 } from "./db/index.js";
 export { createLogger } from "./logger.js";
 export { getIndexStatus, indexRepository } from "./git/history.js";

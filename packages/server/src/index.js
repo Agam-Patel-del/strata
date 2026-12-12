@@ -4,7 +4,11 @@ import { spawn } from "node:child_process";
 import express from "express";
 import { z } from "zod";
 import { getIndexStatus, openReadOnlyDatabase } from "@strata/core";
-import { getSymbolHistory, resolveSymbolAtLocation } from "@strata/lineage";
+import {
+  getSymbolHistory,
+  getSymbolsAtCommit,
+  resolveSymbolAtLocation,
+} from "@strata/lineage";
 import {
   getCochangeForSymbol,
   getCommitChangeSummary,
@@ -325,25 +329,40 @@ export function createApp(options) {
       ? await readSymbolSliceFromGit(repoPath, targetOid, filePath, 1, 50_000)
       : null;
 
-    const symbols =
-      /** @type {Array<{ symbol_id: number, qualified_name: string, kind: string, start_line: number, end_line: number }>} */ (
-        db
-          .prepare(
-            `
+    // At an explicit commit, ranges must match that commit's file content, not HEAD.
+    const atCommit = commit ? getSymbolsAtCommit(db, filePath, commit) : null;
+    if (commit && !atCommit) {
+      res.status(404).json({ error: `Commit ${commit} not found in index` });
+      return;
+    }
+    const symbols = atCommit
+      ? atCommit.symbols.map((sym) => ({
+          symbolId: sym.symbolId,
+          qualifiedName: sym.qualifiedName,
+          kind: sym.kind,
+          startLine: sym.startLine,
+          endLine: sym.endLine,
+          positionSource: sym.positionSource,
+        }))
+      : /** @type {Array<{ symbol_id: number, qualified_name: string, kind: string, start_line: number, end_line: number }>} */ (
+          db
+            .prepare(
+              `
             SELECT symbol_id, qualified_name, kind, start_line, end_line
             FROM lineage_state
             WHERE path = ?
             ORDER BY start_line ASC, symbol_id ASC
           `,
-          )
-          .all(filePath)
-      ).map((r) => ({
-        symbolId: r.symbol_id,
-        qualifiedName: r.qualified_name,
-        kind: r.kind,
-        startLine: r.start_line,
-        endLine: r.end_line,
-      }));
+            )
+            .all(filePath)
+        ).map((r) => ({
+          symbolId: r.symbol_id,
+          qualifiedName: r.qualified_name,
+          kind: r.kind,
+          startLine: r.start_line,
+          endLine: r.end_line,
+          positionSource: "state",
+        }));
 
     if (content === null && symbols.length === 0) {
       res.status(404).json({ error: `File ${filePath} not found in index` });

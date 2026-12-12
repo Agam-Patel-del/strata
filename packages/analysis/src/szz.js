@@ -452,6 +452,17 @@ export async function runSzz(db, repoPath, config, options = {}) {
                   diffRes.stderr || `git diff exited with ${diffRes.exitCode}`,
               });
             } else {
+              // Output beyond MAX_GIT_OUTPUT_BYTES is dropped. Analyse what was read,
+              // but record it and mark the links so the result is not success-shaped.
+              let inputTruncated = diffRes.truncated;
+              if (diffRes.truncated) {
+                pendingIssues.push({
+                  oid: commit.oid,
+                  path: null,
+                  kind: "szz_output_truncated",
+                  detail: `git diff output exceeded ${MAX_GIT_OUTPUT_BYTES} bytes; only the first part of the fix diff was analysed`,
+                });
+              }
               const hunks = parseDiffDeletedRanges(diffRes.stdout);
               /** @type {Map<string, { suspectOid: string, suspectSeq: number, symbolId: number|null, path: string, lines: number, origPaths: Set<string> }>} */
               const linkAgg = new Map();
@@ -511,6 +522,15 @@ export async function runSzz(db, repoPath, config, options = {}) {
                   return;
                 }
 
+                if (blameRes.truncated) {
+                  inputTruncated = true;
+                  pendingIssues.push({
+                    oid: commit.oid,
+                    path: targetPath,
+                    kind: "szz_output_truncated",
+                    detail: `git blame -L${startLine},${endLine} output exceeded ${MAX_GIT_OUTPUT_BYTES} bytes; only the first part was analysed`,
+                  });
+                }
                 const blamed = parsePorcelainBlame(blameRes.stdout, targetPath);
                 for (const b of blamed) {
                   const suspectCommit =
@@ -643,6 +663,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
                     blamedLines: agg.lines,
                     path: agg.path,
                     followedRename,
+                    truncatedInput: inputTruncated,
                   }),
                 });
               }

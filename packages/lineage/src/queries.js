@@ -1,5 +1,8 @@
 // @ts-check
 
+import { gunzipSync } from "node:zlib";
+import { EXTRACTOR_VERSION } from "@strata/core";
+
 /**
  * @typedef {object} ResolvedSymbolVersion
  * @property {number} symbolId
@@ -51,50 +54,141 @@ export function resolveSymbolAtLocation(db, query) {
     return { symbol: matches[0] ?? null, matches };
   }
 
-  const commitRow = /** @type {{ seq: number }|undefined} */ (
-    db.prepare("SELECT seq FROM commits WHERE oid = ?").get(query.commitOid)
-  );
-  if (!commitRow) return { symbol: null, matches: [] };
+  const atCommit = getSymbolsAtCommit(db, query.path, query.commitOid);
+  if (!atCommit) return { symbol: null, matches: [] };
+  const matches = atCommit.symbols
+    .filter((sym) => sym.startLine <= query.line && sym.endLine >= query.line)
+    .sort(
+      (a, b) =>
+        a.endLine - a.startLine - (b.endLine - b.startLine) ||
+        a.startLine - b.startLine ||
+        a.symbolId - b.symbolId,
+    )
+    .slice(0, 25)
+    .map(({ positionSource: _positionSource, ...rest }) => rest);
+  return { symbol: matches[0] ?? null, matches };
+}
 
+/**
+ * @typedef {ResolvedSymbolVersion & { positionSource: "blob"|"version" }} SymbolAtCommit
+ */
+
+/**
+ * List the symbols alive in `path` at `commitOid` with their line ranges *at that
+ * commit*.
+ *
+ * Symbol identity comes from `symbol_versions` (the latest version of each symbol
+ * at or before the commit that lives in `path`). Line ranges come from the parse
+ * cache for the file's blob at that commit. A symbol that did not change keeps its
+ * old version row, whose lines go stale when code above it moves, but the cached
+ * blob snapshot has the exact ranges. Symbols are matched to the snapshot by kind,
+ * qualified name and body hash. When no snapshot is available (blob not parsed,
+ * e.g. an over-limit commit), the version row's lines are returned and
+ * `positionSource` is `"version"`.
+ * @param {import("better-sqlite3").Database} db
+ * @param {string} path
+ * @param {string} commitOid
+ * @returns {{ commitOid: string, commitSeq: number, blobOid: string|null, symbols: SymbolAtCommit[] }|null}
+ *   `null` when the commit is not indexed.
+ */
+export function getSymbolsAtCommit(db, path, commitOid) {
+  const commitRow = /** @type {{ seq: number }|undefined} */ (
+    db.prepare("SELECT seq FROM commits WHERE oid = ?").get(commitOid)
+  );
+  if (!commitRow) return null;
   const seq = commitRow.seq;
+
   const rows =
-    /** @type {Array<{ symbol_id: number, id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number, commit_oid: string, commit_seq: number }>} */ (
+    /** @type {Array<{ symbol_id: number, id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number, body_hash: string, commit_oid: string, commit_seq: number }>} */ (
       db
         .prepare(
           `
           SELECT sv.symbol_id, sv.id, sv.path, sv.qualified_name, sv.kind,
-                 sv.start_line, sv.end_line, sv.commit_oid, sv.commit_seq
+                 sv.start_line, sv.end_line, sv.body_hash, sv.commit_oid, sv.commit_seq
           FROM symbol_versions sv
           JOIN symbols s ON s.id = sv.symbol_id
-          WHERE sv.commit_seq = (
-            SELECT MAX(sv2.commit_seq)
-            FROM symbol_versions sv2
-            WHERE sv2.symbol_id = sv.symbol_id AND sv2.commit_seq <= ?
-          )
-          AND sv.path = ?
-          AND s.first_commit_seq <= ?
-          AND (s.last_commit_seq IS NULL OR s.last_commit_seq > ?)
-          AND sv.start_line <= ?
-          AND sv.end_line >= ?
-          ORDER BY (sv.end_line - sv.start_line) ASC, sv.start_line ASC, sv.symbol_id ASC
-          LIMIT 25
+          WHERE sv.path = ?
+            AND sv.commit_seq <= ?
+            AND sv.commit_seq = (
+              SELECT MAX(sv2.commit_seq)
+              FROM symbol_versions sv2
+              WHERE sv2.symbol_id = sv.symbol_id AND sv2.commit_seq <= ?
+            )
+            AND (s.last_commit_seq IS NULL OR s.last_commit_seq > ?)
+          ORDER BY sv.start_line ASC, sv.symbol_id ASC
         `,
         )
-        .all(seq, query.path, seq, seq, query.line, query.line)
+        .all(path, seq, seq, seq)
     );
 
-  const matches = rows.map((row) => ({
-    symbolId: row.symbol_id,
-    versionId: row.id,
-    path: row.path,
-    qualifiedName: row.qualified_name,
-    kind: row.kind,
-    startLine: row.start_line,
-    endLine: row.end_line,
-    commitOid: row.commit_oid,
-    commitSeq: row.commit_seq,
-  }));
-  return { symbol: matches[0] ?? null, matches };
+  const blobRow = /** @type {{ new_blob: string|null }|undefined} */ (
+    db
+      .prepare(
+        `
+        SELECT fc.new_blob
+        FROM file_changes fc
+        JOIN commits c ON c.oid = fc.commit_oid
+        WHERE fc.path = ? AND c.seq <= ?
+        ORDER BY c.seq DESC
+        LIMIT 1
+      `,
+      )
+      .get(path, seq)
+  );
+  const blobOid = blobRow?.new_blob ?? null;
+  const snapshot = blobOid ? loadBlobSnapshot(db, blobOid) : null;
+
+  /** @type {Map<string, Array<{ startLine: number, endLine: number }>>} */
+  const positions = new Map();
+  for (const sym of snapshot ?? []) {
+    const key = `${sym.kind}\u0000${sym.qualifiedName}\u0000${sym.bodyHash}`;
+    let list = positions.get(key);
+    if (!list) {
+      list = [];
+      positions.set(key, list);
+    }
+    list.push({ startLine: sym.startLine, endLine: sym.endLine });
+  }
+
+  /** @type {SymbolAtCommit[]} */
+  const symbols = rows.map((row) => {
+    const key = `${row.kind}\u0000${row.qualified_name}\u0000${row.body_hash}`;
+    const position = positions.get(key)?.shift();
+    return {
+      symbolId: row.symbol_id,
+      versionId: row.id,
+      path: row.path,
+      qualifiedName: row.qualified_name,
+      kind: row.kind,
+      startLine: position ? position.startLine : row.start_line,
+      endLine: position ? position.endLine : row.end_line,
+      commitOid: row.commit_oid,
+      commitSeq: row.commit_seq,
+      positionSource: position ? "blob" : "version",
+    };
+  });
+  symbols.sort((a, b) => a.startLine - b.startLine || a.symbolId - b.symbolId);
+  return { commitOid, commitSeq: seq, blobOid, symbols };
+}
+
+/**
+ * Decode the cached symbol snapshot of a blob, or `null` if it was not parsed.
+ * @param {import("better-sqlite3").Database} db
+ * @param {string} blobOid
+ * @returns {Array<{ qualifiedName: string, kind: string, startLine: number, endLine: number, bodyHash: string }>|null}
+ */
+function loadBlobSnapshot(db, blobOid) {
+  const row =
+    /** @type {{ status: string, symbols_json: Buffer|null }|undefined} */ (
+      db
+        .prepare(
+          "SELECT status, symbols_json FROM blob_symbols WHERE blob_oid = ? AND extractor_version = ?",
+        )
+        .get(blobOid, EXTRACTOR_VERSION)
+    );
+  if (!row || !row.symbols_json) return null;
+  if (row.status !== "ok" && row.status !== "partial") return null;
+  return JSON.parse(gunzipSync(row.symbols_json).toString("utf8"));
 }
 
 /**

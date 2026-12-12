@@ -1,7 +1,7 @@
 // @ts-check
 
 import { gunzipSync } from "node:zlib";
-import { EXTRACTOR_VERSION } from "@strata/core";
+import { EXTRACTOR_VERSION, resetDerivedData } from "@strata/core";
 import { matchCommit } from "./matcher.js";
 import { computeLineageConfigHash, decodeSketch } from "./scoring.js";
 
@@ -118,20 +118,14 @@ function countActiveSymbols(state) {
 }
 
 /**
- * Clear all lineage tables so lineage can be rebuilt from cached blob symbols.
+ * Clear lineage and everything analysis derived from it (suspects, SZZ links and
+ * co-change reference symbol IDs; classification and co-change checkpoints point at
+ * old versions) so lineage can be rebuilt from cached blob symbols and analysis
+ * recomputes against the new identities on its next run.
  * @param {import("better-sqlite3").Database} db
  */
 function resetLineageTables(db) {
-  db.transaction(() => {
-    db.prepare("DELETE FROM lineage_edges").run();
-    db.prepare("DELETE FROM lineage_state").run();
-    db.prepare("DELETE FROM symbol_versions").run();
-    db.prepare("DELETE FROM symbols").run();
-    db.prepare("DELETE FROM index_issues WHERE stage = 'lineage'").run();
-    db.prepare(
-      "DELETE FROM meta WHERE key IN ('lineage_last_seq', 'lineage_config_hash')",
-    ).run();
-  })();
+  resetDerivedData(db);
 }
 
 /**

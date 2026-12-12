@@ -159,7 +159,10 @@ export function createCli(io = {}) {
     .option("--since <rev>", "Start indexing after revision")
     .option("--history <mode>", "History traversal mode (first-parent|full)")
     .option("--workers <n>", "Parser worker count")
-    .option("--reindex", "Rebuild lineage and analysis from scratch")
+    .option(
+      "--reindex",
+      "Drop the index (history, lineage, analysis) and rebuild it; the parse cache is kept",
+    )
     .option("--json", "Emit JSON output")
     .action(async (repo, opts) => {
       const repoPath = resolve(repo);
@@ -191,6 +194,7 @@ export function createCli(io = {}) {
         writeErr(`Indexing ${repoPath} into ${dbPath}...`);
         const history = await indexRepository(db, repoPath, config, {
           signal: coordinator.signal,
+          reindex: Boolean(opts.reindex),
         });
         const symbols = coordinator.isInterrupted()
           ? history.symbolIndex

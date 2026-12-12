@@ -5,8 +5,22 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const MAX_CAPTURED_OUTPUT_CHARS = 1_048_576;
+
 /**
- * Run a git command via spawn and collect stdout/stderr.
+ * Append to a bounded buffer that keeps the *last* `max` characters: git prints
+ * the bisect verdict at the end, after all of the test command's output.
+ * @param {string} buffer
+ * @param {string} chunk
+ * @param {number} max
+ */
+function appendTail(buffer, chunk, max) {
+  const next = buffer + chunk;
+  return next.length > max ? next.slice(next.length - max) : next;
+}
+
+/**
+ * Run a git command via spawn and collect stdout/stderr (bounded, tail kept).
  * @param {string} cwd
  * @param {string[]} args
  * @param {number} [timeoutMs]
@@ -32,11 +46,11 @@ function spawnGit(cwd, args, timeoutMs = 60_000) {
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
       timer.refresh();
-      if (stdout.length < 1_048_576) stdout += chunk;
+      stdout = appendTail(stdout, chunk, MAX_CAPTURED_OUTPUT_CHARS);
     });
     child.stderr.on("data", (chunk) => {
       timer.refresh();
-      if (stderr.length < 262_144) stderr += chunk;
+      stderr = appendTail(stderr, chunk, 262_144);
     });
     child.on("error", (err) => {
       clearTimeout(timer);
@@ -79,9 +93,13 @@ export async function runBisect(options) {
     `import { spawn } from "node:child_process";
 const timeoutMs = Number.parseInt(process.argv[2], 10) || 30000;
 const cmd = process.argv[3];
-const child = spawn("sh", ["-c", cmd], { stdio: "inherit" });
-const timer = setTimeout(() => { child.kill("SIGKILL"); process.exit(125); }, timeoutMs);
-child.on("exit", (code) => { clearTimeout(timer); process.exit(code ?? 1); });
+// Run the test in its own process group so a timeout kills everything it started.
+const child = spawn("sh", ["-c", cmd], { stdio: "inherit", detached: true });
+const killGroup = () => {
+  try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+};
+const timer = setTimeout(() => { killGroup(); process.exit(125); }, timeoutMs);
+child.on("exit", (code) => { clearTimeout(timer); killGroup(); process.exit(code ?? 1); });
 child.on("error", () => { clearTimeout(timer); process.exit(125); });
 `,
     "utf8",
@@ -153,9 +171,22 @@ child.on("error", () => { clearTimeout(timer); process.exit(125); });
     );
 
     const combined = `${runRes.stdout}\n${runRes.stderr}`.trim();
-    const match = /([0-9a-f]{40}) is the first '?bad'? commit/i.exec(combined);
-    const introducedCommitOid = match ? match[1] : null;
-    const stepMatches = combined.match(/^Bisecting:/gm);
+    // The verdict comes from the bisect log ("# first 'bad' commit: [oid] ..."),
+    // which is small and does not depend on how much the test command printed.
+    const logRes = await spawnGit(worktreeDir, ["bisect", "log"], 15_000);
+    const logMatch = /^# first '?bad'? commit: \[([0-9a-f]{40})\]/m.exec(
+      logRes.stdout,
+    );
+    const outputMatch = /([0-9a-f]{40}) is the first '?bad'? commit/i.exec(
+      combined,
+    );
+    const introducedCommitOid = logMatch
+      ? logMatch[1]
+      : outputMatch
+        ? outputMatch[1]
+        : null;
+    // One "git bisect good|bad|skip <oid>" line per tested commit.
+    const stepMatches = logRes.stdout.match(/^git bisect (?:good|bad|skip) /gm);
     const steps = stepMatches ? stepMatches.length : 0;
 
     if (!introducedCommitOid && runRes.exitCode !== 0) {
