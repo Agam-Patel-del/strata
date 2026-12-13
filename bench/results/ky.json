@@ -1,0 +1,110 @@
+{
+  "name": "ky",
+  "kind": "small TypeScript library",
+  "url": "https://github.com/sindresorhus/ky.git",
+  "sha": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+  "measuredAt": "2026-12-13T02:30:15.329Z",
+  "machine": {
+    "cpus": 20,
+    "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
+    "memoryGb": 15.3,
+    "node": "v26.13.1",
+    "platform": "linux"
+  },
+  "history": {
+    "firstParentCommits": 596,
+    "totalCommits": 596
+  },
+  "full": {
+    "commits": 496,
+    "ms": 6406.9,
+    "commitsPerSec": 77.4,
+    "stagesMs": {
+      "historyAndSymbols": 3657.4,
+      "lineage": 456.6,
+      "classify": 40.4,
+      "cochange": 88.9,
+      "imports": 47.5,
+      "szz": 2018.1,
+      "suspects": 97.3
+    },
+    "blobs": {
+      "parsed": 969,
+      "skipped": 0,
+      "failed": 0,
+      "partial": 0,
+      "retried": 0,
+      "interrupted": false
+    },
+    "szzFixCommits": 171
+  },
+  "incremental100": {
+    "commits": 100,
+    "ms": 5926.7,
+    "stagesMs": {
+      "historyAndSymbols": 4345.3,
+      "lineage": 753.3,
+      "classify": 25,
+      "cochange": 93.8,
+      "imports": 36.5,
+      "szz": 571.5,
+      "suspects": 100.8
+    }
+  },
+  "peakRssMb": 1291.3,
+  "dbSizeMb": 43.4,
+  "repoObjectsMb": 2,
+  "dbToRepoRatio": 21.19,
+  "counts": {
+    "commits": 596,
+    "fileChanges": 1950,
+    "blobsCached": 1480,
+    "symbols": 4710,
+    "versions": 8197,
+    "lineageEdges": 3769,
+    "importEdges": 223,
+    "cochangePairs": 1893,
+    "szzLinks": 698,
+    "suspects": 3813,
+    "issues": 16
+  },
+  "issuesByKind": [
+    {
+      "stage": "analysis",
+      "kind": "too_many_symbols_for_cochange",
+      "n": 16
+    }
+  ],
+  "queryMs": {
+    "resolve": {
+      "p50": 0.09,
+      "p95": 0.165,
+      "max": 0.564
+    },
+    "historyPage": {
+      "p50": 0.113,
+      "p95": 0.269,
+      "max": 0.925
+    },
+    "historyPageBusiest": {
+      "p50": 0.164,
+      "p95": 0.502,
+      "max": 1.465
+    },
+    "cochange": {
+      "p50": 0.109,
+      "p95": 0.223,
+      "max": 0.44
+    },
+    "suspects": {
+      "p50": 0.056,
+      "p95": 0.113,
+      "max": 0.366
+    },
+    "dependencies": {
+      "p50": 0.061,
+      "p95": 0.105,
+      "max": 0.128
+    }
+  }
+}

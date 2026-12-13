@@ -1,0 +1,120 @@
+{
+  "name": "express",
+  "kind": "mid-size JavaScript framework",
+  "url": "https://github.com/expressjs/express.git",
+  "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+  "measuredAt": "2026-12-13T02:30:50.771Z",
+  "machine": {
+    "cpus": 20,
+    "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
+    "memoryGb": 15.3,
+    "node": "v26.13.1",
+    "platform": "linux"
+  },
+  "history": {
+    "firstParentCommits": 3916,
+    "totalCommits": 6186
+  },
+  "full": {
+    "commits": 3816,
+    "ms": 34356.4,
+    "commitsPerSec": 111.1,
+    "stagesMs": {
+      "historyAndSymbols": 15972.2,
+      "lineage": 1821.7,
+      "classify": 186.1,
+      "cochange": 565.3,
+      "imports": 239.7,
+      "szz": 15150.6,
+      "suspects": 419.8
+    },
+    "blobs": {
+      "parsed": 4892,
+      "skipped": 0,
+      "failed": 0,
+      "partial": 412,
+      "retried": 0,
+      "interrupted": false
+    },
+    "szzFixCommits": 577
+  },
+  "incremental100": {
+    "commits": 100,
+    "ms": 786.5,
+    "stagesMs": {
+      "historyAndSymbols": 330.6,
+      "lineage": 45.1,
+      "classify": 1.5,
+      "cochange": 77,
+      "imports": 16.4,
+      "szz": 197.9,
+      "suspects": 117.6
+    }
+  },
+  "peakRssMb": 896.5,
+  "dbSizeMb": 71.8,
+  "repoObjectsMb": 10.9,
+  "dbToRepoRatio": 6.61,
+  "counts": {
+    "commits": 3916,
+    "fileChanges": 9356,
+    "blobsCached": 5355,
+    "symbols": 10722,
+    "versions": 23701,
+    "lineageEdges": 14267,
+    "importEdges": 515,
+    "cochangePairs": 13064,
+    "szzLinks": 2985,
+    "suspects": 13219,
+    "issues": 439
+  },
+  "issuesByKind": [
+    {
+      "stage": "symbol-index",
+      "kind": "parse_partial",
+      "n": 412
+    },
+    {
+      "stage": "analysis",
+      "kind": "too_many_symbols_for_cochange",
+      "n": 16
+    },
+    {
+      "stage": "analysis",
+      "kind": "szz_git_error",
+      "n": 11
+    }
+  ],
+  "queryMs": {
+    "resolve": {
+      "p50": 0.052,
+      "p95": 0.117,
+      "max": 0.341
+    },
+    "historyPage": {
+      "p50": 0.122,
+      "p95": 0.418,
+      "max": 1.089
+    },
+    "historyPageBusiest": {
+      "p50": 0.292,
+      "p95": 0.763,
+      "max": 2.141
+    },
+    "cochange": {
+      "p50": 0.112,
+      "p95": 0.256,
+      "max": 0.423
+    },
+    "suspects": {
+      "p50": 0.065,
+      "p95": 0.17,
+      "max": 0.348
+    },
+    "dependencies": {
+      "p50": 0.075,
+      "p95": 0.135,
+      "max": 0.164
+    }
+  }
+}

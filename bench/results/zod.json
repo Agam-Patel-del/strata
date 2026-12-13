@@ -1,0 +1,135 @@
+{
+  "name": "zod",
+  "kind": "TypeScript-heavy library",
+  "url": "https://github.com/colinhacks/zod.git",
+  "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+  "measuredAt": "2026-12-13T02:32:24.091Z",
+  "machine": {
+    "cpus": 20,
+    "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
+    "memoryGb": 15.3,
+    "node": "v26.13.1",
+    "platform": "linux"
+  },
+  "history": {
+    "firstParentCommits": 2333,
+    "totalCommits": 3289
+  },
+  "full": {
+    "commits": 2233,
+    "ms": 87544.5,
+    "commitsPerSec": 25.5,
+    "stagesMs": {
+      "historyAndSymbols": 30330,
+      "lineage": 5078.4,
+      "classify": 434.6,
+      "cochange": 906.8,
+      "imports": 362,
+      "szz": 49333.6,
+      "suspects": 1098
+    },
+    "blobs": {
+      "parsed": 4590,
+      "skipped": 0,
+      "failed": 0,
+      "partial": 391,
+      "retried": 0,
+      "interrupted": false
+    },
+    "szzFixCommits": 726
+  },
+  "incremental100": {
+    "commits": 100,
+    "ms": 5446.9,
+    "stagesMs": {
+      "historyAndSymbols": 2533.3,
+      "lineage": 445.5,
+      "classify": 16.1,
+      "cochange": 72.6,
+      "imports": 107.2,
+      "szz": 1878.2,
+      "suspects": 393.2
+    }
+  },
+  "peakRssMb": 1683.7,
+  "dbSizeMb": 175.7,
+  "repoObjectsMb": 27.9,
+  "dbToRepoRatio": 6.3,
+  "counts": {
+    "commits": 2333,
+    "fileChanges": 9936,
+    "blobsCached": 5329,
+    "symbols": 14905,
+    "versions": 49338,
+    "lineageEdges": 35878,
+    "importEdges": 2709,
+    "cochangePairs": 6601,
+    "szzLinks": 3889,
+    "suspects": 17108,
+    "issues": 3443
+  },
+  "issuesByKind": [
+    {
+      "stage": "analysis",
+      "kind": "szz_blame_lines_dropped",
+      "n": 2954
+    },
+    {
+      "stage": "symbol-index",
+      "kind": "parse_partial",
+      "n": 428
+    },
+    {
+      "stage": "lineage",
+      "kind": "skipped_commit_stale_state",
+      "n": 33
+    },
+    {
+      "stage": "analysis",
+      "kind": "too_many_symbols_for_cochange",
+      "n": 26
+    },
+    {
+      "stage": "git-history",
+      "kind": "too_many_files",
+      "n": 1
+    },
+    {
+      "stage": "lineage",
+      "kind": "candidate_limit_exceeded",
+      "n": 1
+    }
+  ],
+  "queryMs": {
+    "resolve": {
+      "p50": 0.056,
+      "p95": 0.108,
+      "max": 0.273
+    },
+    "historyPage": {
+      "p50": 0.192,
+      "p95": 0.29,
+      "max": 0.869
+    },
+    "historyPageBusiest": {
+      "p50": 0.304,
+      "p95": 0.607,
+      "max": 0.854
+    },
+    "cochange": {
+      "p50": 0.115,
+      "p95": 0.153,
+      "max": 0.304
+    },
+    "suspects": {
+      "p50": 0.091,
+      "p95": 0.118,
+      "max": 0.296
+    },
+    "dependencies": {
+      "p50": 0.188,
+      "p95": 0.231,
+      "max": 0.342
+    }
+  }
+}

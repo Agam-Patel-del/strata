@@ -1,9 +1,18 @@
 // @ts-check
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   indexRepository,
   openDatabase,
@@ -12,7 +21,7 @@ import {
 } from "../packages/core/src/index.js";
 import {
   buildLineage,
-  getSymbolHistory,
+  getSymbolHistoryPage,
   resolveSymbolAtLocation,
 } from "../packages/lineage/src/index.js";
 import {
@@ -89,24 +98,13 @@ async function runBenchmark() {
     fastImportCommits(repoDir, 0, 1_400, false);
 
     const config = parseConfig({ cochange: { minSupport: 3 } });
-    let peakRssBytes = process.memoryUsage().rss;
-    const sampleTimer = setInterval(() => {
-      const rss = process.memoryUsage().rss;
-      if (rss > peakRssBytes) peakRssBytes = rss;
-    }, 100);
-    sampleTimer.unref();
-
     const db = openDatabase(dbPath);
     const fullStart = performance.now();
-    try {
-      await indexRepository(db, repoDir, config);
-      buildLineage(db, config);
-      await analyzeRepository(db, repoDir, config);
-    } finally {
-      clearInterval(sampleTimer);
-      const finalRss = process.memoryUsage().rss;
-      if (finalRss > peakRssBytes) peakRssBytes = finalRss;
-    }
+    await indexRepository(db, repoDir, config);
+    buildLineage(db, config);
+    await analyzeRepository(db, repoDir, config);
+    // Kernel high-water mark for the whole process, parse worker threads included.
+    const peakRssBytes = process.resourceUsage().maxRSS * 1024;
     const fullElapsedMs = performance.now() - fullStart;
     const commitsPerSec = 1_400 / (fullElapsedMs / 1000);
 
@@ -134,7 +132,7 @@ async function runBenchmark() {
 
       for (let i = 0; i < 50; i++) {
         const t1 = performance.now();
-        getSymbolHistory(roDb, symId);
+        getSymbolHistoryPage(roDb, symId, { limit: 200, order: "desc" });
         histLatencies.push(performance.now() - t1);
 
         const t2 = performance.now();
@@ -164,9 +162,59 @@ async function runBenchmark() {
 
     console.log("Strata Scale & Latency Benchmark:");
     console.log(JSON.stringify(report, null, 2));
+    return report;
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
 }
 
-await runBenchmark();
+const benchDir = dirname(fileURLToPath(import.meta.url));
+const baselinePath = join(benchDir, "results", "synthetic.json");
+/** Peak RSS may grow this much over the stored baseline before --check fails. */
+const RSS_TOLERANCE = 0.25;
+
+const args = new Set(process.argv.slice(2));
+const report = await runBenchmark();
+if (args.has("--write")) {
+  mkdirSync(dirname(baselinePath), { recursive: true });
+  writeFileSync(baselinePath, JSON.stringify(report, null, 2) + "\n");
+}
+if (args.has("--check")) {
+  /** @type {string[]} */
+  const failures = [];
+  // Absolute targets from the specification (section 13).
+  if (report.incremental100CommitsMs > 10_000) {
+    failures.push(
+      `incremental 100 commits took ${report.incremental100CommitsMs} ms (target < 10000)`,
+    );
+  }
+  if (report.historyQueryMs.p95 > 200) {
+    failures.push(
+      `history query p95 ${report.historyQueryMs.p95} ms (target < 200)`,
+    );
+  }
+  if (report.cochangeQueryMs.p95 > 300) {
+    failures.push(
+      `co-change query p95 ${report.cochangeQueryMs.p95} ms (target < 300)`,
+    );
+  }
+  if (report.peakRssMb > 2048) {
+    failures.push(`peak RSS ${report.peakRssMb} MB (target < 2048)`);
+  }
+  // Memory regression against the stored baseline.
+  if (existsSync(baselinePath)) {
+    const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+    const ceiling = baseline.peakRssMb * (1 + RSS_TOLERANCE);
+    if (report.peakRssMb > ceiling) {
+      failures.push(
+        `peak RSS ${report.peakRssMb} MB exceeds baseline ${baseline.peakRssMb} MB + ${RSS_TOLERANCE * 100}%`,
+      );
+    }
+  }
+  if (failures.length > 0) {
+    console.error("Benchmark check failed:");
+    for (const f of failures) console.error(`  - ${f}`);
+    process.exit(1);
+  }
+  console.log("Benchmark check passed.");
+}

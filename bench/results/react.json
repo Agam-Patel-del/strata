@@ -1,0 +1,140 @@
+{
+  "name": "react",
+  "kind": "large framework monorepo",
+  "url": "https://github.com/facebook/react.git",
+  "sha": "bd1b10d8245dafb4aa78bd459ea546464fd0faa0",
+  "measuredAt": "2026-12-13T03:33:07.567Z",
+  "machine": {
+    "cpus": 20,
+    "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
+    "memoryGb": 15.3,
+    "node": "v26.13.1",
+    "platform": "linux"
+  },
+  "history": {
+    "firstParentCommits": 15095,
+    "totalCommits": 21850
+  },
+  "full": {
+    "commits": 14995,
+    "ms": 1774670.7,
+    "commitsPerSec": 8.4,
+    "stagesMs": {
+      "historyAndSymbols": 347006.1,
+      "lineage": 45164.4,
+      "classify": 3089.5,
+      "cochange": 15556.6,
+      "imports": 4510.9,
+      "szz": 1347451.2,
+      "suspects": 11878.3
+    },
+    "blobs": {
+      "parsed": 54155,
+      "skipped": 0,
+      "failed": 0,
+      "partial": 9893,
+      "retried": 0,
+      "interrupted": false
+    },
+    "szzFixCommits": 4058
+  },
+  "incremental100": {
+    "commits": 100,
+    "ms": 23629.1,
+    "stagesMs": {
+      "historyAndSymbols": 3884.7,
+      "lineage": 834,
+      "classify": 19.8,
+      "cochange": 445.6,
+      "imports": 164.7,
+      "szz": 12647.9,
+      "suspects": 5631.8
+    }
+  },
+  "peakRssMb": 1563.6,
+  "dbSizeMb": 1395.2,
+  "repoObjectsMb": 1159.4,
+  "dbToRepoRatio": 1.2,
+  "counts": {
+    "commits": 15095,
+    "fileChanges": 99959,
+    "blobsCached": 64560,
+    "symbols": 112088,
+    "versions": 335482,
+    "lineageEdges": 236772,
+    "importEdges": 11210,
+    "cochangePairs": 85765,
+    "szzLinks": 45923,
+    "suspects": 167392,
+    "issues": 20231
+  },
+  "issuesByKind": [
+    {
+      "stage": "symbol-index",
+      "kind": "parse_partial",
+      "n": 10034
+    },
+    {
+      "stage": "analysis",
+      "kind": "szz_blame_lines_dropped",
+      "n": 6470
+    },
+    {
+      "stage": "lineage",
+      "kind": "skipped_commit_stale_state",
+      "n": 3393
+    },
+    {
+      "stage": "analysis",
+      "kind": "too_many_symbols_for_cochange",
+      "n": 311
+    },
+    {
+      "stage": "git-history",
+      "kind": "too_many_files",
+      "n": 21
+    },
+    {
+      "stage": "analysis",
+      "kind": "szz_git_error",
+      "n": 1
+    },
+    {
+      "stage": "lineage",
+      "kind": "candidate_limit_exceeded",
+      "n": 1
+    }
+  ],
+  "queryMs": {
+    "resolve": {
+      "p50": 0.08,
+      "p95": 0.177,
+      "max": 0.327
+    },
+    "historyPage": {
+      "p50": 0.185,
+      "p95": 0.383,
+      "max": 1.282
+    },
+    "historyPageBusiest": {
+      "p50": 1.388,
+      "p95": 2.279,
+      "max": 4.803
+    },
+    "cochange": {
+      "p50": 0.115,
+      "p95": 0.202,
+      "max": 0.549
+    },
+    "suspects": {
+      "p50": 0.072,
+      "p95": 0.142,
+      "max": 0.371
+    },
+    "dependencies": {
+      "p50": 0.28,
+      "p95": 0.569,
+      "max": 1.058
+    }
+  }
+}

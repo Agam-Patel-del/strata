@@ -110,7 +110,22 @@ async function fullPipeline(db, repoDir, config) {
   await timed(timings, "classify", () => classifyChanges(db, config));
   await timed(timings, "cochange", () => mineCochange(db, config));
   await timed(timings, "imports", () => buildImportGraph(db, config));
-  const szz = await timed(timings, "szz", () => runSzz(db, repoDir, config));
+  // SZZ processes at most analysis.szzMaxFixCommits per run; repeat until it has
+  // caught up, so "full" means a complete analysis and the incremental run measures
+  // only the new commits.
+  const szz = await timed(timings, "szz", async () => {
+    let total = { fixCommitsScanned: 0, linksCreated: 0, runs: 0 };
+    for (;;) {
+      const run = await runSzz(db, repoDir, config);
+      total = {
+        fixCommitsScanned: total.fixCommitsScanned + run.fixCommitsScanned,
+        linksCreated: total.linksCreated + run.linksCreated,
+        runs: total.runs + 1,
+      };
+      if (run.remainingCommits === 0 || run.fixCommitsScanned === 0)
+        return total;
+    }
+  });
   await timed(timings, "suspects", () => computeSuspects(db, config));
   return { timings, history, szz };
 }

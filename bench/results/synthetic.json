@@ -1,0 +1,16 @@
+{
+  "commitsIndexed": 1500,
+  "fullIndexMs": 6386.9,
+  "commitsPerSec": 219.2,
+  "incremental100CommitsMs": 550.6,
+  "peakRssMb": 887.3,
+  "dbSizeKb": 9300,
+  "historyQueryMs": {
+    "p50": 0.899,
+    "p95": 1.514
+  },
+  "cochangeQueryMs": {
+    "p50": 0.132,
+    "p95": 0.193
+  }
+}

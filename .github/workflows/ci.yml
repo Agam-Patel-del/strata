@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, lint, format, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: git config --global user.name "CI" && git config --global user.email "ci@example.invalid"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+
+  eval:
+    name: Lineage and analysis evaluation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: git config --global user.name "CI" && git config --global user.email "ci@example.invalid"
+      - run: pnpm install --frozen-lockfile
+      # Fails if F1 drops more than 0.01 below eval/results/baseline-m3.json or any
+      # suspect/classification metric drops below baseline-m4.json.
+      - run: pnpm eval:check
+
+  eval-real:
+    name: Real-repository lineage evaluation
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Bare clones of the pinned repositories in bench/repos.json.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/bench-repos
+          key: bench-repos-${{ hashFiles('bench/repos.json') }}
+      # Fails if F1 drops more than 0.01 below eval/results/baseline-real.json,
+      # overall or for any edge type, or if the labels no longer resolve.
+      - run: pnpm eval:real
+
+  bench:
+    name: Reduced benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Synthetic 1,500-commit repo: incremental and query targets, RSS ceiling
+      # versus bench/results/synthetic.json.
+      - run: pnpm bench:ci
