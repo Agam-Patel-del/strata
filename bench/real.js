@@ -9,11 +9,14 @@
 // commits/s, peak RSS (kernel high-water mark, includes parse worker threads), DB size
 // relative to the repository's object store, an incremental index of the last 100
 // first-parent commits, and query latency (p50/p95) over a sample of symbols at HEAD.
+// The incremental index runs in a fresh process, as a later `strata index` does;
+// peak RSS is the larger of the two processes'.
 // --write stores the report in bench/results/<name>.json as the baseline.
 
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
+  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -48,6 +51,22 @@ import { git, pinnedRepos, prepareRepo } from "./repos.js";
 const benchDir = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(benchDir, "..");
 const resultsDir = join(benchDir, "results");
+
+/**
+ * This process's peak RSS in MB. On Linux, VmHWM: getrusage's maxrss survives
+ * fork and exec, so a child spawned by a large process would report its parent's
+ * RSS at spawn time.
+ */
+function peakRssMb() {
+  try {
+    const status = readFileSync("/proc/self/status", "utf8");
+    const match = /^VmHWM:\s+(\d+) kB/m.exec(status);
+    if (match) return Number(match[1]) / 1024;
+  } catch {
+    // Not Linux.
+  }
+  return process.resourceUsage().maxRSS / 1024;
+}
 
 /** @param {string} dir */
 function dirSize(dir) {
@@ -155,15 +174,35 @@ async function benchRepo(repo) {
   const full = await fullPipeline(db, repoDir, config);
   const fullMs = performance.now() - fullStart;
 
-  // Incremental: the last 100 first-parent commits.
+  // Incremental: the last 100 first-parent commits, in a fresh process.
+  db.close();
+  const fullRssMb = peakRssMb();
   git(["update-ref", "--no-deref", "HEAD", repo.sha], repoDir);
   console.error(`[${repo.name}] incremental +100 commits`);
-  const incStart = performance.now();
-  const inc = await fullPipeline(db, repoDir, config);
-  const incMs = performance.now() - incStart;
+  const incChild = spawnSync(
+    process.execPath,
+    [fileURLToPath(import.meta.url), repo.name],
+    {
+      stdio: ["ignore", "pipe", "inherit"],
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        STRATA_BENCH_CHILD: "1",
+        STRATA_BENCH_INCREMENTAL: dbPath,
+      },
+    },
+  );
+  if (incChild.status !== 0) {
+    throw new Error(`incremental run failed with status ${incChild.status}`);
+  }
+  /** @type {{ ms: number, timings: Record<string, number>, history: Awaited<ReturnType<typeof indexRepository>>, maxRssMb: number }} */
+  const inc = JSON.parse(incChild.stdout);
+  const incMs = inc.ms;
+  const reopened = openDatabase(dbPath);
 
   /** @param {string} sql */
-  const count = (sql) => /** @type {{ n: number }} */ (db.prepare(sql).get()).n;
+  const count = (sql) =>
+    /** @type {{ n: number }} */ (reopened.prepare(sql).get()).n;
   const counts = {
     commits: count("SELECT COUNT(*) AS n FROM commits"),
     fileChanges: count("SELECT COUNT(*) AS n FROM file_changes"),
@@ -177,14 +216,14 @@ async function benchRepo(repo) {
     suspects: count("SELECT COUNT(*) AS n FROM suspects"),
     issues: count("SELECT COUNT(*) AS n FROM index_issues"),
   };
-  const issuesByKind = db
+  const issuesByKind = reopened
     .prepare(
       "SELECT stage, kind, COUNT(*) AS n FROM index_issues GROUP BY stage, kind ORDER BY n DESC",
     )
     .all();
-  db.pragma("wal_checkpoint(TRUNCATE)");
-  db.close();
-  const maxRssMb = process.resourceUsage().maxRSS / 1024;
+  reopened.pragma("wal_checkpoint(TRUNCATE)");
+  reopened.close();
+  const maxRssMb = Math.max(fullRssMb, inc.maxRssMb);
 
   // Queries on a read-only connection, as the server uses.
   const ro = openReadOnlyDatabase(dbPath);
@@ -277,8 +316,13 @@ async function benchRepo(repo) {
       commits: inc.history.commitCount,
       ms: Number(incMs.toFixed(1)),
       stagesMs: inc.timings,
+      blobs: inc.history.symbolIndex,
     },
     peakRssMb: Number(maxRssMb.toFixed(1)),
+    peakRssMbByRun: {
+      full: Number(fullRssMb.toFixed(1)),
+      incremental: Number(inc.maxRssMb.toFixed(1)),
+    },
     dbSizeMb: Number((dbBytes / 1024 ** 2).toFixed(1)),
     repoObjectsMb: Number((repoBytes / 1024 ** 2).toFixed(1)),
     dbToRepoRatio: Number((dbBytes / repoBytes).toFixed(2)),
@@ -302,6 +346,26 @@ const selected = names.length
 if (selected.length === 0) {
   console.error(`No pinned repo matches: ${names.join(", ")}`);
   process.exit(2);
+}
+const incrementalDb = process.env.STRATA_BENCH_INCREMENTAL;
+if (incrementalDb && selected.length === 1) {
+  // Child for the incremental run: index the repo's HEAD into the existing DB and
+  // report timings and this process's peak RSS on stdout.
+  const repoDir = prepareRepo(selected[0]);
+  const db = openDatabase(incrementalDb);
+  const start = performance.now();
+  const run = await fullPipeline(db, repoDir, parseConfig({}));
+  const ms = Number((performance.now() - start).toFixed(1));
+  db.close();
+  console.log(
+    JSON.stringify({
+      ms,
+      timings: run.timings,
+      history: run.history,
+      maxRssMb: peakRssMb(),
+    }),
+  );
+  process.exit(0);
 }
 if (selected.length > 1 || !process.env.STRATA_BENCH_CHILD) {
   // One process per repo, so peak RSS is that repo's alone.

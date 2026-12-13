@@ -3,7 +3,7 @@
   "kind": "TypeScript-heavy library",
   "url": "https://github.com/colinhacks/zod.git",
   "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
-  "measuredAt": "2026-12-13T02:32:24.091Z",
+  "measuredAt": "2026-12-13T13:00:30.326Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,16 +17,16 @@
   },
   "full": {
     "commits": 2233,
-    "ms": 87544.5,
-    "commitsPerSec": 25.5,
+    "ms": 93340.3,
+    "commitsPerSec": 23.9,
     "stagesMs": {
-      "historyAndSymbols": 30330,
-      "lineage": 5078.4,
-      "classify": 434.6,
-      "cochange": 906.8,
-      "imports": 362,
-      "szz": 49333.6,
-      "suspects": 1098
+      "historyAndSymbols": 30442.1,
+      "lineage": 7012.1,
+      "classify": 740.7,
+      "cochange": 1620.3,
+      "imports": 370.8,
+      "szz": 51651.9,
+      "suspects": 1500.1
     },
     "blobs": {
       "parsed": 4590,
@@ -34,45 +34,79 @@
       "failed": 0,
       "partial": 391,
       "retried": 0,
-      "interrupted": false
+      "interrupted": false,
+      "memory": {
+        "budgetMb": 1024,
+        "maxWorkers": 8,
+        "initialWorkers": 4,
+        "workersReached": 8,
+        "finalWorkers": 8,
+        "resizes": 2,
+        "overBudgetSamples": 0,
+        "workerCostMb": 200,
+        "peakRssMb": 997.3
+      }
     },
     "szzFixCommits": 726
   },
   "incremental100": {
     "commits": 100,
-    "ms": 5446.9,
+    "ms": 6960.1,
     "stagesMs": {
-      "historyAndSymbols": 2533.3,
-      "lineage": 445.5,
-      "classify": 16.1,
-      "cochange": 72.6,
-      "imports": 107.2,
-      "szz": 1878.2,
-      "suspects": 393.2
+      "historyAndSymbols": 3411.7,
+      "lineage": 649,
+      "classify": 12.1,
+      "cochange": 103.8,
+      "imports": 281.9,
+      "szz": 1931.5,
+      "suspects": 567.6
+    },
+    "blobs": {
+      "parsed": 311,
+      "skipped": 0,
+      "failed": 0,
+      "partial": 37,
+      "retried": 0,
+      "interrupted": false,
+      "memory": {
+        "budgetMb": 1024,
+        "maxWorkers": 8,
+        "initialWorkers": 4,
+        "workersReached": 8,
+        "finalWorkers": 8,
+        "resizes": 3,
+        "overBudgetSamples": 0,
+        "workerCostMb": 200,
+        "peakRssMb": 740.4
+      }
     }
   },
-  "peakRssMb": 1683.7,
-  "dbSizeMb": 175.7,
+  "peakRssMb": 1124.4,
+  "peakRssMbByRun": {
+    "full": 1124.4,
+    "incremental": 744.3
+  },
+  "dbSizeMb": 299.7,
   "repoObjectsMb": 27.9,
-  "dbToRepoRatio": 6.3,
+  "dbToRepoRatio": 10.75,
   "counts": {
     "commits": 2333,
     "fileChanges": 9936,
     "blobsCached": 5329,
-    "symbols": 14905,
-    "versions": 49338,
-    "lineageEdges": 35878,
+    "symbols": 17175,
+    "versions": 58806,
+    "lineageEdges": 43057,
     "importEdges": 2709,
-    "cochangePairs": 6601,
-    "szzLinks": 3889,
-    "suspects": 17108,
+    "cochangePairs": 7469,
+    "szzLinks": 4058,
+    "suspects": 28611,
     "issues": 3443
   },
   "issuesByKind": [
     {
       "stage": "analysis",
       "kind": "szz_blame_lines_dropped",
-      "n": 2954
+      "n": 2949
     },
     {
       "stage": "symbol-index",
@@ -87,7 +121,7 @@
     {
       "stage": "analysis",
       "kind": "too_many_symbols_for_cochange",
-      "n": 26
+      "n": 31
     },
     {
       "stage": "git-history",
@@ -102,34 +136,34 @@
   ],
   "queryMs": {
     "resolve": {
-      "p50": 0.056,
-      "p95": 0.108,
-      "max": 0.273
+      "p50": 0.061,
+      "p95": 0.133,
+      "max": 0.284
     },
     "historyPage": {
-      "p50": 0.192,
-      "p95": 0.29,
-      "max": 0.869
+      "p50": 0.208,
+      "p95": 0.322,
+      "max": 0.764
     },
     "historyPageBusiest": {
-      "p50": 0.304,
-      "p95": 0.607,
-      "max": 0.854
+      "p50": 0.324,
+      "p95": 0.628,
+      "max": 0.851
     },
     "cochange": {
-      "p50": 0.115,
-      "p95": 0.153,
-      "max": 0.304
+      "p50": 0.119,
+      "p95": 0.18,
+      "max": 0.269
     },
     "suspects": {
-      "p50": 0.091,
-      "p95": 0.118,
-      "max": 0.296
+      "p50": 0.094,
+      "p95": 0.142,
+      "max": 2.333
     },
     "dependencies": {
-      "p50": 0.188,
-      "p95": 0.231,
-      "max": 0.342
+      "p50": 0.194,
+      "p95": 0.25,
+      "max": 0.352
     }
   }
 }

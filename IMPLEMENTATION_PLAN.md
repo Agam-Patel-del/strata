@@ -24,7 +24,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 **Exit check:** Fixture coverage includes unusual filenames and merges; interrupted and uninterrupted runs produce equivalent index data; a representative large-repository run measures memory use against the M1 target.
 
-**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and Vitest. Real temporary-repository tests cover rename detection, newline-containing filenames, incremental indexing, file-limit skipping, and history-rewrite detection. Property tests (fast-check) check that arbitrary byte streams never crash the parser and that generated commits are stored exactly at any chunk boundary. M1's React target (under 500 MB RSS) is **not met**: `pnpm bench:real` measured a 1,564 MB peak on React, dominated by one parse worker per CPU (about 140 MB each).
+**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and Vitest. Real temporary-repository tests cover rename detection, newline-containing filenames, incremental indexing, file-limit skipping, and history-rewrite detection. Property tests (fast-check) check that arbitrary byte streams never crash the parser and that generated commits are stored exactly at any chunk boundary. M1's React target (under 500 MB RSS) is **not met**: `pnpm bench:real` measured 1,564 MB on React, then 1,131 MB after the parse-worker work (Stage 3). The symbol pass now stays under `limits.memoryBudgetMb` (default 1024; React peaked at 999 MB there); the remaining peak is in later stages. One parse worker alone needs 350-600 MB of process RSS (V8 and allocator overhead that freed workers do not return), so 500 MB is not reachable with in-process workers.
 
 ## Stage 3 — Symbol extraction and blob cache (M2)
 
@@ -37,6 +37,8 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 **Exit check:** Extraction tests cover supported symbol forms and malformed/oversized/binary inputs; repeated indexing reuses cached results; a scale run checks worker/WASM memory behavior.
 
 **Verification:** `pnpm run check` passes. Workers have a heap cap (`limits.parseWorkerHeapMb`, default 512); an overflow is recorded as `worker_out_of_memory`. `.ts` files use the TypeScript grammar, other JS/TS files the TSX grammar; interfaces, type aliases, enums and namespaces are symbols. A temporary 50,000-blob run parsed all blobs with no failures or partial results; the second run parsed zero blobs. Sampled process RSS was 64.3 MiB at start, 929.5 MiB peak, and 529.2 MiB at completion. Workers were recycled every 5,000 parses, but the process-wide RSS measurement does not isolate WASM memory, so the no-WASM-growth acceptance criterion remains unconfirmed.
+
+Worker memory (Phase F): each worker's young generation is capped at 16 MB (V8 gave it 64 MB); symbol token streams are slices of one leaf list per file instead of four subtree walks per symbol (extraction about 2x faster, worker heap about halved, output byte-identical on 26,851 real blobs, so `EXTRACTOR_VERSION` is unchanged); workers receive transferred blob bytes and return compressed cache rows; and the pool is sized to `limits.memoryBudgetMb` (starts at what fits at 200 MB per worker, grows while measured RSS leaves room). A probe of a single worker on 3,000 React blobs kept WASM memory at its initial 32 MB (largest blob 322 KB). Peak RSS in `pnpm bench:real`: ky 1,291 to 689 MB, express 897 to 766 MB, zod 1,684 to 1,124 MB, React 1,564 to 1,131 MB.
 
 ## Stage 4 — Symbol identity and lineage (M3)
 

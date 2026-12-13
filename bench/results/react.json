@@ -3,7 +3,7 @@
   "kind": "large framework monorepo",
   "url": "https://github.com/facebook/react.git",
   "sha": "bd1b10d8245dafb4aa78bd459ea546464fd0faa0",
-  "measuredAt": "2026-12-13T03:33:07.567Z",
+  "measuredAt": "2026-12-13T14:04:11.591Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,67 +17,101 @@
   },
   "full": {
     "commits": 14995,
-    "ms": 1774670.7,
-    "commitsPerSec": 8.4,
+    "ms": 1918618.5,
+    "commitsPerSec": 7.8,
     "stagesMs": {
-      "historyAndSymbols": 347006.1,
-      "lineage": 45164.4,
-      "classify": 3089.5,
-      "cochange": 15556.6,
-      "imports": 4510.9,
-      "szz": 1347451.2,
-      "suspects": 11878.3
+      "historyAndSymbols": 321963.4,
+      "lineage": 57339.2,
+      "classify": 5017.6,
+      "cochange": 19889.2,
+      "imports": 4924.2,
+      "szz": 1490136.9,
+      "suspects": 19233
     },
     "blobs": {
-      "parsed": 54155,
+      "parsed": 54177,
       "skipped": 0,
       "failed": 0,
-      "partial": 9893,
+      "partial": 9871,
       "retried": 0,
-      "interrupted": false
+      "interrupted": false,
+      "memory": {
+        "budgetMb": 1024,
+        "maxWorkers": 8,
+        "initialWorkers": 3,
+        "workersReached": 8,
+        "finalWorkers": 8,
+        "resizes": 3,
+        "overBudgetSamples": 0,
+        "workerCostMb": 200,
+        "peakRssMb": 998.5
+      }
     },
     "szzFixCommits": 4058
   },
   "incremental100": {
     "commits": 100,
-    "ms": 23629.1,
+    "ms": 29673.6,
     "stagesMs": {
-      "historyAndSymbols": 3884.7,
-      "lineage": 834,
-      "classify": 19.8,
-      "cochange": 445.6,
-      "imports": 164.7,
-      "szz": 12647.9,
-      "suspects": 5631.8
+      "historyAndSymbols": 6808.9,
+      "lineage": 1793.7,
+      "classify": 73.8,
+      "cochange": 832.9,
+      "imports": 520.1,
+      "szz": 11547,
+      "suspects": 8093.8
+    },
+    "blobs": {
+      "parsed": 371,
+      "skipped": 0,
+      "failed": 0,
+      "partial": 141,
+      "retried": 0,
+      "interrupted": false,
+      "memory": {
+        "budgetMb": 1024,
+        "maxWorkers": 8,
+        "initialWorkers": 4,
+        "workersReached": 8,
+        "finalWorkers": 8,
+        "resizes": 3,
+        "overBudgetSamples": 0,
+        "workerCostMb": 200,
+        "peakRssMb": 701.9
+      }
     }
   },
-  "peakRssMb": 1563.6,
-  "dbSizeMb": 1395.2,
+  "peakRssMb": 1131,
+  "peakRssMbByRun": {
+    "full": 1131,
+    "incremental": 702.7
+  },
+  "dbSizeMb": 1860.4,
   "repoObjectsMb": 1159.4,
-  "dbToRepoRatio": 1.2,
+  "dbToRepoRatio": 1.6,
   "counts": {
     "commits": 15095,
     "fileChanges": 99959,
     "blobsCached": 64560,
-    "symbols": 112088,
-    "versions": 335482,
-    "lineageEdges": 236772,
+    "symbols": 115543,
+    "versions": 345129,
+    "lineageEdges": 242999,
     "importEdges": 11210,
-    "cochangePairs": 85765,
-    "szzLinks": 45923,
-    "suspects": 167392,
-    "issues": 20231
+    "cochangePairs": 88507,
+    "szzLinks": 47106,
+    "suspects": 267144,
+    "issues": 20076
   },
   "issuesByKind": [
     {
       "stage": "symbol-index",
       "kind": "parse_partial",
-      "n": 10034
+      "n": 10012
     },
     {
       "stage": "analysis",
       "kind": "szz_blame_lines_dropped",
-      "n": 6470
+      "n": 6322
     },
     {
       "stage": "lineage",
@@ -87,17 +121,12 @@
     {
       "stage": "analysis",
       "kind": "too_many_symbols_for_cochange",
-      "n": 311
+      "n": 327
     },
     {
       "stage": "git-history",
       "kind": "too_many_files",
       "n": 21
-    },
-    {
-      "stage": "analysis",
-      "kind": "szz_git_error",
-      "n": 1
     },
     {
       "stage": "lineage",
@@ -107,34 +136,34 @@
   ],
   "queryMs": {
     "resolve": {
-      "p50": 0.08,
-      "p95": 0.177,
-      "max": 0.327
+      "p50": 0.087,
+      "p95": 0.229,
+      "max": 0.604
     },
     "historyPage": {
-      "p50": 0.185,
-      "p95": 0.383,
-      "max": 1.282
+      "p50": 0.311,
+      "p95": 0.808,
+      "max": 132.808
     },
     "historyPageBusiest": {
-      "p50": 1.388,
-      "p95": 2.279,
-      "max": 4.803
+      "p50": 1.378,
+      "p95": 3.152,
+      "max": 6.055
     },
     "cochange": {
-      "p50": 0.115,
-      "p95": 0.202,
-      "max": 0.549
+      "p50": 0.124,
+      "p95": 0.328,
+      "max": 1.57
     },
     "suspects": {
-      "p50": 0.072,
-      "p95": 0.142,
-      "max": 0.371
+      "p50": 0.085,
+      "p95": 0.263,
+      "max": 0.785
     },
     "dependencies": {
-      "p50": 0.28,
-      "p95": 0.569,
-      "max": 1.058
+      "p50": 0.29,
+      "p95": 0.607,
+      "max": 1.061
     }
   }
 }
