@@ -273,7 +273,7 @@ export function* buildLineageSteps(db, config, options = {}) {
   `);
   const selectBlobSkipIssue = db.prepare(`
     SELECT kind
-    FROM index_issues
+    FROM index_issues INDEXED BY idx_issues_blob
     WHERE blob_oid = ? AND stage = 'symbol-index'
     ORDER BY id DESC
     LIMIT 1
@@ -318,11 +318,14 @@ export function* buildLineageSteps(db, config, options = {}) {
   const deleteState = db.prepare(`
     DELETE FROM lineage_state WHERE symbol_id = ?
   `);
+  // The duplicate check is pinned to its index: statistics gathered while the table
+  // was tiny make the planner scan instead, which is quadratic for a commit that
+  // records an issue per file (a skipped 100,000-file commit).
   const insertIssue = db.prepare(`
     INSERT INTO index_issues (commit_oid, path, blob_oid, stage, kind, detail)
     SELECT ?, ?, ?, 'lineage', ?, ?
     WHERE NOT EXISTS (
-      SELECT 1 FROM index_issues
+      SELECT 1 FROM index_issues INDEXED BY idx_issues_path
       WHERE commit_oid IS ? AND path IS ? AND blob_oid IS ?
         AND stage = 'lineage' AND kind = ? AND detail = ?
     )

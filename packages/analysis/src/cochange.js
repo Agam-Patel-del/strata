@@ -60,7 +60,8 @@ function computeCochangeConfigHash(config) {
         recencyHalfLifeDays: config.cochange.recencyHalfLifeDays,
         minSupport: config.cochange.minSupport,
         // 2: decayed support stored as a log2 sum against a fixed anchor.
-        decayFormula: 2,
+        // 3: sums are a left fold in commit order (bit-identical for any run split).
+        decayFormula: 3,
       }),
     )
     .digest("hex");
@@ -184,19 +185,26 @@ export function* mineCochangeSteps(db, config, options = {}) {
     ON CONFLICT(item_id, level) DO UPDATE SET
       commit_count = cochange_counts.commit_count + excluded.commit_count
   `);
+  // Pair totals are a left fold over commits in history order: a pair's buffered
+  // value starts from its stored totals and each commit's term is added in turn, then
+  // written back whole. Floating-point addition is not associative, so summing a batch
+  // first and merging it into the stored value would make the last bits depend on
+  // where runs and batches stopped; the fold gives identical values for any split.
+  const selectPair = db.prepare(
+    "SELECT support, decayed_log2 FROM cochange_pairs WHERE a = ? AND b = ? AND level = ?",
+  );
   const upsertPair = db.prepare(`
     INSERT INTO cochange_pairs (a, b, level, support, decayed_log2)
     VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(a, b, level) DO UPDATE SET
-      support = cochange_pairs.support + excluded.support,
-      decayed_log2 = max(cochange_pairs.decayed_log2, excluded.decayed_log2)
-        + log2(1 + pow(2, -abs(cochange_pairs.decayed_log2 - excluded.decayed_log2)))
+      support = excluded.support,
+      decayed_log2 = excluded.decayed_log2
   `);
   const insertIssue = db.prepare(`
     INSERT INTO index_issues (commit_oid, path, blob_oid, stage, kind, detail)
     SELECT ?, NULL, NULL, 'analysis', 'too_many_symbols_for_cochange', ?
     WHERE NOT EXISTS (
-      SELECT 1 FROM index_issues
+      SELECT 1 FROM index_issues INDEXED BY idx_issues_commit
       WHERE commit_oid = ? AND stage = 'analysis' AND kind = 'too_many_symbols_for_cochange'
     )
   `);
@@ -292,7 +300,22 @@ export function* mineCochangeSteps(db, config, options = {}) {
           existing.support += 1;
           existing.decayed = log2Add(existing.decayed, decay);
         } else {
-          pairBuffer.set(key, { a, b, level, support: 1, decayed: decay });
+          const stored =
+            /** @type {{ support: number, decayed_log2: number }|undefined} */ (
+              selectPair.get(a, b, level)
+            );
+          pairBuffer.set(
+            key,
+            stored
+              ? {
+                  a,
+                  b,
+                  level,
+                  support: stored.support + 1,
+                  decayed: log2Add(stored.decayed_log2, decay),
+                }
+              : { a, b, level, support: 1, decayed: decay },
+          );
         }
       }
     }
@@ -420,7 +443,8 @@ export function* mineCochangeSteps(db, config, options = {}) {
  * pair's weight by a common factor; the table is therefore always rebuilt, as one
  * set-based statement in one transaction (readers never see a partial table). Pair
  * sums store log2(sum of 2^(t/halfLife)), so weight = 2^(decayed_log2 - newest/halfLife)
- * equals the sum of 0.5^((newest - t)/halfLife), identical however runs were split.
+ * equals the sum of 0.5^((newest - t)/halfLife). The sums are folded in commit order,
+ * so they are bit-identical however runs were split (see `upsertPair`).
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
  * @param {number} lastSeq
