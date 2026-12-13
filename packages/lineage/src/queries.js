@@ -452,3 +452,48 @@ export function getLineageStats(db) {
     lastSeq: lastSeqRow ? Number(lastSeqRow.value) : 0,
   };
 }
+
+/**
+ * Index issues that touch a symbol's history, by kind (at most 1,000 counted):
+ * issues on a path it lived at during its lifetime (skipped commits leave no
+ * version row, so this covers them too); cross-file lineage limits at the commit
+ * where it appeared or disappeared, where a missed move would split its
+ * history.
+ * @param {import("better-sqlite3").Database} db
+ * @param {{ id: number, first_commit_seq: number, last_commit_seq: number|null }} symbol
+ * @returns {{ count: number, kinds: Array<{ kind: string, count: number }> }}
+ */
+export function getSymbolIssueSummary(db, symbol) {
+  const kinds = /** @type {Array<{ kind: string, count: number }>} */ (
+    db
+      .prepare(
+        `
+        SELECT kind, COUNT(*) AS count FROM (
+          SELECT ii.kind
+          FROM index_issues ii
+          JOIN commits c ON c.oid = ii.commit_oid
+          WHERE ii.path IN (
+              SELECT DISTINCT path FROM symbol_versions WHERE symbol_id = @id
+            )
+            AND c.seq >= @first
+            AND (@last IS NULL OR c.seq <= @last)
+          UNION ALL
+          SELECT ii.kind
+          FROM index_issues ii
+          JOIN commits c ON c.oid = ii.commit_oid
+          WHERE ii.path = '(cross-file)'
+            AND (c.seq = @first OR c.seq = @last)
+          LIMIT 1000
+        )
+        GROUP BY kind
+        ORDER BY count DESC, kind ASC
+        `,
+      )
+      .all({
+        id: symbol.id,
+        first: symbol.first_commit_seq,
+        last: symbol.last_commit_seq,
+      })
+  );
+  return { count: kinds.reduce((sum, k) => sum + k.count, 0), kinds };
+}

@@ -18,6 +18,7 @@ import { App } from "../src/App.js";
 import { FileViewerPanel } from "../src/components/FileViewerPanel.js";
 import { TimelinePanel } from "../src/components/TimelinePanel.js";
 import { StatusBadge } from "../src/components/StatusBadge.js";
+import { FileRail } from "../src/components/FileRail.js";
 import { computeLineDiff } from "../src/diff.js";
 import {
   buildCochangeGraphElements,
@@ -170,6 +171,49 @@ describe("web UI virtualization, graph caps, and diff", () => {
     ]);
   });
 
+  it("lists files with the open one expanded to its symbols, and offers the next page", () => {
+    /** @param {Partial<Parameters<typeof FileRail>[0]>} over */
+    const render = (over) =>
+      renderToStaticMarkup(
+        React.createElement(FileRail, {
+          files: [
+            { path: "src/a.js", symbolCount: 2 },
+            { path: "src/b.js", symbolCount: 1 },
+          ],
+          hasMore: true,
+          loadingMore: false,
+          filter: "",
+          openPath: "src/b.js",
+          openSymbols: [
+            {
+              symbolId: 7,
+              qualifiedName: "beta",
+              kind: "function",
+              startLine: 3,
+            },
+          ],
+          selectedSymbolId: 7,
+          onFilterChange: () => {},
+          onOpenFile: () => {},
+          onSelectSymbol: () => {},
+          onLoadMore: () => {},
+          ...over,
+        }),
+      );
+    const html = render({});
+    expect(html).toContain("src/a.js");
+    expect(html).toContain("src/b.js");
+    // Only the open file lists its symbols.
+    expect(html.match(/rail-item /g)?.length).toBe(1);
+    expect(html).toContain("beta");
+    expect(html).toContain("rail-item selected");
+    expect(html).toContain("Load more files");
+    expect(render({ hasMore: false })).not.toContain("Load more files");
+    expect(render({ files: [], filter: "zzz" })).toContain(
+      "No indexed files match.",
+    );
+  });
+
   it("renders partial-data badge when partial or index issues are present", () => {
     const okHtml = renderToStaticMarkup(
       React.createElement(StatusBadge, { partial: false, issueCount: 0 }),
@@ -186,6 +230,29 @@ describe("web UI virtualization, graph caps, and diff", () => {
     expect(partialHtml).toContain("Partial data");
     expect(partialHtml).toContain("3 index issue(s)");
     expect(partialHtml).toContain("truncated");
+
+    const symbolHtml = renderToStaticMarkup(
+      React.createElement(StatusBadge, {
+        partial: true,
+        issueCount: 2,
+        issueKinds: [{ kind: "skipped_commit_stale_state", count: 2 }],
+        behind: 40,
+        scope: "symbol",
+      }),
+    );
+    expect(symbolHtml).toContain("2 issue(s) in this history");
+    expect(symbolHtml).toContain("analysis 40 commit(s) behind");
+    expect(symbolHtml).toContain("skipped_commit_stale_state: 2");
+
+    const behindOnly = renderToStaticMarkup(
+      React.createElement(StatusBadge, { partial: false, behind: 3 }),
+    );
+    expect(behindOnly).toContain("Partial data (analysis 3 commit(s) behind)");
+    expect(
+      renderToStaticMarkup(
+        React.createElement(StatusBadge, { partial: false, scope: "symbol" }),
+      ),
+    ).toContain("Complete history");
   });
 
   it("renders end-to-end symbol history, diff, evidence, suspects, and graphs from live API data", async () => {

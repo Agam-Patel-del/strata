@@ -6,6 +6,7 @@ import {
   fetchCommits,
   fetchDependencies,
   fetchFileContent,
+  fetchFiles,
   fetchStatus,
   fetchSuspects,
   fetchSymbolDiff,
@@ -18,6 +19,7 @@ import { CommandPalette } from "./components/CommandPalette.js";
 import { DependencyExplorerPanel } from "./components/DependencyExplorerPanel.js";
 import { DiffPanel } from "./components/DiffPanel.js";
 import { EvidencePanel } from "./components/EvidencePanel.js";
+import { FileRail } from "./components/FileRail.js";
 import { FileViewerPanel } from "./components/FileViewerPanel.js";
 import { StatusBadge } from "./components/StatusBadge.js";
 import { StatusPanel } from "./components/StatusPanel.js";
@@ -31,6 +33,21 @@ import {
 } from "./styles/themes.js";
 
 const h = React.createElement;
+
+/** Files per rail page from `/api/files`. */
+const RAIL_PAGE_SIZE = 200;
+
+/**
+ * The distinct files of a symbol list, in order, with their symbol counts (the
+ * rail's contents when the app is rendered from preloaded data).
+ * @param {Array<{ path: string }>} symbols
+ */
+function filesOfSymbols(symbols) {
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const s of symbols) counts.set(s.path, (counts.get(s.path) ?? 0) + 1);
+  return [...counts].map(([path, symbolCount]) => ({ path, symbolCount }));
+}
 
 /**
  * Main Strata 3-pane investigation workbench following DESIGN.md.
@@ -71,6 +88,16 @@ export function App(props) {
       initialData?.indexedSymbols ?? []
     ),
   );
+
+  const [railFiles, setRailFiles] = useState(
+    /** @type {{ items: Array<{ path: string, symbolCount: number }>, nextCursor: string|null }} */ (
+      initialData?.railFiles ?? {
+        items: filesOfSymbols(initialData?.indexedSymbols ?? []),
+        nextCursor: null,
+      }
+    ),
+  );
+  const [railLoadingMore, setRailLoadingMore] = useState(false);
 
   const [pathInput, setPathInput] = useState(initialData?.pathInput ?? "");
   const [lineInput, setLineInput] = useState(
@@ -353,30 +380,51 @@ export function App(props) {
     void loadSymbolByLocation(pathInput.trim(), line);
   };
 
-  const groupedSymbols = useMemo(() => {
-    const q = railFilter.trim().toLowerCase();
-    const filtered = q
-      ? indexedSymbols.filter(
-          (s) =>
-            s.path.toLowerCase().includes(q) ||
-            s.qualifiedName.toLowerCase().includes(q),
-        )
-      : indexedSymbols;
-    /** @type {Array<[string, typeof filtered]>} */
-    const groups = [];
-    /** @type {Map<string, typeof filtered>} */
-    const byPath = new Map();
-    for (const s of filtered) {
-      let arr = byPath.get(s.path);
-      if (!arr) {
-        arr = [];
-        byPath.set(s.path, arr);
-        groups.push([s.path, arr]);
-      }
-      arr.push(s);
+  // The rail pages through `/api/files`, filtered on the server; typing waits
+  // briefly so each keystroke does not start a query.
+  useEffect(() => {
+    if (initialData) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      fetchFiles(railFilter, 0, RAIL_PAGE_SIZE)
+        .then((page) => {
+          if (active) {
+            setRailFiles({
+              items: page.items ?? [],
+              nextCursor: page.nextCursor ?? null,
+            });
+          }
+        })
+        .catch((err) => {
+          if (active)
+            setError(err instanceof Error ? err.message : String(err));
+        });
+    }, 200);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [railFilter, initialData]);
+
+  const loadMoreFiles = async () => {
+    if (!railFiles.nextCursor) return;
+    setRailLoadingMore(true);
+    try {
+      const page = await fetchFiles(
+        railFilter,
+        railFiles.nextCursor,
+        RAIL_PAGE_SIZE,
+      );
+      setRailFiles((prev) => ({
+        items: [...prev.items, ...(page.items ?? [])],
+        nextCursor: page.nextCursor ?? null,
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRailLoadingMore(false);
     }
-    return groups;
-  }, [indexedSymbols, railFilter]);
+  };
 
   const suspectOids = useMemo(
     () =>
@@ -395,13 +443,21 @@ export function App(props) {
     return edge ? `${edge.type}: ${edge.reason}` : null;
   }, [selectedVersionId, history]);
 
+  // With a symbol open, the badge reports issues touching its history; the
+  // index-wide count (every parse_partial anywhere) would flag every symbol.
+  const symbolScope = Boolean(history);
   const anyPartial = Boolean(
-    status?.partial ||
-    history?.partial ||
+    (symbolScope ? history?.partial : status?.partial) ||
     depGraph?.partial ||
     diffData?.partial,
   );
-  const totalIssues = (history?.issueCount ?? 0) + (status?.issueCount ?? 0);
+  const totalIssues = symbolScope
+    ? (history?.issueCount ?? 0)
+    : (status?.issueCount ?? 0);
+  const behindCommits = Math.max(
+    0,
+    .../** @type {number[]} */ (Object.values(status?.stagesBehind ?? {})),
+  );
 
   return h(
     "div",
@@ -418,7 +474,10 @@ export function App(props) {
         h(StatusBadge, {
           partial: anyPartial,
           issueCount: totalIssues,
+          issueKinds: symbolScope ? (history?.issueKinds ?? []) : [],
           truncated: Boolean(history?.truncated),
+          behind: behindCommits,
+          scope: symbolScope ? "symbol" : "index",
         }),
       ),
       h(
@@ -461,85 +520,23 @@ export function App(props) {
     h(
       "div",
       { className: "workbench" },
-      h(
-        "aside",
-        { className: "rail", "aria-label": "Indexed symbols" },
-        h(
-          "div",
-          { className: "rail-header" },
-          h(
-            "h2",
-            { className: "panel-heading", style: { margin: 0 } },
-            "Symbols",
-          ),
-          h(
-            "div",
-            { className: "field-group" },
-            h(
-              "label",
-              { className: "field-label", htmlFor: "rail-filter" },
-              "Filter indexed symbols",
-            ),
-            h("input", {
-              id: "rail-filter",
-              className: "input mono",
-              type: "text",
-              value: railFilter,
-              onChange: (/** @type {any} */ e) => setRailFilter(e.target.value),
-            }),
-          ),
-        ),
-        h(
-          "div",
-          { className: "rail-list" },
-          groupedSymbols.length === 0
-            ? h(
-                "p",
-                { className: "muted", style: { padding: "12px" } },
-                "No indexed symbols loaded.",
-              )
-            : groupedSymbols.map(([filePath, list]) =>
-                h(
-                  "div",
-                  { key: filePath },
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "rail-file",
-                      onClick: () => {
-                        setActiveTab("file");
-                        void loadFile(filePath);
-                      },
-                    },
-                    filePath,
-                  ),
-                  list.map((s) =>
-                    h(
-                      "button",
-                      {
-                        key: s.symbolId,
-                        type: "button",
-                        className: `rail-item ${symbol?.symbolId === s.symbolId ? "selected" : ""}`,
-                        onClick: () =>
-                          void loadSymbolByLocation(s.path, s.startLine),
-                      },
-                      h(
-                        "span",
-                        { className: "rail-item-name" },
-                        s.qualifiedName,
-                      ),
-                      h(
-                        "span",
-                        { className: "rail-item-meta" },
-                        `${s.kind} :${s.startLine}`,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-        ),
-      ),
+      h(FileRail, {
+        files: railFiles.items,
+        hasMore: Boolean(railFiles.nextCursor),
+        loadingMore: railLoadingMore,
+        filter: railFilter,
+        openPath: fileData?.path ?? null,
+        openSymbols: fileData?.symbols ?? [],
+        selectedSymbolId: symbol?.symbolId ?? null,
+        onFilterChange: setRailFilter,
+        onOpenFile: (filePath) => {
+          setActiveTab("file");
+          void loadFile(filePath);
+        },
+        onSelectSymbol: (filePath, line) =>
+          void loadSymbolByLocation(filePath, line),
+        onLoadMore: () => void loadMoreFiles(),
+      }),
       h(
         "main",
         { id: "workspace", className: "workspace" },

@@ -6,6 +6,7 @@ import { indexRepository, openDatabase, parseConfig } from "@strata/core";
 import {
   buildLineage,
   getSymbolHistoryPage,
+  getSymbolIssueSummary,
   getSymbolsAtCommit,
   resolveSymbolAtLocation,
 } from "../src/index.js";
@@ -502,5 +503,47 @@ describe("name evidence for rewritten symbols", () => {
     expect(all.some((e) => e.from === "client.js:cloneRetryOptions")).toBe(
       false,
     );
+  });
+});
+
+describe("issues touching a symbol's history", () => {
+  /** @param {import("better-sqlite3").Database} db @param {string} name */
+  const symbolNamed = (db, name) =>
+    /** @type {{ id: number, first_commit_seq: number, last_commit_seq: number|null }} */ (
+      db
+        .prepare(
+          `SELECT s.id, s.first_commit_seq, s.last_commit_seq FROM symbols s
+           WHERE s.id = (SELECT symbol_id FROM symbol_versions WHERE qualified_name = ? LIMIT 1)`,
+        )
+        .get(name)
+    );
+
+  it("counts a cross-file lineage limit where the symbol appeared, not elsewhere", async () => {
+    const { repo, db, builder } = setup("strata-lineage-issues-x-");
+    builder.write("a.js", "export function one() {\n  return 1;\n}\n");
+    builder.commit("c1");
+    builder.write("b.js", "export function two() {\n  return 2;\n}\n");
+    builder.commit("c2");
+    builder.write("c.js", "export function three() {\n  return 3;\n}\n");
+    builder.commit("c3");
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    const two = symbolNamed(db, "two");
+    const c2 = /** @type {{ oid: string }} */ (
+      db
+        .prepare("SELECT oid FROM commits WHERE seq = ?")
+        .get(two.first_commit_seq)
+    ).oid;
+    db.prepare(
+      `INSERT INTO index_issues (commit_oid, path, blob_oid, stage, kind, detail)
+       VALUES (?, '(cross-file)', NULL, 'lineage', 'candidate_limit_exceeded', 'test')`,
+    ).run(c2);
+
+    expect(getSymbolIssueSummary(db, two).kinds).toEqual([
+      { kind: "candidate_limit_exceeded", count: 1 },
+    ]);
+    expect(getSymbolIssueSummary(db, symbolNamed(db, "one")).count).toBe(0);
+    expect(getSymbolIssueSummary(db, symbolNamed(db, "three")).count).toBe(0);
   });
 });

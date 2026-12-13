@@ -11,6 +11,7 @@ import {
 } from "@strata/core";
 import {
   getSymbolHistoryPage,
+  getSymbolIssueSummary,
   getSymbolsAtCommit,
   resolveSymbolAtLocation,
 } from "@strata/lineage";
@@ -564,32 +565,8 @@ export function createApp(options) {
       return;
     }
 
-    // Issues on any path this symbol lived at, during its lifetime: covers
-    // commits with no version row (skipped commits, preserved state). Capped.
-    const issueCount = /** @type {{ count: number }} */ (
-      db
-        .prepare(
-          `
-          SELECT COUNT(*) AS count FROM (
-            SELECT 1
-            FROM index_issues ii
-            JOIN commits c ON c.oid = ii.commit_oid
-            WHERE ii.path IN (
-                SELECT DISTINCT path FROM symbol_versions WHERE symbol_id = ?
-              )
-              AND c.seq >= ?
-              AND (? IS NULL OR c.seq <= ?)
-            LIMIT 1000
-          )
-        `,
-        )
-        .get(
-          symbolId,
-          page.symbol.first_commit_seq,
-          page.symbol.last_commit_seq,
-          page.symbol.last_commit_seq,
-        )
-    ).count;
+    const issues = getSymbolIssueSummary(db, page.symbol);
+    const issueCount = issues.count;
 
     const refactors = getRefactorAttribution(db, symbolId, { limit: 10 });
     const partial =
@@ -608,6 +585,7 @@ export function createApp(options) {
         nextCursor: page.nextCursor,
         hasMore: page.hasMore,
         issueCount,
+        issueKinds: issues.kinds,
         partial,
       },
       "versions",
