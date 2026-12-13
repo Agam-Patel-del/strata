@@ -86,9 +86,11 @@ function indexToCompletion(repo, db) {
 }
 
 /**
- * Start `strata index`, send `signal` after `delayMs`, and wait for the exit.
- * @param {string} repo @param {string} db @param {number} delayMs @param {NodeJS.Signals} signal
- * @returns {Promise<{ code: number|null, signal: NodeJS.Signals|null, stdout: string, stderr: string, signalled: boolean }>}
+ * Start `strata index`, send `signal` `delayMs` after indexing has started (no
+ * signal when `delayMs` is null), and wait for the exit. `indexingMs` is the time
+ * from the start of indexing to the exit.
+ * @param {string} repo @param {string} db @param {number|null} delayMs @param {NodeJS.Signals} signal
+ * @returns {Promise<{ code: number|null, signal: NodeJS.Signals|null, stdout: string, stderr: string, signalled: boolean, indexingMs: number }>}
  */
 function runAndSignal(repo, db, delayMs, signal) {
   return new Promise((resolve) => {
@@ -98,20 +100,33 @@ function runAndSignal(repo, db, delayMs, signal) {
     let signalled = false;
     /** @type {NodeJS.Timeout|null} */
     let timer = null;
+    let indexingStartedAt = 0;
     child.stdout.on("data", (d) => (stdout += d));
     // Count the delay from when indexing has started, not from process launch, so
     // it lands inside the run however slow startup is.
     child.stderr.on("data", (d) => {
       stderr += d;
-      if (timer === null && stderr.includes("Indexing ")) {
-        timer = setTimeout(() => {
-          signalled = child.kill(signal);
-        }, delayMs);
+      if (indexingStartedAt === 0 && stderr.includes("Indexing ")) {
+        indexingStartedAt = performance.now();
+        if (delayMs !== null) {
+          timer = setTimeout(() => {
+            signalled = child.kill(signal);
+          }, delayMs);
+        }
       }
     });
     child.on("exit", (code, sig) => {
       if (timer) clearTimeout(timer);
-      resolve({ code, signal: sig, stdout, stderr, signalled });
+      resolve({
+        code,
+        signal: sig,
+        stdout,
+        stderr,
+        signalled,
+        indexingMs: indexingStartedAt
+          ? performance.now() - indexingStartedAt
+          : 0,
+      });
     });
   });
 }
@@ -141,26 +156,43 @@ describe("crash and interrupt recovery", () => {
     const work = mkdtempSync(join(tmpdir(), "strata-crash-db-"));
     cleanups.push(work);
 
-    const started = performance.now();
-    indexToCompletion(repo, join(work, "reference.db"));
-    const fullMs = performance.now() - started;
+    // Time the reference run from the start of indexing, as the kill delays are,
+    // so process startup (slow under load) does not push every kill past the end.
+    const reference = await runAndSignal(
+      repo,
+      join(work, "reference.db"),
+      null,
+      "SIGKILL",
+    );
+    expect(reference.code, reference.stderr).toBe(0);
+    const fullMs = reference.indexingMs;
     const expected = dump(join(work, "reference.db"));
 
     const seed = Number(process.env.STRATA_CRASH_SEED ?? Date.now() % 100_000);
     const random = prng(seed);
     const db = join(work, "crashed.db");
     let kills = 0;
+    let budgetMs = fullMs;
     // Kill repeatedly at random points of the (remaining) run, then let it finish.
-    for (let attempt = 0; attempt < 6; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const result = await runAndSignal(
         repo,
         db,
-        // The first kill lands in the first half of a full run; later ones anywhere.
-        random() * (attempt === 0 ? fullMs / 2 : fullMs),
+        // The first kill lands in the first half of a run; later ones anywhere.
+        random() * (kills === 0 ? budgetMs / 2 : budgetMs),
         "SIGKILL",
       );
-      if (result.signal === "SIGKILL") kills += 1;
-      else expect(result.code, `seed ${seed}: ${result.stderr}`).toBe(0);
+      if (result.signal === "SIGKILL") {
+        kills += 1;
+        continue;
+      }
+      expect(result.code, `seed ${seed}: ${result.stderr}`).toBe(0);
+      if (kills > 0) break; // killed at least once, then resumed to the end
+      // This run was faster than the delay (timing varies under load). Start over
+      // from an empty index, with delays bounded by the time just measured.
+      budgetMs = Math.min(budgetMs, result.indexingMs);
+      for (const suffix of ["", "-wal", "-shm"])
+        rmSync(db + suffix, { force: true });
     }
     indexToCompletion(repo, db);
 
