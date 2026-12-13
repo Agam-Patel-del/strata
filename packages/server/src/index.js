@@ -68,9 +68,60 @@ const diffQuerySchema = z.object({
   fromVersion: z.coerce.number().int().min(0).optional(),
   toVersion: z.coerce.number().int().positive(),
 });
-const symbolsListQuerySchema = paginationSchema.extend({
+/** Keyset cursor: an opaque nextCursor value; absent or "0" is the first page. */
+const keysetQuerySchema = z.object({
+  cursor: z.string().max(2000).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
+});
+const symbolsListQuerySchema = keysetQuerySchema.extend({
   q: z.string().max(200).optional(),
 });
+/** Commits are paged after a `seq`; seqs start at 1, so cursor 0 is the first page. */
+const commitsQuerySchema = z.object({
+  cursor: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
+});
+
+/**
+ * Encode the sort key of the last row of a page as an opaque cursor.
+ * @param {unknown[]} key
+ */
+export function encodeKeysetCursor(key) {
+  return Buffer.from(JSON.stringify(key), "utf8").toString("base64url");
+}
+
+/**
+ * Decode a cursor made by `encodeKeysetCursor`; null for the first page. Throws on a
+ * cursor that is not one, or whose key does not match `shape` ("s" string, "n" integer).
+ * @param {string|undefined} cursor
+ * @param {Array<"s"|"n">} shape
+ * @returns {Array<string|number>|null}
+ */
+export function decodeKeysetCursor(cursor, shape) {
+  if (cursor === undefined || cursor === "" || cursor === "0") return null;
+  let key;
+  try {
+    key = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+  } catch {
+    throw new Error("cursor must be a nextCursor value");
+  }
+  const ok =
+    Array.isArray(key) &&
+    key.length === shape.length &&
+    key.every((v, i) =>
+      shape[i] === "s" ? typeof v === "string" : Number.isSafeInteger(v),
+    );
+  if (!ok) throw new Error("cursor must be a nextCursor value");
+  return key;
+}
+
+/**
+ * A `LIKE` pattern matching `text` as a literal substring (with `ESCAPE '\\'`).
+ * @param {string} text
+ */
+export function likeSubstring(text) {
+  return `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
 const fileQuerySchema = z.object({
   path: z.string().min(1).max(500),
   commit: z
@@ -236,8 +287,17 @@ export function createApp(options) {
     }
 
     const { cursor, limit, q } = parsed.data;
-    const term = q ? `%${q.trim()}%` : null;
-    // A substring search cannot use an index; step it under the time budget.
+    let after;
+    try {
+      after = decodeKeysetCursor(cursor, ["s", "n", "n"]);
+    } catch (err) {
+      res.status(400).json({ error: /** @type {Error} */ (err).message });
+      return;
+    }
+    const term = q?.trim() ? likeSubstring(q.trim()) : null;
+    // Keyset on (path, start_line, symbol_id): every page seeks to its start on
+    // idx_lineage_state_path. A substring search cannot use an index; step it under
+    // the time budget.
     const scan =
       /** @type {{ rows: Array<{ symbol_id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number }>, partial: boolean }} */ (
         collectWithBudget(
@@ -245,12 +305,22 @@ export function createApp(options) {
             `
             SELECT symbol_id, path, qualified_name, kind, start_line, end_line
             FROM lineage_state
-            WHERE (? IS NULL OR path LIKE ? OR qualified_name LIKE ?)
+            WHERE path >= ? AND (path, start_line, symbol_id) > (?, ?, ?)
+              AND (? IS NULL OR path LIKE ? ESCAPE '\\' OR qualified_name LIKE ? ESCAPE '\\')
             ORDER BY path ASC, start_line ASC, symbol_id ASC
-            LIMIT ? OFFSET ?
+            LIMIT ?
           `,
           ),
-          [term, term, term, limit + 1, cursor],
+          [
+            after?.[0] ?? "",
+            after?.[0] ?? "",
+            after?.[1] ?? -1,
+            after?.[2] ?? -1,
+            term,
+            term,
+            term,
+            limit + 1,
+          ],
           { maxRows: limit + 1, budget: createQueryBudget(queryBudgetMs) },
         )
       );
@@ -265,14 +335,20 @@ export function createApp(options) {
       startLine: r.start_line,
       endLine: r.end_line,
     }));
-    const nextCursor = hasMore ? String(cursor + items.length) : null;
+    const last = items.at(-1);
+    // A budget stop may return no rows; continue from where the scan got to.
+    const nextCursor = hasMore
+      ? last
+        ? encodeKeysetCursor([last.path, last.startLine, last.symbolId])
+        : (cursor ?? "0")
+      : null;
     const partial = scan.partial || Date.now() - start > queryBudgetMs;
 
     sendBoundedJson(
       res,
       {
         items,
-        cursor: String(cursor),
+        cursor: cursor ?? "0",
         nextCursor,
         hasMore,
         partial,
@@ -295,8 +371,15 @@ export function createApp(options) {
     }
 
     const { cursor, limit, q } = parsed.data;
-    const term = q ? `%${q.trim()}%` : null;
-    // Grouped in path order straight off idx_lineage_state_path, so rows stream
+    let after;
+    try {
+      after = decodeKeysetCursor(cursor, ["s"]);
+    } catch (err) {
+      res.status(400).json({ error: /** @type {Error} */ (err).message });
+      return;
+    }
+    const term = q?.trim() ? likeSubstring(q.trim()) : null;
+    // Keyset on path. Grouped in path order straight off idx_lineage_state_path, so rows stream
     // and the scan can stop at the budget.
     const scan =
       /** @type {{ rows: Array<{ path: string, symbol_count: number }>, partial: boolean }} */ (
@@ -305,13 +388,13 @@ export function createApp(options) {
             `
           SELECT path, COUNT(*) AS symbol_count
           FROM lineage_state
-          WHERE (? IS NULL OR path LIKE ?)
+          WHERE path > ? AND (? IS NULL OR path LIKE ? ESCAPE '\\')
           GROUP BY path
           ORDER BY path ASC
-          LIMIT ? OFFSET ?
+          LIMIT ?
         `,
           ),
-          [term, term, limit + 1, cursor],
+          [after?.[0] ?? "", term, term, limit + 1],
           { maxRows: limit + 1, budget: createQueryBudget(queryBudgetMs) },
         )
       );
@@ -322,14 +405,19 @@ export function createApp(options) {
       path: r.path,
       symbolCount: r.symbol_count,
     }));
-    const nextCursor = hasMore ? String(cursor + items.length) : null;
+    const lastFile = items.at(-1);
+    const nextCursor = hasMore
+      ? lastFile
+        ? encodeKeysetCursor([lastFile.path])
+        : (cursor ?? "0")
+      : null;
     const partial = scan.partial || Date.now() - start > queryBudgetMs;
 
     sendBoundedJson(
       res,
       {
         items,
-        cursor: String(cursor),
+        cursor: cursor ?? "0",
         nextCursor,
         hasMore,
         partial,
@@ -783,7 +871,7 @@ export function createApp(options) {
   // GET /api/commits?cursor=&limit=
   app.get("/api/commits", (req, res) => {
     const start = Date.now();
-    const parsed = paginationSchema.safeParse(req.query);
+    const parsed = commitsQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       res.status(400).json({
         error: "Invalid commits pagination parameters",
@@ -800,16 +888,18 @@ export function createApp(options) {
             `
             SELECT oid, seq, author_name, authored_at, message, file_count, skipped_reason
             FROM commits
+            WHERE seq > ?
             ORDER BY seq ASC
-            LIMIT ? OFFSET ?
+            LIMIT ?
           `,
           )
-          .all(limit + 1, cursor)
+          .all(cursor, limit + 1)
       );
 
     const hasMore = rows.length > limit;
     const items = hasMore ? rows.slice(0, limit) : rows;
-    const nextCursor = hasMore ? String(cursor + items.length) : null;
+    // Keyset on seq: the cursor is the last returned commit's seq.
+    const nextCursor = hasMore ? String(items[items.length - 1].seq) : null;
     const partial = Date.now() - start > queryBudgetMs;
 
     sendBoundedJson(

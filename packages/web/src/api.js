@@ -92,7 +92,7 @@ export function fetchStatus() {
 
 /**
  * @param {string} [q]
- * @param {number} [cursor]
+ * @param {string|number} [cursor] a previous page's nextCursor (0 = first page)
  * @param {number} [limit]
  */
 export function fetchSymbols(q = "", cursor = 0, limit = 200) {
@@ -106,7 +106,7 @@ export function fetchSymbols(q = "", cursor = 0, limit = 200) {
 
 /**
  * @param {string} [q]
- * @param {number} [cursor]
+ * @param {string|number} [cursor] a previous page's nextCursor (0 = first page)
  * @param {number} [limit]
  */
 export function fetchFiles(q = "", cursor = 0, limit = 200) {

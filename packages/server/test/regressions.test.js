@@ -200,3 +200,78 @@ describe("errors are JSON (M17)", () => {
     expect((await broken.json()).error).toBe("Internal error");
   });
 });
+
+describe("keyset pagination and literal search (M12)", () => {
+  it("pages symbols, files and commits by key and matches % and _ literally", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-srv-page-"));
+    const dbDir = mkdtempSync(join(tmpdir(), "strata-srv-page-db-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    cleanups.push(() => rmSync(dbDir, { recursive: true, force: true }));
+
+    const builder = new FixtureRepoBuilder(repo);
+    const files = ["a_b.js", "axb.js", "p100%.js", "z.js"];
+    for (const [i, f] of files.entries()) {
+      builder.write(
+        f,
+        `export function f${i}a() {\n  return ${i};\n}\nexport function f${i}b() {\n  return ${i};\n}\n`,
+      );
+      builder.commit(`add ${f}`);
+    }
+    const dbPath = join(dbDir, "index.db");
+    const db = openDatabase(dbPath);
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    db.close();
+
+    const handle = await startServer({ dbPath, repoPath: repo, port: 0 });
+    cleanups.push(() => handle.close());
+    const base = `http://127.0.0.1:${handle.port}`;
+
+    /**
+     * @param {string} path @param {string} key
+     * @returns {Promise<any[]>}
+     */
+    const pageAll = async (path, key) => {
+      /** @type {any[]} */
+      const seen = [];
+      let cursor = "0";
+      for (let guard = 0; guard < 50 && cursor !== null; guard++) {
+        const sep = path.includes("?") ? "&" : "?";
+        const page = await (
+          await fetch(`${base}${path}${sep}limit=1&cursor=${cursor}`)
+        ).json();
+        seen.push(...page[key]);
+        cursor = page.nextCursor;
+      }
+      expect(cursor).toBeNull();
+      return seen;
+    };
+
+    expect((await pageAll("/api/files", "items")).map((f) => f.path)).toEqual(
+      files,
+    );
+    const symbols = await pageAll("/api/symbols", "items");
+    expect(symbols.map((s) => s.qualifiedName)).toEqual(
+      files.flatMap((_, i) => [`f${i}a`, `f${i}b`]),
+    );
+    const commits = await pageAll("/api/commits", "commits");
+    expect(commits.map((c) => c.seq)).toEqual([1, 2, 3, 4]);
+
+    // "_" and "%" are literal, not LIKE wildcards.
+    const underscore = await (await fetch(`${base}/api/files?q=a_b`)).json();
+    expect(underscore.items.map((/** @type {any} */ f) => f.path)).toEqual([
+      "a_b.js",
+    ]);
+    const percent = await (
+      await fetch(`${base}/api/symbols?q=${encodeURIComponent("100%")}`)
+    ).json();
+    expect(percent.items.map((/** @type {any} */ s) => s.path)).toEqual([
+      "p100%.js",
+      "p100%.js",
+    ]);
+
+    expect((await fetch(`${base}/api/files?cursor=bogus`)).status).toBe(400);
+    expect((await fetch(`${base}/api/symbols?cursor=WzFd`)).status).toBe(400);
+  });
+});
