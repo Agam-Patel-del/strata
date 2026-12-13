@@ -211,6 +211,7 @@ export async function runEvaluation(options = {}) {
     );
   const config = parseConfig({});
   const tempRoot = mkdtempSync(join(tmpdir(), "strata-eval-run-"));
+  const verbose = process.argv.includes("--verbose");
 
   const edgeTypes = ["modified", "renamed", "moved", "split", "merged"];
   /** @type {Record<string, { tp: number, fp: number, fn: number }>} */
@@ -332,6 +333,11 @@ export async function runEvaluation(options = {}) {
             repoFn += 1;
             totalFn += 1;
             byType[gt.type].fn += 1;
+            if (verbose) {
+              console.log(
+                `  [${entry.name}] FN ${gt.type} ${gt.from.path} ${gt.from.qualifiedName} -> ${gt.to.path} ${gt.to.qualifiedName}`,
+              );
+            }
           }
 
           const toRow =
@@ -378,6 +384,11 @@ export async function runEvaluation(options = {}) {
             repoFp += 1;
             totalFp += 1;
             if (byType[edge.type]) byType[edge.type].fp += 1;
+            if (verbose) {
+              console.log(
+                `  [${entry.name}] FP ${edge.type} ${edge.from_path} ${edge.from_name} -> ${edge.to_path} ${edge.to_name}`,
+              );
+            }
           }
         }
 
@@ -683,18 +694,102 @@ export async function runAnalysisEvaluation(options = {}) {
   return report;
 }
 
+/** Allowed drop below the stored baseline before `--check` fails. */
+const F1_TOLERANCE = 0.01;
+
+/**
+ * Compare a run with the stored baselines. Returns the list of regressions.
+ * @param {any} lineage
+ * @param {any} analysis
+ */
+export function compareWithBaselines(lineage, analysis) {
+  const m3 = JSON.parse(
+    readFileSync(join(resultsDir, "baseline-m3.json"), "utf8"),
+  );
+  const m4 = JSON.parse(
+    readFileSync(join(resultsDir, "baseline-m4.json"), "utf8"),
+  );
+  /** @type {string[]} */
+  const failures = [];
+  /** @param {string} name @param {number} got @param {number} base @param {number} tol */
+  const atLeast = (name, got, base, tol) => {
+    if (got < base - tol) {
+      failures.push(
+        `${name}: ${got.toFixed(3)} < baseline ${base.toFixed(3)} - ${tol}`,
+      );
+    }
+  };
+  atLeast(
+    "lineage F1",
+    lineage.strata.overall.f1,
+    m3.strata.overall.f1,
+    F1_TOLERANCE,
+  );
+  atLeast(
+    "rename/move F1",
+    lineage.strata.renameMove.f1,
+    m3.strata.renameMove.f1,
+    F1_TOLERANCE,
+  );
+  for (const [type, base] of Object.entries(m3.strata.byType)) {
+    const got = lineage.strata.byType[type];
+    if (
+      got &&
+      /** @type {any} */ (base).tp + /** @type {any} */ (base).fn > 0
+    ) {
+      atLeast(`${type} F1`, got.f1, /** @type {any} */ (base).f1, F1_TOLERANCE);
+    }
+  }
+  if (lineage.strata.nonLinkChecks.violations > 0) {
+    failures.push(
+      `non-link violations: ${lineage.strata.nonLinkChecks.violations}`,
+    );
+  }
+  for (const k of ["top1", "top3", "top5"]) {
+    atLeast(`suspect ${k}`, analysis.hitRate[k], m4.hitRate[k], 0);
+  }
+  atLeast(
+    "classification accuracy",
+    analysis.classification.accuracy,
+    m4.classification.accuracy,
+    0,
+  );
+  const inv = analysis.invariants;
+  if (inv.suspectsLabeledSuspect !== inv.totalSuspectRows) {
+    failures.push("every suspect row must be labeled 'suspect'");
+  }
+  if (inv.suspectsWithEvidence !== inv.totalSuspectRows) {
+    failures.push("every suspect row must carry evidence");
+  }
+  if (inv.decoyRank1Violations > 0) {
+    failures.push(`decoy ranked first: ${inv.decoyRank1Violations}`);
+  }
+  return failures;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const args = new Set(process.argv.slice(2));
   if (args.has("--write-ground-truth")) {
     writePinnedGroundTruth();
   }
-  const writeResult = args.has("--write-result") || !args.has("--no-write");
-  await runEvaluation({
+  const check = args.has("--check");
+  const writeResult =
+    !check && (args.has("--write-result") || !args.has("--no-write"));
+  const lineage = await runEvaluation({
     writeResult,
     printTable: true,
   });
-  await runAnalysisEvaluation({
+  const analysis = await runAnalysisEvaluation({
     writeResult,
     printTable: true,
   });
+  if (check) {
+    const failures = compareWithBaselines(lineage, analysis);
+    if (failures.length > 0) {
+      console.error("Evaluation regressed against the baselines:");
+      for (const f of failures) console.error(`  - ${f}`);
+      process.exit(1);
+    }
+    console.log("Evaluation matches or beats the stored baselines.");
+  }
 }

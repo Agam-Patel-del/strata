@@ -13,9 +13,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
-  existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   rmSync,
   statSync,
@@ -45,27 +43,11 @@ import {
   mineCochange,
   runSzz,
 } from "../packages/analysis/src/index.js";
+import { git, pinnedRepos, prepareRepo } from "./repos.js";
 
 const benchDir = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(benchDir, "..");
-const cacheDir = join(rootDir, ".cache", "bench-repos");
 const resultsDir = join(benchDir, "results");
-
-/**
- * @param {string[]} args
- * @param {string} [cwd]
- */
-function git(args, cwd) {
-  const res = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (res.status !== 0) {
-    throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
-  }
-  return res.stdout.trim();
-}
 
 /** @param {string} dir */
 function dirSize(dir) {
@@ -95,22 +77,6 @@ function latency(values) {
     p95: Number(percentile(values, 0.95).toFixed(3)),
     max: Number(percentile(values, 1).toFixed(3)),
   };
-}
-
-/** @param {{ name: string, url: string, sha: string }} repo */
-function prepareRepo(repo) {
-  const dir = join(cacheDir, `${repo.name}.git`);
-  if (!existsSync(dir)) {
-    mkdirSync(cacheDir, { recursive: true });
-    console.error(`[${repo.name}] cloning ${repo.url} ...`);
-    git(["clone", "--quiet", "--bare", repo.url, dir]);
-  }
-  const has = spawnSync("git", ["cat-file", "-e", `${repo.sha}^{commit}`], {
-    cwd: dir,
-  });
-  if (has.status !== 0) git(["fetch", "--quiet", "origin", repo.sha], dir);
-  git(["update-ref", "--no-deref", "HEAD", repo.sha], dir);
-  return dir;
 }
 
 /**
@@ -314,7 +280,7 @@ const args = process.argv.slice(2);
 const write = args.includes("--write");
 const names = args.filter((a) => !a.startsWith("--"));
 /** @type {{ repos: Array<{ name: string, kind: string, url: string, sha: string }> }} */
-const pinned = JSON.parse(readFileSync(join(benchDir, "repos.json"), "utf8"));
+const pinned = { repos: pinnedRepos() };
 const selected = names.length
   ? pinned.repos.filter((r) => names.includes(r.name))
   : pinned.repos;

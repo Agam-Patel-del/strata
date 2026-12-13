@@ -1,0 +1,296 @@
+{
+  "name": "ky",
+  "sha": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+  "labeledBy": "Labeled by reading each commit's first-parent diff (see eval/real/run.js for the rules).",
+  "scopes": [
+    {
+      "commit": "dddf7ba3888cceebdd7c7063c70935065be2d63b",
+      "paths": ["source/utils/timeout.ts", "source/utils/delay.ts"],
+      "note": "time.ts renamed to timeout.ts; delay extracted to delay.ts and rewritten",
+      "transitions": [
+        {
+          "from": "source/utils/time.ts:9",
+          "to": "source/utils/timeout.ts:9",
+          "type": "moved"
+        },
+        {
+          "from": "source/utils/time.ts:14",
+          "to": "source/utils/timeout.ts:14",
+          "type": "moved"
+        },
+        {
+          "from": "source/utils/time.ts:15",
+          "to": "source/utils/timeout.ts:15",
+          "type": "moved"
+        },
+        {
+          "from": "source/utils/time.ts:27",
+          "to": "source/utils/timeout.ts:27",
+          "type": "moved"
+        },
+        {
+          "from": "source/utils/time.ts:32+1",
+          "to": "source/utils/delay.ts:10",
+          "type": "moved",
+          "note": "delay moved to its own file and rewritten"
+        },
+        {
+          "from": "source/utils/time.ts:32",
+          "to": "source/utils/delay.ts:14",
+          "type": "moved",
+          "note": "its promise executor"
+        }
+      ],
+      "births": ["source/utils/delay.ts:24", "source/utils/delay.ts:29"]
+    },
+    {
+      "commit": "2049affe2ca939f53350fb9b7354c3ff8d2e1c1f",
+      "paths": ["source/utils/time.ts"],
+      "note": "local variable timeoutID renamed to timeoutId",
+      "transitions": [
+        {
+          "from": "source/utils/time.ts:9",
+          "to": "source/utils/time.ts:9",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/time.ts:14",
+          "to": "source/utils/time.ts:14",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/time.ts:15",
+          "to": "source/utils/time.ts:15",
+          "type": "modified",
+          "note": "callback unchanged; only the enclosing variable was renamed; unchanged body; only a positional or parent name changed",
+          "optional": true
+        },
+        {
+          "from": "source/utils/time.ts:28",
+          "to": "source/utils/time.ts:28",
+          "type": "modified"
+        }
+      ],
+      "births": []
+    },
+    {
+      "commit": "a5ed57b1898d5eba75f1b0ffc8752518a75e0f07",
+      "paths": [
+        "source/utils/body.ts",
+        "source/utils/is.ts",
+        "source/utils/merge.ts"
+      ],
+      "note": "Refactor: helpers moved out of Ky.ts into utils; two marker resolvers merged; header merge inlined",
+      "transitions": [
+        {
+          "from": "source/core/Ky.ts:1093",
+          "to": "source/utils/body.ts:15",
+          "type": "moved",
+          "note": "Ky.#cancelBody -> exported cancelBody"
+        },
+        {
+          "from": "source/core/Ky.ts:1099",
+          "to": "source/utils/body.ts:18",
+          "type": "moved"
+        },
+        {
+          "from": "source/utils/body.ts:186",
+          "to": "source/utils/body.ts:200",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/body.ts:203",
+          "to": "source/utils/body.ts:217",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:139",
+          "to": "source/utils/is.ts:17",
+          "type": "moved",
+          "note": "isRequestInstance -> isRequest"
+        },
+        {
+          "from": "source/core/Ky.ts:145",
+          "to": "source/utils/is.ts:23",
+          "type": "moved",
+          "note": "isResponseInstance -> isResponse"
+        },
+        {
+          "from": "source/utils/merge.ts:63",
+          "to": "source/utils/merge.ts:63",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/merge.ts:88",
+          "to": "source/utils/merge.ts:88",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/merge.ts:100",
+          "to": "source/utils/merge.ts:100",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:154",
+          "to": "source/utils/merge.ts:125",
+          "type": "moved",
+          "note": "cloneSearchParametersForInitHook replaced by cloneSearchParameters"
+        },
+        {
+          "from": "source/utils/merge.ts:421",
+          "to": "source/utils/merge.ts:126",
+          "type": "modified",
+          "note": "inline map arrow extracted into the helper"
+        },
+        {
+          "from": "source/utils/merge.ts:194",
+          "to": "source/utils/merge.ts:188",
+          "type": "merged",
+          "note": "mergeHeaderObjects inlined into mergeHeaderContainers"
+        },
+        {
+          "from": "source/utils/merge.ts:167",
+          "to": "source/utils/merge.ts:188",
+          "type": "merged"
+        },
+        {
+          "from": "source/utils/merge.ts:217",
+          "to": "source/utils/merge.ts:218",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/merge.ts:234",
+          "to": "source/utils/merge.ts:238",
+          "type": "merged",
+          "note": "resolveArrayMarkers + resolveObjectMarkers -> resolveItemMarkers"
+        },
+        {
+          "from": "source/utils/merge.ts:247",
+          "to": "source/utils/merge.ts:238",
+          "type": "merged"
+        },
+        {
+          "from": "source/utils/merge.ts:264",
+          "to": "source/utils/merge.ts:256",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/merge.ts:281",
+          "to": "source/utils/merge.ts:273",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/merge.ts:351",
+          "to": "source/utils/merge.ts:340",
+          "type": "modified"
+        },
+        {
+          "from": "source/utils/body.ts:186",
+          "to": "source/utils/body.ts:22",
+          "type": "split",
+          "optional": true,
+          "note": "one-line helper extracted from streamResponse and streamRequest; extract-function counts as a split in the synthetic fixtures"
+        }
+      ],
+      "births": ["source/utils/is.ts:5", "source/utils/is.ts:8"]
+    },
+    {
+      "commit": "3419113b48e034fdcf8fa6bd3be3da7b3d0d758f",
+      "paths": ["source/core/retry-timing.ts"],
+      "note": "Retry-After handling extracted from Ky.#calculateRetryDelay into retry-timing.ts and extended",
+      "transitions": [
+        {
+          "from": "source/core/Ky.ts:504",
+          "to": "source/core/retry-timing.ts:151",
+          "type": "split",
+          "note": "Retry-After delay computation"
+        },
+        {
+          "from": "source/core/Ky.ts:504",
+          "to": "source/core/retry-timing.ts:25",
+          "type": "split",
+          "optional": true,
+          "note": "header lookup grew from 5 lines of the method"
+        }
+      ],
+      "births": [
+        "source/core/retry-timing.ts:51",
+        "source/core/retry-timing.ts:86",
+        "source/core/retry-timing.ts:88"
+      ]
+    },
+    {
+      "commit": "333afbea6bf4689d70795aa0ca10ef50a50d8665",
+      "paths": ["source/core/Ky.ts"],
+      "note": "Code style: protected _members converted to #private",
+      "transitions": [
+        {
+          "from": "source/core/Ky.ts:29",
+          "to": "source/core/Ky.ts:30",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:30",
+          "to": "source/core/Ky.ts:31",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:33",
+          "to": "source/core/Ky.ts:34",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:89",
+          "to": "source/core/Ky.ts:90",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:144",
+          "to": "source/core/Ky.ts:145",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:164",
+          "to": "source/core/Ky.ts:166",
+          "type": "modified"
+        },
+        {
+          "from": "source/core/Ky.ts:264",
+          "to": "source/core/Ky.ts:266",
+          "type": "renamed",
+          "note": "_calculateRetryDelay -> #calculateRetryDelay"
+        },
+        {
+          "from": "source/core/Ky.ts:302",
+          "to": "source/core/Ky.ts:304",
+          "type": "renamed",
+          "note": "_decorateResponse -> #decorateResponse"
+        },
+        {
+          "from": "source/core/Ky.ts:304",
+          "to": "source/core/Ky.ts:306",
+          "type": "modified",
+          "note": "response.json arrow: body edited, own name unchanged"
+        },
+        {
+          "from": "source/core/Ky.ts:310",
+          "to": "source/core/Ky.ts:312",
+          "type": "renamed",
+          "note": "_retry -> #retry"
+        },
+        {
+          "from": "source/core/Ky.ts:340",
+          "to": "source/core/Ky.ts:342",
+          "type": "renamed",
+          "note": "_fetch -> #fetch"
+        },
+        {
+          "from": "source/core/Ky.ts:372",
+          "to": "source/core/Ky.ts:374",
+          "type": "modified"
+        }
+      ],
+      "births": []
+    }
+  ]
+}

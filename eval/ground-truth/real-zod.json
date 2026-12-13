@@ -1,0 +1,265 @@
+{
+  "name": "zod",
+  "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+  "labeledBy": "Labeled by reading each commit's first-parent diff (see eval/real/run.js for the rules).",
+  "scopes": [
+    {
+      "commit": "2258529f59718a2ebd0f0cbbcb11fbf80b9589b6",
+      "paths": ["src/types/base.ts"],
+      "note": "optional/nullable pulled up from 22 subclasses into ZodType",
+      "transitions": [
+        {
+          "from": "src/types/base.ts:49",
+          "to": "src/types/base.ts:49",
+          "type": "modified"
+        },
+        {
+          "from": "src/types/any.ts:11",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/any.ts:12",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/array.ts:26",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/array.ts:28",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/array.ts:73",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/array.ts:75",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/bigint.ts:11",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/bigint.ts:13",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/boolean.ts:11",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/boolean.ts:13",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/date.ts:11",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/date.ts:13",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/enum.ts:21",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/enum.ts:23",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/function.ts:64",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/function.ts:66",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/intersection.ts:17",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/intersection.ts:19",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/lazy.ts:16",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/lazy.ts:18",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/literal.ts:15",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/literal.ts:17",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/null.ts:10",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/null.ts:12",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/number.ts:13",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/number.ts:15",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/object.ts:84",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/object.ts:86",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/promise.ts:19",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/promise.ts:21",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/record.ts:22",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/record.ts:24",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/string.ts:21",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/string.ts:23",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/tuple.ts:24",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/tuple.ts:26",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/undefined.ts:12",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/undefined.ts:14",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/union.ts:16",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/union.ts:18",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/unknown.ts:11",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/unknown.ts:12",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/void.ts:11",
+          "to": "src/types/base.ts:112",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/void.ts:12",
+          "to": "src/types/base.ts:113",
+          "type": "merged"
+        },
+        {
+          "from": "src/types/base.ts:114",
+          "to": "src/types/base.ts:114",
+          "type": "modified",
+          "optional": true,
+          "note": "unchanged body; only a positional or parent name changed"
+        }
+      ],
+      "births": []
+    },
+    {
+      "commit": "6d349343e437e31b27c8d29dc339422359a07bba",
+      "paths": ["src/types/enum.ts"],
+      "note": "getter OptionsArray renamed to OptionsList",
+      "transitions": [
+        {
+          "from": "src/types/enum.ts:26",
+          "to": "src/types/enum.ts:26",
+          "type": "modified"
+        },
+        {
+          "from": "src/types/enum.ts:33",
+          "to": "src/types/enum.ts:33",
+          "type": "renamed"
+        }
+      ],
+      "births": []
+    }
+  ]
+}
