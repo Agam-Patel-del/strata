@@ -1,0 +1,129 @@
+{
+  "name": "ky",
+  "sha": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
+  "labeledBy": null,
+  "sampled": {
+    "by": "eval/real/sample.js",
+    "seed": 1,
+    "count": 10,
+    "candidates": {
+      "renames": 0,
+      "rewrites": 208
+    }
+  },
+  "scopes": [
+    {
+      "commit": "ca20d65497d810fd3fc829accc7f6e7319b3ed81",
+      "paths": [
+        "source/core/Ky.ts"
+      ],
+      "note": "Fix types for TypeScript 4.4 (#384)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "3e72832a33dc591e7704dc9288a25c094aefa45d",
+      "paths": [
+        "source/types/options.ts"
+      ],
+      "note": "Improve documentation for retry and timeout (#404)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "d48ed955bad7e0d1f6d884164e377766104e669a",
+      "paths": [
+        "source/core/Ky.ts",
+        "test/browser.ts"
+      ],
+      "note": "Fix copying response body with 204 status code when using `onDownloadProgress` (#444)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "195e0e2e5f7d19a9714fd1cd13b2b50450ad6e87",
+      "paths": [
+        "source/core/Ky.ts",
+        "test/main.ts"
+      ],
+      "note": "Don't return empty string for `.json()` if `Transfer-Encoding` is `chunked` (#464)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "917ab1207f95c9b450cc48001dee52bc9b11bba6",
+      "paths": [
+        "source/core/Ky.ts",
+        "test/browser.ts",
+        "test/hooks.ts",
+        "test/retry.ts"
+      ],
+      "note": "Fix the `retryCount` option retrying an incorrect amount (#547)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "08f912d44a809876efabd05078d4c250715e48af",
+      "paths": [
+        "source/core/Ky.ts",
+        "source/core/constants.ts",
+        "source/types/options.ts"
+      ],
+      "note": "Fix `exactOptionalPropertyTypes` and compatibility with TypeScript 5.4 (#565)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "585ebcb80545d784b31033e5a70326a0eb202468",
+      "paths": [
+        "test/browser.ts"
+      ],
+      "note": "Fix `onDownloadProgress` test commented out in test/browser.ts (#591)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "0017053ef28ce77e97b743e4619d80b88d35a5ec",
+      "paths": [
+        "source/core/Ky.ts",
+        "source/utils/merge.ts",
+        "test/main.ts"
+      ],
+      "note": "Allow explicitly unsetting hooks on `.extend()` (#599)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "1b8e1ff777e31382165500ae2965d79a4ee4f63d",
+      "paths": [
+        "source/core/Ky.ts",
+        "source/types/ResponsePromise.ts",
+        "test/main.ts"
+      ],
+      "note": "Make `json()` throw on empty responses (#854)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "c5dc4e6a923cbadd6385d01f35a468295b17b23c",
+      "paths": [
+        "source/index.ts",
+        "source/utils/merge.ts",
+        "test/main.ts"
+      ],
+      "note": "Fix `ky.extend()` callback mutations leaking into the parent instance",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    }
+  ]
+}

@@ -1,0 +1,129 @@
+{
+  "name": "zod",
+  "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
+  "labeledBy": null,
+  "sampled": {
+    "by": "eval/real/sample.js",
+    "seed": 1,
+    "count": 10,
+    "candidates": {
+      "renames": 3,
+      "rewrites": 644
+    }
+  },
+  "scopes": [
+    {
+      "commit": "f134223a35c9d20d1dd2ef38370c7bd89a9f8afb",
+      "paths": [
+        "deno/lib/types.ts",
+        "src/types.ts"
+      ],
+      "note": "Add extendZodObject",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "6606b013dc83810fa66f9e611d83a5058313a498",
+      "paths": [
+        "deno/lib/types.ts",
+        "src/types.ts"
+      ],
+      "note": "Roll back all early abort changes",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "eeabcdd0d4011fc08368d20091bfffd98fc4a7e0",
+      "paths": [
+        "deno/lib/__tests__/number.test.ts",
+        "deno/lib/types.ts",
+        "src/__tests__/number.test.ts",
+        "src/types.ts"
+      ],
+      "note": "Implement floatsafe remainer. Closes #816",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "b3b0ecfcb8d2314cf3e6cbd78056c5410650c348",
+      "paths": [
+        "deno/lib/__tests__/catch.test.ts",
+        "deno/lib/types.ts",
+        "src/__tests__/catch.test.ts",
+        "src/types.ts"
+      ],
+      "note": "Only call .catch() method when parsing fails (#1674)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "4e219d6ad9d5e56e20afd7423092f506400a29e4",
+      "paths": [
+        "deno/lib/types.ts",
+        "playground.ts",
+        "src/types.ts"
+      ],
+      "note": "Bump min TS version to 5.0",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "564bf686001e5b432e906940698a166a4337a7c4",
+      "paths": [
+        "packages/zod/src/v4/classic/tests/json-schema.test.ts"
+      ],
+      "note": "Update tests",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "1ba8ddc8a866e07822b2c3693f5cb591ebac0c5d",
+      "paths": [
+        "packages/zod/src/v4/locales/fr-CA.ts",
+        "packages/zod/src/v4/locales/index.ts"
+      ],
+      "note": "Standardize casing for locales",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "7f5a76f0025d00cbfaf51ffc720be5539e0b90ec",
+      "paths": [
+        "packages/zod/src/v4/classic/tests/to-json-schema.test.ts",
+        "packages/zod/src/v4/core/to-json-schema.ts"
+      ],
+      "note": "Use output type for preprocess (#4553)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "f7910528901c05293bad275fffcb54a82e28fcc9",
+      "paths": [
+        "packages/zod/vitest.config.ts",
+        "vitest.config.ts"
+      ],
+      "note": "chore: upgrade vitest to v4 (#5028)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    },
+    {
+      "commit": "33494f3a1ee92687879cebd196a6f3e6734c529a",
+      "paths": [
+        "packages/zod/src/v4/classic/tests/intersection.test.ts"
+      ],
+      "note": "test(v4): count intersection key scans instead of timing them (#6704)",
+      "labeled": false,
+      "transitions": [],
+      "births": []
+    }
+  ]
+}

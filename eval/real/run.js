@@ -3,6 +3,9 @@
 // Lineage evaluation on pinned real repositories.
 //
 //   node eval/real/run.js [--check]            score every eval/ground-truth/real-*.json
+//   node eval/real/run.js --held-out           score the labeled scopes of every
+//                                              eval/ground-truth/heldout-*.json (never a
+//                                              baseline; see eval/real/LABELING.md)
 //   node eval/real/run.js --draft <repo> <commit> [path ...]
 //                                              print Strata's output for one commit as a
 //                                              labeling draft (to be verified by hand)
@@ -60,7 +63,7 @@ const F1_TOLERANCE = 0.01;
 
 /**
  * @typedef {{ from: string, to: string, type: string, optional?: boolean, note?: string }} LabeledTransition
- * @typedef {{ commit: string, paths: string[], note?: string, transitions: LabeledTransition[], births: string[] }} Scope
+ * @typedef {{ commit: string, paths: string[], note?: string, labeled?: boolean, transitions: LabeledTransition[], births: string[] }} Scope
  * @typedef {{ name: string, sha: string, labeledBy: string, scopes: Scope[] }} RealGroundTruth
  */
 
@@ -223,10 +226,23 @@ function gitRenames(repoDir, parent, commit) {
   return renames;
 }
 
+/**
+ * The held-out set (`heldout-*.json`) was sampled by eval/real/sample.js and is
+ * labeled by someone who did not work on the matcher. Only scopes marked
+ * `"labeled": true` are scored. Since its labels are independent, a version Strata
+ * produces that they do not mention is reported as an extra (an edge into it is a
+ * false positive), not as a label error.
+ */
+const heldOut = process.argv.includes("--held-out");
+
 async function score() {
   const files = readdirSync(groundTruthDir)
-    .filter((f) => f.startsWith("real-") && f.endsWith(".json"))
+    .filter(
+      (f) =>
+        f.startsWith(heldOut ? "heldout-" : "real-") && f.endsWith(".json"),
+    )
     .sort();
+  let unlabeledScopes = 0;
   /** @type {Record<string, { tp: number, fp: number, fn: number }>} */
   const byType = Object.fromEntries(
     EDGE_TYPES.map((t) => [t, { tp: 0, fp: 0, fn: 0 }]),
@@ -261,11 +277,16 @@ async function score() {
         `${file}: labeled at ${gt.sha}, but bench/repos.json pins ${pinned?.sha ?? "nothing"}`,
       );
     }
+    const scopes = heldOut
+      ? gt.scopes.filter((scope) => scope.labeled === true)
+      : gt.scopes;
+    unlabeledScopes += gt.scopes.length - scopes.length;
+    if (scopes.length === 0) continue;
     console.error(`[${gt.name}] indexing ...`);
     const { db, repoDir } = await openIndexed(gt.name);
     const resolver = makeResolver(db, repoDir);
-    const repoTotals = { tp: 0, fp: 0, fn: 0, scopes: gt.scopes.length };
-    for (const scope of gt.scopes) {
+    const repoTotals = { tp: 0, fp: 0, fn: 0, scopes: scopes.length };
+    for (const scope of scopes) {
       const tag = `${gt.name}@${scope.commit.slice(0, 10)}`;
       const { versions, edges } = strataScope(db, scope.commit, scope.paths);
       const produced = new Set(
@@ -320,7 +341,11 @@ async function score() {
         }
       }
       for (const v of versions) {
-        if (!labeledTo.has(symKey(v.path, v.qualified_name))) {
+        if (heldOut && !labeledTo.has(symKey(v.path, v.qualified_name))) {
+          misses.push(
+            `${tag}: extra version ${resolver.refFor(scope.commit, v.path, v.qualified_name)} (${v.qualified_name}) not in the labels`,
+          );
+        } else if (!labeledTo.has(symKey(v.path, v.qualified_name))) {
           labelErrors.push(
             `${tag}: produced symbol not labeled: ${resolver.refFor(scope.commit, v.path, v.qualified_name)} (${v.qualified_name})`,
           );
@@ -452,12 +477,19 @@ async function score() {
     repos,
   };
 
+  if (heldOut && repos.length === 0) {
+    console.log(
+      `No labeled held-out scopes yet (${unlabeledScopes} sampled and waiting for labels; see eval/real/LABELING.md).`,
+    );
+    return;
+  }
+
   const fmt = (
     /** @type {{ precision: number, recall: number, f1: number }} */ m,
   ) =>
     `P=${m.precision.toFixed(3)} R=${m.recall.toFixed(3)} F1=${m.f1.toFixed(3)}`;
   console.log(
-    `Real-repo lineage (${report.labeledSymbols} labeled symbols, ${report.scopes} scopes)`,
+    `${heldOut ? "Held-out" : "Real-repo"} lineage (${report.labeledSymbols} labeled symbols, ${report.scopes} scopes${heldOut ? `, ${unlabeledScopes} not yet labeled` : ""})`,
   );
   console.log(
     `  Overall   : ${fmt(report.overall)} (TP=${total.tp}, FP=${total.fp}, FN=${total.fn})`,
@@ -492,6 +524,12 @@ async function score() {
     process.exit(1);
   }
   const args = new Set(process.argv.slice(2));
+  if (heldOut && (args.has("--write") || args.has("--check"))) {
+    console.error(
+      "The held-out set has no baseline: it measures, and is never used to tune or gate.",
+    );
+    process.exit(2);
+  }
   if (args.has("--write")) {
     writeFileSync(baselinePath, JSON.stringify(report, null, 2) + "\n");
   }
