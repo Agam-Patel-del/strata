@@ -45,7 +45,7 @@ Thumbs.db
 !.vscode/settings.json
 .idea/
 
-# Local agent docs and specs (kept locally, excluded from Git)
+# Local agent docs and specs
 STRATA.md
 AGENTS.md
 skills/
