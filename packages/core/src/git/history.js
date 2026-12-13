@@ -169,7 +169,13 @@ function prepareCommitStatements(db) {
     `),
     insertIssue: db.prepare(`
       INSERT INTO index_issues (commit_oid, stage, kind, detail)
-      VALUES (?, 'git-history', 'too_many_files', ?)
+      SELECT ?, 'git-history', 'too_many_files', ?
+      -- A commit can be written again (full-history resume re-emits commits);
+      -- record its issue once.
+      WHERE NOT EXISTS (
+        SELECT 1 FROM index_issues INDEXED BY idx_issues_commit
+        WHERE commit_oid = ? AND stage = 'git-history' AND kind = 'too_many_files'
+      )
     `),
     insertParent: db.prepare(
       `INSERT OR IGNORE INTO commit_parents (commit_oid, parent_oid, ord) VALUES (?, ?, ?)`,
@@ -211,6 +217,7 @@ function writeCommit(stmts, commit, seq, maxFiles) {
     stmts.insertIssue.run(
       commit.oid,
       `Skipped symbol indexing: ${commit.fileChanges.length} files exceeds configured limit ${maxFiles}`,
+      commit.oid,
     );
   }
 

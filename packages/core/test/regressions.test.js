@@ -116,6 +116,46 @@ describe("git log stream decoding (C4)", () => {
   });
 });
 
+describe("history issues (M17)", () => {
+  it("records too_many_files once when a commit is written again", async () => {
+    const repo = createRepo();
+    commitFiles(
+      repo,
+      { "a.js": "1\n", "b.js": "2\n", "c.js": "3\n" },
+      "three files",
+    );
+    const raw = spawnSync(
+      "git",
+      [
+        "log",
+        "--no-color",
+        "--no-abbrev",
+        "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%ct%x00%s%x00%b%x00",
+        "--raw",
+        "-z",
+      ],
+      { cwd: repo, maxBuffer: 1 << 20 },
+    ).stdout;
+    const db = memoryDb();
+    for (let run = 0; run < 2; run++) {
+      const parsed = await parseGitLogStream(
+        db,
+        Readable.from([raw]),
+        1,
+        500,
+        2,
+        () => {},
+      );
+      parsed.persistTail();
+    }
+    expect(
+      db
+        .prepare("SELECT kind, COUNT(*) AS n FROM index_issues GROUP BY kind")
+        .all(),
+    ).toEqual([{ kind: "too_many_files", n: 1 }]);
+  });
+});
+
 describe("history extraction (M7)", () => {
   it("parses git version strings", () => {
     expect(parseGitVersion("git version 2.39.3 (Apple Git-145)")).toEqual([
