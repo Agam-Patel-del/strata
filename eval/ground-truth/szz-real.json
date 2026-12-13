@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "labeledBy": "Claude (Strata maintainer session), from commit messages and diffs; to be spot-checked",
+  "repos": {
+    "express": [
+      {
+        "fix": "f53686a2f3d998b12b981c20266def845f45210a",
+        "introducer": "1c2e9a476c50640ea4a15700727156b8da9008dd",
+        "symbol": "lib/express/view.js:155",
+        "kind": "regression",
+        "evidence": "message: \"Fixed index view resolution bug introduced by 1c2e9a476c50\""
+      },
+      {
+        "fix": "3c1a96436237e4dc920786030b05b4903b9dcfff",
+        "introducer": "cf41a8f25434bde16ee8606ce12bb699ef9de39e",
+        "symbol": "lib/application.js:154",
+        "kind": "regression",
+        "evidence": "the new arg.length !== 0 path check from cf41a8f2 (4.9.0) rejects an empty-string path"
+      },
+      {
+        "fix": "3e32721e24bb0169cbb348ae4654caa90fdfb1c0",
+        "introducer": "997a558a73eb49d7f3b99ceec82c4c88bd3424a0",
+        "symbol": "lib/application.js:150",
+        "kind": "regression",
+        "evidence": "997a558a introduced mount_path but kept mount_app.mountpath = path"
+      },
+      {
+        "fix": "23a49ff61eb30181917240bf722d89752738a1fe",
+        "introducer": "269dc5323f41ce9d56229784f9441857fbf5f27f",
+        "symbol": "lib/router/index.js:156",
+        "kind": "regression",
+        "evidence": "269dc532 started routing on the method cached before middleware ran (fixed in the next patch release)"
+      },
+      {
+        "fix": "7f049164b7f253166b43b789475971d6dd8ec2c0",
+        "introducer": "31b2e2d7b4774eed16a93f9a8a20a9967e91e524",
+        "symbol": "lib/application.js:410",
+        "kind": "revert",
+        "evidence": "reverts 31b2e2d7"
+      },
+      {
+        "fix": "6cf6c8b9187d9c61d29cfc439373f2cd9d53d289",
+        "introducer": "138d74aefa75b0287aab8a905406553ecd3073c5",
+        "symbol": "lib/response.js:172",
+        "kind": "revert",
+        "evidence": "reverts 138d74ae"
+      },
+      {
+        "fix": "c3bd65eda2fd6abe9775d32da4944e802111de1a",
+        "introducer": "2bba69f6333eddaa140346ef3ee3226c5efb5195",
+        "symbol": "lib/router/index.js:83",
+        "kind": "revert",
+        "evidence": "reverts 2bba69f6"
+      },
+      {
+        "fix": "10b21b41f72cb38567b3a06759fb056feb1ac8fc",
+        "introducer": "28b8a3b5f72829fecdaea5f0d585654470337a9a",
+        "symbol": "lib/response.js:80",
+        "kind": "revert",
+        "evidence": "reverts 28b8a3b5"
+      },
+      {
+        "fix": "9bd86cdddc5f78f37f0c33ba7f094977e7aaf0cb",
+        "introducer": "6f6eec7d8d929112a37de61c6b78a50bd9f46a73",
+        "symbol": "lib/response.js:80",
+        "kind": "revert",
+        "evidence": "reverts 6f6eec7d"
+      },
+      {
+        "fix": "60d16eab777938eeddb0468eb444607ee22ad388",
+        "introducer": "0ae18bca6075c8f6d9a7d58405c5f52c1ae61958",
+        "symbol": "lib/response.js:128",
+        "kind": "revert",
+        "evidence": "reverts 0ae18bca"
+      },
+      {
+        "fix": "697547cde621d8b0a47b4fff6e98b29337f8c980",
+        "introducer": "2f64f68c37c64ae333e41ff38032d21860f22255",
+        "symbol": "lib/utils.js:267",
+        "kind": "revert",
+        "evidence": "reverts 2f64f68c"
+      },
+      {
+        "fix": "140efb574c4d10e11f7a0fc83b6c51ec674165c3",
+        "introducer": "6aaa7dc26dc12de5f91e5f747408f121fb39d2cc",
+        "symbol": "lib/utils.js:261",
+        "kind": "revert",
+        "evidence": "reverts 6aaa7dc2"
+      },
+      {
+        "fix": "252f3306584fe015e57b8264f56b39773db2a922",
+        "introducer": "45590415a6668ec5fc3e792b482f06b297b1a388",
+        "symbol": "lib/express/server.js:114",
+        "kind": "revert",
+        "evidence": "reverts 45590415"
+      }
+    ],
+    "ky": [
+      {
+        "fix": "a012fd3ad568b62bf7e07375f1e27498cceadb0e",
+        "introducer": "ed17c9a84d3afa6830fcaabd6835aa3f3f23c55b",
+        "symbol": "index.js:117+1",
+        "kind": "regression",
+        "evidence": "ed17c9a dropped the abortController guard in timeout()"
+      },
+      {
+        "fix": "d6f81762fb965f6ae60b86de96f1a9d46501e575",
+        "introducer": "a7c71b5728adb5efab59f4057caf83a82453ba4d",
+        "symbol": "index.js:112",
+        "kind": "regression",
+        "evidence": "message: \"regression introduced in a7c71b5\" (searchParams option)"
+      }
+    ],
+    "zod": [
+      {
+        "fix": "19c40d2072288b4cafec851e9d056a72a88e5973",
+        "introducer": "2554b70c3d4a80273381e61d527d820720626440",
+        "symbol": "packages/zod/src/v4/core/schemas.ts:3880",
+        "kind": "regression",
+        "evidence": "message: receivers prefix issue paths in place since #6710"
+      },
+      {
+        "fix": "ab1e132c0a5da27dcf4732b4e8783f22ce4adf2b",
+        "introducer": "7989d0743aa1c1966806adb497397a40dd6ba6ff",
+        "symbol": "packages/zod/src/v4/core/schemas.ts:281",
+        "kind": "regression",
+        "evidence": "message: encode checks a size bound in its first pass since #6698"
+      },
+      {
+        "fix": "680d19f7d1e042e55934209caeb79bc843b94f44",
+        "introducer": "a0ebf970f2d752e5f58527cd2942ff48be4f46bd",
+        "symbol": "packages/zod/src/v4/core/schemas.ts:2461",
+        "kind": "regression",
+        "evidence": "message: since #6652 an oversized collection fails its size bound first"
+      },
+      {
+        "fix": "9f0a3d81221e3ab7c09ca4911ef35b54817869a4",
+        "introducer": "b1077f05f85450cf53108714973bf7c8d9e3c35d",
+        "symbol": "packages/zod/src/v4/core/core.ts:21",
+        "kind": "regression",
+        "evidence": "message: fixes two regressions from #6415"
+      },
+      {
+        "fix": "78b523f0e81c0f19939cd8ffeb945ebca76d1d2f",
+        "introducer": "c2be4f819064eed62c7c350a2d399b5faecd15f8",
+        "symbol": "packages/zod/src/v4/core/json-schema-processors.ts:266",
+        "kind": "regression",
+        "evidence": "message: a regression since v4.4.3 (#5941)"
+      },
+      {
+        "fix": "c2be4f819064eed62c7c350a2d399b5faecd15f8",
+        "introducer": "b6066b3e4730fc8b966d13974b4abae8dce25df4",
+        "symbol": "packages/zod/src/v4/core/schemas.ts:4150",
+        "kind": "regression",
+        "evidence": "message: preprocess started failing on absent keys after #5661"
+      },
+      {
+        "fix": "23edf4844bcd89fa37c549dab187ce7f86728540",
+        "introducer": "91a7d0d1e0d3c8338e9fd92cf819cded87e8973f",
+        "symbol": "packages/zod/src/v4/core/schemas.ts:888",
+        "kind": "revert",
+        "evidence": "reverts 91a7d0d1"
+      },
+      {
+        "fix": "0e803a29344a2f0ee637940cca96be3e6978b22e",
+        "introducer": "0f4ce73ad0c5610c3c53857d05ebae619d229aa3",
+        "symbol": "packages/zod/src/v4/core/util.ts:593",
+        "kind": "revert",
+        "evidence": "reverts 0f4ce73a"
+      },
+      {
+        "fix": "3a8edd7470a550b55aeefa365c6d3ebbd6583910",
+        "introducer": "103f69becde4ae535b0e93449c07d74a24066eac",
+        "symbol": "packages/zod/src/v4/core/to-json-schema.ts:93",
+        "kind": "revert",
+        "evidence": "reverts 103f69be"
+      },
+      {
+        "fix": "0b7a9837b64cd8af5580424fe09e03d98958d917",
+        "introducer": "af57098d1d18578be61063a2d26b62a4111cfc19",
+        "symbol": "src/types.ts:1598",
+        "kind": "revert",
+        "evidence": "reverts af57098d"
+      }
+    ]
+  }
+}

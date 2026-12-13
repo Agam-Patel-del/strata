@@ -48,7 +48,7 @@ jobs:
       - run: pnpm eval:check
 
   eval-real:
-    name: Real-repository lineage evaluation
+    name: Real-repository lineage and suspect evaluation
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -64,8 +64,9 @@ jobs:
         with:
           path: .cache/bench-repos
           key: bench-repos-${{ hashFiles('bench/repos.json') }}
-      # Fails if F1 drops more than 0.01 below eval/results/baseline-real.json,
-      # overall or for any edge type, or if the labels no longer resolve.
+      # Fails if lineage F1 drops more than 0.01 below eval/results/baseline-real.json,
+      # overall or for any edge type, if a suspect or SZZ top-k hit rate drops below
+      # eval/results/baseline-szz-real.json, or if the labels no longer resolve.
       - run: pnpm eval:real
 
   bench:

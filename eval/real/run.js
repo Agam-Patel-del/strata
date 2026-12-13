@@ -40,17 +40,16 @@
 // runs; rebuilt automatically when the extractor or lineage config changes).
 
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  EXTRACTOR_VERSION,
   indexRepository,
   openDatabase,
   parseConfig,
 } from "../../packages/core/src/index.js";
 import { buildLineage } from "../../packages/lineage/src/index.js";
 import { git, pinnedRepos, prepareRepo, rootDir } from "../../bench/repos.js";
+import { firstParent, makeResolver, resolveCommit } from "./common.js";
 
 const evalDir = join(dirname(fileURLToPath(import.meta.url)), "..");
 const groundTruthDir = join(evalDir, "ground-truth");
@@ -118,101 +117,6 @@ const symKey = (p, n) => `${p}\u0000${n}`;
 /** @param {string} fp @param {string} fn @param {string} tp @param {string} tn */
 const pairKey = (fp, fn, tp, tn) => `${symKey(fp, fn)}\u0001${symKey(tp, tn)}`;
 
-/**
- * @param {string} repoDir
- * @param {string} commit
- */
-function resolveCommit(repoDir, commit) {
-  return git(["rev-parse", `${commit}^{commit}`], repoDir);
-}
-
-/**
- * Resolves "path:line[+k]" references to extracted symbols of the blob at a commit.
- * @param {import("better-sqlite3").Database} db
- * @param {string} repoDir
- */
-function makeResolver(db, repoDir) {
-  const selectBlob = db.prepare(
-    "SELECT status, symbols_json FROM blob_symbols WHERE blob_oid = ? AND extractor_version = ?",
-  );
-  /** @type {Map<string, Array<{ qualifiedName: string, startLine: number, endLine: number }>|null>} */
-  const cache = new Map();
-  /** @param {string} commit @param {string} path */
-  const symbolsAt = (commit, path) => {
-    const key = `${commit}:${path}`;
-    if (cache.has(key)) return cache.get(key) ?? null;
-    let symbols = null;
-    try {
-      const blob = git(["rev-parse", `${commit}:${path}`], repoDir);
-      const row =
-        /** @type {{ status: string, symbols_json: Buffer|null }|undefined} */ (
-          selectBlob.get(blob, EXTRACTOR_VERSION)
-        );
-      if (row?.symbols_json) {
-        symbols = JSON.parse(gunzipSync(row.symbols_json).toString("utf8"));
-      }
-    } catch {
-      symbols = null;
-    }
-    cache.set(key, symbols);
-    return symbols;
-  };
-  return {
-    symbolsAt,
-    /**
-     * @param {string} commit
-     * @param {string} ref "path:line" or "path:line+k"
-     * @returns {string|null} qualified name, or null when nothing starts there
-     */
-    resolve(commit, ref) {
-      const m = ref.match(/^(.*):(\d+)(?:\+(\d+))?$/);
-      if (!m) return null;
-      const [, path, line, nth] = m;
-      const symbols = symbolsAt(commit, path);
-      if (!symbols) return null;
-      const here = symbols
-        .filter((s) => s.startLine === Number(line))
-        .sort(
-          (a, b) =>
-            b.endLine - a.endLine ||
-            (a.qualifiedName < b.qualifiedName
-              ? -1
-              : a.qualifiedName > b.qualifiedName
-                ? 1
-                : 0),
-        );
-      return here[Number(nth ?? 0)]?.qualifiedName ?? null;
-    },
-    /**
-     * Inverse of resolve: the reference for a qualified name in the blob at a commit.
-     * @param {string} commit @param {string} path @param {string} name
-     */
-    refFor(commit, path, name) {
-      const symbols = symbolsAt(commit, path);
-      const sym = symbols?.find((s) => s.qualifiedName === name);
-      if (!symbols || !sym) return `${path}:?${name}`;
-      const here = symbols
-        .filter((s) => s.startLine === sym.startLine)
-        .sort(
-          (a, b) =>
-            b.endLine - a.endLine ||
-            (a.qualifiedName < b.qualifiedName
-              ? -1
-              : a.qualifiedName > b.qualifiedName
-                ? 1
-                : 0),
-        );
-      const k = here.indexOf(sym);
-      return `${path}:${sym.startLine}${k > 0 ? `+${k}` : ""}`;
-    },
-  };
-}
-
-/** @param {string} repoDir @param {string} commit */
-function firstParent(repoDir, commit) {
-  return git(["rev-parse", `${commit}^1`], repoDir);
-}
-
 async function draft() {
   const [name, commitArg, ...pathArgs] = process.argv.slice(3);
   if (!name || !commitArg) {
@@ -260,6 +164,65 @@ async function draft() {
   db.close();
 }
 
+/**
+ * Where `git log -L` says a symbol's lines in `commit` came from in its first parent:
+ * the pre-image path and line range of the commit's own hunk for those lines, or the
+ * same path and lines when the commit did not touch them.
+ * @param {string} repoDir
+ * @param {string} commit
+ * @param {string} path
+ * @param {{ startLine: number, endLine: number }} sym
+ * @returns {{ path: string, start: number, end: number }|null}
+ */
+function gitLogLOrigin(repoDir, commit, path, sym) {
+  let out;
+  try {
+    out = git(
+      [
+        "log",
+        "-n1",
+        "--format=commit %H",
+        `-L${sym.startLine},${sym.endLine}:${path}`,
+        commit,
+      ],
+      repoDir,
+    );
+  } catch {
+    return null;
+  }
+  if (!out.startsWith(`commit ${commit}`)) {
+    return { path, start: sym.startLine, end: sym.endLine };
+  }
+  const oldPath = out.match(/^--- (?:a\/(.*)|\/dev\/null)$/m);
+  if (!oldPath || oldPath[1] === undefined) return null; // the lines are new
+  const hunk = out.match(/^@@ -(\d+)(?:,(\d+))? /m);
+  if (!hunk) return null;
+  const start = Number(hunk[1]);
+  const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+  if (count === 0) return null;
+  return { path: oldPath[1], start, end: start + count - 1 };
+}
+
+/**
+ * File renames git detects between a commit and its first parent (`--follow`'s view).
+ * @param {string} repoDir
+ * @param {string} parent
+ * @param {string} commit
+ * @returns {Map<string, string>} new path -> old path
+ */
+function gitRenames(repoDir, parent, commit) {
+  /** @type {Map<string, string>} */
+  const renames = new Map();
+  for (const line of git(
+    ["diff", "-M", "--name-status", parent, commit],
+    repoDir,
+  ).split("\n")) {
+    const [status, from, to] = line.split("\t");
+    if (status?.startsWith("R") && from && to) renames.set(to, from);
+  }
+  return renames;
+}
+
 async function score() {
   const files = readdirSync(groundTruthDir)
     .filter((f) => f.startsWith("real-") && f.endsWith(".json"))
@@ -271,6 +234,15 @@ async function score() {
   const total = { tp: 0, fp: 0, fn: 0 };
   /** identity right, edge type wrong */
   let typeMismatches = 0;
+  /**
+   * Identity recall on required transitions (edge type ignored), for Strata and for
+   * what git alone recovers: `git log -L` on the symbol's lines, and file-level
+   * `--follow` rename detection (same path or a detected rename counts).
+   * @type {Record<string, { n: number, strata: number, gitLogL: number, gitFollow: number }>}
+   */
+  const identity = Object.fromEntries(
+    EDGE_TYPES.map((t) => [t, { n: 0, strata: 0, gitLogL: 0, gitFollow: 0 }]),
+  );
   let labeledSymbols = 0;
   /** @type {string[]} */
   const labelErrors = [];
@@ -300,6 +272,7 @@ async function score() {
         versions.map((v) => symKey(v.path, v.qualified_name)),
       );
       const parent = firstParent(repoDir, scope.commit);
+      const renames = gitRenames(repoDir, parent, scope.commit);
       /** @param {string} commit @param {string} ref */
       const toKey = (commit, ref) => {
         const name = resolver.resolve(commit, ref);
@@ -378,6 +351,33 @@ async function score() {
         if (t.label.optional) continue;
         expected.add(key);
         const got = actual.get(key);
+        {
+          const [fromPath, fromName] = t.fromKey.split("\u0000");
+          const [toPath, toName] = t.toKey.split("\u0000");
+          const from = resolver
+            .symbolsAt(parent, fromPath)
+            ?.find((x) => x.qualifiedName === fromName);
+          const to = resolver
+            .symbolsAt(scope.commit, toPath)
+            ?.find((x) => x.qualifiedName === toName);
+          const id = identity[t.type];
+          id.n += 1;
+          if (got !== undefined) id.strata += 1;
+          const origin = to
+            ? gitLogLOrigin(repoDir, scope.commit, toPath, to)
+            : null;
+          if (
+            from &&
+            origin &&
+            origin.path === fromPath &&
+            origin.start <= from.endLine &&
+            origin.end >= from.startLine
+          ) {
+            id.gitLogL += 1;
+          }
+          if (fromPath === toPath || renames.get(toPath) === fromPath)
+            id.gitFollow += 1;
+        }
         if (got === t.type) {
           byType[t.type].tp += 1;
           total.tp += 1;
@@ -436,6 +436,19 @@ async function score() {
       Object.entries(byType).map(([t, c]) => [t, { ...c, ...prf(c) }]),
     ),
     typeMismatches,
+    identityRecall: Object.fromEntries(
+      Object.entries(identity)
+        .filter(([, c]) => c.n > 0)
+        .map(([t, c]) => [
+          t,
+          {
+            n: c.n,
+            strata: Number((c.strata / c.n).toFixed(4)),
+            gitLogL: Number((c.gitLogL / c.n).toFixed(4)),
+            gitFollow: Number((c.gitFollow / c.n).toFixed(4)),
+          },
+        ]),
+    ),
     repos,
   };
 
@@ -459,6 +472,14 @@ async function score() {
   }
   for (const r of /** @type {any[]} */ (repos)) {
     console.log(`  [${r.name}] ${fmt(r)} over ${r.scopes} scopes`);
+  }
+  console.log(
+    "  Identity recall vs git (required transitions, edge type ignored): Strata / git log -L / --follow",
+  );
+  for (const [t, m] of Object.entries(report.identityRecall)) {
+    console.log(
+      `    ${t.padEnd(9)} n=${String(m.n).padStart(3)}  ${m.strata.toFixed(3)} / ${m.gitLogL.toFixed(3)} / ${m.gitFollow.toFixed(3)}`,
+    );
   }
   if (misses.length > 0) {
     console.log("Errors:");

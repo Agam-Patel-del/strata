@@ -16,7 +16,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
     "eval": "node eval/run.js --no-write",
     "eval:check": "node eval/run.js --check",
-    "eval:real": "node eval/real/run.js --check",
+    "eval:real": "node eval/real/run.js --check && node eval/real/szz.js --check",
     "bench:ci": "node bench/run.js --check",
     "bench:real": "node bench/real.js",
     "bench": "node bench/run.js"

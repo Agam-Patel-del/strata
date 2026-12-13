@@ -1,0 +1,305 @@
+{
+  "overall": {
+    "cases": 25,
+    "reachable": 20,
+    "recognizedAsFix": 17,
+    "suspects": {
+      "top1": 0.36,
+      "top3": 0.52,
+      "top5": 0.6
+    },
+    "suspectsReachable": {
+      "top1": 0.45,
+      "top3": 0.65,
+      "top5": 0.75
+    },
+    "recencyBaseline": {
+      "top1": 0.68,
+      "top3": 0.76,
+      "top5": 0.8
+    },
+    "szz": {
+      "top1": 0.36,
+      "top3": 0.4,
+      "top5": 0.4
+    }
+  },
+  "regression": {
+    "cases": 12,
+    "reachable": 7,
+    "recognizedAsFix": 12,
+    "suspects": {
+      "top1": 0.1667,
+      "top3": 0.25,
+      "top5": 0.3333
+    },
+    "suspectsReachable": {
+      "top1": 0.2857,
+      "top3": 0.4286,
+      "top5": 0.5714
+    },
+    "recencyBaseline": {
+      "top1": 0.4167,
+      "top3": 0.5833,
+      "top5": 0.5833
+    },
+    "szz": {
+      "top1": 0.3333,
+      "top3": 0.4167,
+      "top5": 0.4167
+    }
+  },
+  "revert": {
+    "cases": 13,
+    "reachable": 13,
+    "recognizedAsFix": 5,
+    "suspects": {
+      "top1": 0.5385,
+      "top3": 0.7692,
+      "top5": 0.8462
+    },
+    "suspectsReachable": {
+      "top1": 0.5385,
+      "top3": 0.7692,
+      "top5": 0.8462
+    },
+    "recencyBaseline": {
+      "top1": 0.9231,
+      "top3": 0.9231,
+      "top5": 1
+    },
+    "szz": {
+      "top1": 0.3846,
+      "top3": 0.3846,
+      "top5": 0.3846
+    }
+  },
+  "invariantViolations": 0,
+  "cases": [
+    {
+      "repo": "express",
+      "fix": "252f330658",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "f53686a2f3",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 42,
+      "recencyRank": 2,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "60d16eab77",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "140efb574c",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "9bd86cdddc",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "10b21b41f7",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 2,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "express",
+      "fix": "c3bd65eda2",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 13,
+      "recencyRank": 4,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "6cf6c8b918",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 2,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "express",
+      "fix": "7f049164b7",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 4,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "express",
+      "fix": "23a49ff61e",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": 2
+    },
+    {
+      "repo": "express",
+      "fix": "3e32721e24",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 6,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "3c1a964362",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 4,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "express",
+      "fix": "697547cde6",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": null,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "ky",
+      "fix": "d6f81762fb",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 6,
+      "recencyRank": 2,
+      "szzRank": 1
+    },
+    {
+      "repo": "ky",
+      "fix": "a012fd3ad5",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 3,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "zod",
+      "fix": "0b7a9837b6",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
+      "fix": "3a8edd7470",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
+      "fix": "0e803a2934",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 2,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
+      "fix": "23edf4844b",
+      "kind": "revert",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "zod",
+      "fix": "c2be4f8190",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
+      "fix": "78b523f0e8",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
+      "fix": "9f0a3d8122",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "zod",
+      "fix": "680d19f7d1",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
+      "fix": "ab1e132c0a",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
+      "fix": "19c40d2072",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    }
+  ]
+}

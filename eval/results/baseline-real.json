@@ -60,6 +60,38 @@
     }
   },
   "typeMismatches": 3,
+  "identityRecall": {
+    "modified": {
+      "n": 44,
+      "strata": 0.9545,
+      "gitLogL": 0.8636,
+      "gitFollow": 1
+    },
+    "renamed": {
+      "n": 11,
+      "strata": 0.5455,
+      "gitLogL": 1,
+      "gitFollow": 1
+    },
+    "moved": {
+      "n": 16,
+      "strata": 0.75,
+      "gitLogL": 0.125,
+      "gitFollow": 0.25
+    },
+    "split": {
+      "n": 1,
+      "strata": 1,
+      "gitLogL": 0,
+      "gitFollow": 0
+    },
+    "merged": {
+      "n": 50,
+      "strata": 0.98,
+      "gitLogL": 0.04,
+      "gitFollow": 0.1
+    }
+  },
   "repos": [
     {
       "name": "express",
