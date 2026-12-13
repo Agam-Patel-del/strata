@@ -10,8 +10,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { indexRepository, openDatabase, parseConfig } from "@strata/core";
-import { buildLineage } from "@strata/lineage";
-import { analyzeRepository, runBisect, runSzz } from "../src/index.js";
+import { buildLineage, resolveSymbolAtLocation } from "@strata/lineage";
+import {
+  analyzeRepository,
+  getSuspectsForSymbol,
+  runBisect,
+  runSzz,
+} from "../src/index.js";
 
 /** @type {Array<() => void>} */
 const cleanups = [];
@@ -472,5 +477,62 @@ describe("SZZ per-run budget", () => {
     const second = await runSzz(db, repo, parseConfig({}));
     expect(second.fixCommitsScanned).toBe(1);
     expect(second.remainingCommits).toBe(0);
+  });
+});
+
+describe("suspect ranking over time", () => {
+  /** @param {number[]} k */
+  const body = (k) =>
+    `export function f(x) {\n  const a = x + ${k[0]};\n  const b = a * ${k[1]};\n  const c = b - ${k[2]};\n  const d = c / ${k[3]};\n  return d;\n}\n`;
+
+  it("ranks a commit traced by a recent fix first, and a new change first once the fix is old", async () => {
+    const repo = makeRepo();
+    const t = 1_702_000_000;
+    commitFiles(repo, { "f.js": body([1, 2, 3, 4]) }, "feat: f", t);
+    const buggy = commitFiles(
+      repo,
+      { "f.js": body([9, 2, 3, 4]) },
+      "feat: tweak a",
+      t + 60,
+    );
+    commitFiles(
+      repo,
+      { "f.js": body([8, 2, 3, 4]) },
+      "fix: correct a",
+      t + 120,
+    );
+
+    const db = memoryDb();
+    const config = parseConfig({});
+    await fullPipeline(db, repo, config);
+    /** @param {number} line */
+    const top = (line) => {
+      const sym = resolveSymbolAtLocation(db, { path: "f.js", line }).symbol;
+      expect(sym).not.toBeNull();
+      return getSuspectsForSymbol(db, /** @type {any} */ (sym).symbolId)
+        .suspects;
+    };
+
+    // Right after the fix, the commit SZZ traced it to leads.
+    expect(top(1)[0].commitOid).toBe(buggy);
+
+    // The function keeps changing; then it breaks again. The fixed bug is history now.
+    commitFiles(repo, { "f.js": body([8, 5, 3, 4]) }, "feat: tweak b", t + 180);
+    commitFiles(repo, { "f.js": body([8, 5, 6, 4]) }, "feat: tweak c", t + 240);
+    const latest = commitFiles(
+      repo,
+      { "f.js": body([8, 5, 6, 7]) },
+      "feat: tweak d",
+      t + 300,
+    );
+    await fullPipeline(db, repo, config);
+
+    const suspects = top(1);
+    expect(suspects[0].commitOid).toBe(latest);
+    expect(suspects[0].evidence.map((e) => e.kind)).toContain("recent_change");
+    const old = suspects.find((s) => s.commitOid === buggy);
+    expect(old?.evidence.find((e) => e.kind === "szz_link")?.detail).toMatch(
+      /3 change\(s\) to this symbol since the fix/,
+    );
   });
 });

@@ -4,7 +4,7 @@ const SYMBOL_CHUNK_SIZE = 500;
 
 /**
  * @typedef {object} SuspectEvidence
- * @property {'behavior_change'|'signature_change'|'szz_link'|'fix_proximity'|'author_churn'|'cochange_spike'} kind
+ * @property {'behavior_change'|'signature_change'|'szz_link'|'fix_proximity'|'author_churn'|'cochange_spike'|'recent_change'} kind
  * @property {number} weight
  * @property {string} detail
  */
@@ -36,8 +36,21 @@ const CHANGE_CLASS_WEIGHTS = /** @type {Record<string, number>} */ ({
 });
 
 /**
+ * Version of the scoring rules; part of the input key, so a change recomputes every
+ * ranking.
+ *   2: recency of the change, and SZZ links fade as the symbol changes after their fix.
+ */
+const SCORING_VERSION = 2;
+
+/** Weight of the most recent behavior or signature change to a symbol. */
+const RECENCY_WEIGHT = 0.3;
+/** Change classes that can introduce a regression, for recency. */
+const REGRESSION_CLASSES = new Set(["behavior", "signature", "add"]);
+
+/**
  * Inputs a suspect ranking depends on beyond per-symbol rows: if the co-change or
- * SZZ configuration changed, every symbol's ranking may have changed.
+ * SZZ configuration or the scoring rules changed, every symbol's ranking may have
+ * changed.
  * @param {import("better-sqlite3").Database} db
  */
 function suspectsInputKey(db) {
@@ -46,6 +59,7 @@ function suspectsInputKey(db) {
   const value = (key) =>
     /** @type {{ value: string }|undefined} */ (get.get(key))?.value ?? "";
   return JSON.stringify([
+    SCORING_VERSION,
     value("analysis_cochange_config_hash"),
     value("analysis_szz_config_hash"),
   ]);
@@ -242,6 +256,26 @@ export function computeSuspects(db, _config, options = {}) {
           ).map((r) => r.partner_id),
         );
 
+        // Time is measured per symbol, in its own later behavior/signature changes, so
+        // it means the same in a busy and a quiet part of the code.
+        const changeSeqs = versions
+          .filter((v) => REGRESSION_CLASSES.has(v.change_class ?? "add"))
+          .map((v) => v.commit_seq)
+          .sort((a, b) => a - b);
+        /** @param {number} seq changes to the symbol strictly after `seq` */
+        const changesAfter = (seq) => {
+          let lo = 0;
+          let hi = changeSeqs.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (changeSeqs[mid] <= seq) lo = mid + 1;
+            else hi = mid;
+          }
+          return changeSeqs.length - lo;
+        };
+        /** @param {number} n */
+        const decay = (n) => 1 / (1 + Math.log1p(n));
+
         /** @type {Array<{ commitOid: string, commitSeq: number, score: number, evidence: SuspectEvidence[] }>} */
         const candidates = [];
 
@@ -283,14 +317,42 @@ export function computeSuspects(db, _config, options = {}) {
             }
           }
 
+          if (REGRESSION_CLASSES.has(cls)) {
+            // Regressions mostly come from recent changes: a fresh bug has not been
+            // traced by SZZ yet, so without this the newest change ranks below old
+            // commits whose bugs were fixed long ago.
+            const later = changesAfter(v.commit_seq);
+            const recencyWeight = RECENCY_WEIGHT * decay(later);
+            score += recencyWeight;
+            evidence.push({
+              kind: "recent_change",
+              weight: Number(recencyWeight.toFixed(4)),
+              detail:
+                later === 0
+                  ? "Most recent behavior or signature change to this symbol"
+                  : `${later} later behavior or signature change(s) to this symbol`,
+            });
+          }
+
           if (szzLinks.length > 0) {
             const totalBlamedLines = szzLinks.reduce(
               (sum, l) => sum + l.blamed_lines,
               0,
             );
+            // A link explains a bug its fix already repaired. It is strong evidence
+            // while that fix is recent, and fades as the symbol keeps changing after
+            // it, so old, already-fixed bugs do not outrank new changes.
+            const latestFixSeq = Math.max(
+              ...szzLinks.map((l) => l.fix_commit_seq),
+            );
+            const changesSinceFix = changesAfter(latestFixSeq);
+            // Each later change is a fresh chance for the current regression, so the
+            // evidence halves with the first one and keeps shrinking.
+            const fixFade = 1 / (1 + changesSinceFix);
             const szzWeight =
-              0.4 * Math.min(1, szzLinks.length) +
-              0.05 * Math.min(1, totalBlamedLines / 10);
+              (0.4 * Math.min(1, szzLinks.length) +
+                0.05 * Math.min(1, totalBlamedLines / 10)) *
+              fixFade;
             score += szzWeight;
 
             const fixOids = szzLinks
@@ -300,14 +362,18 @@ export function computeSuspects(db, _config, options = {}) {
             evidence.push({
               kind: "szz_link",
               weight: Number(szzWeight.toFixed(4)),
-              detail: `SZZ blamed ${totalBlamedLines} line(s) changed in later fix commit(s): ${fixOids}`,
+              detail:
+                `SZZ blamed ${totalBlamedLines} line(s) changed in later fix commit(s): ${fixOids}` +
+                (changesSinceFix > 0
+                  ? ` (${changesSinceFix} change(s) to this symbol since the fix)`
+                  : ""),
             });
 
             const minFixSeq = Math.min(
               ...szzLinks.map((l) => l.fix_commit_seq),
             );
             const distance = Math.max(1, minFixSeq - v.commit_seq);
-            const proxWeight = 0.15 / (1 + Math.log1p(distance));
+            const proxWeight = (0.15 / (1 + Math.log1p(distance))) * fixFade;
             score += proxWeight;
             evidence.push({
               kind: "fix_proximity",
