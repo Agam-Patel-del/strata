@@ -344,6 +344,11 @@ export function createCli(io = {}) {
               : `Indexed ${repoPath}`,
             `  Commits  : ${history.commitCount} new`,
             `  Blobs    : ${symbols.parsed} parsed, ${symbols.skipped} skipped, ${symbols.failed} failed`,
+            ...(symbols.memory
+              ? [
+                  `  Workers  : ${symbols.memory.workersReached} of ${symbols.memory.maxWorkers} (memory budget ${symbols.memory.budgetMb} MB, peak RSS ${Math.round(symbols.memory.peakRssMb)} MB${symbols.memory.overBudgetSamples > 0 ? ", went over" : ""})`,
+                ]
+              : []),
             `  Lineage  : ${lineage.symbolsCreated} symbols, ${lineage.versionsCreated} versions, ${lineage.edgesCreated} edges`,
             `  Analysis : ${analysis.classification.versionsClassified} classified, ${analysis.cochange.symbolPairs} symbol co-change pairs, ${analysis.szz.linksCreated} SZZ links`,
             newIssueCount === 0

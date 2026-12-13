@@ -1,6 +1,5 @@
 // @ts-check
 
-import { gzipSync } from "node:zlib";
 import { cpus } from "node:os";
 import { fileURLToPath } from "node:url";
 import { Piscina } from "piscina";
@@ -9,6 +8,7 @@ import {
   createMemoryGuard,
 } from "../pipeline/runtime.js";
 import { CatFileBatch, CatFileUnavailableError } from "./cat-file.js";
+import { createWorkerBudget } from "./worker-budget.js";
 import { ResumablePipelineError } from "../pipeline/runtime.js";
 
 /**
@@ -35,6 +35,12 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  */
 export const EXTRACTOR_VERSION = 9;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
+/**
+ * Young-generation cap per parse worker. V8 sizes it from machine memory (64 MB
+ * per worker on a 16 GB machine), and limits.parseWorkerHeapMb caps only the old
+ * generation. 16 MB costs no measurable speed; 8 MB was 4% slower.
+ */
+const PARSE_WORKER_YOUNG_GENERATION_MB = 16;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;
 /** Issue kinds whose blobs are not cached and are retried by the next run. */
@@ -116,6 +122,24 @@ export function isExcluded(path, patterns) {
   });
 }
 
+const LFS_POINTER_PREFIX = Buffer.from(
+  "version https://git-lfs.github.com/spec/v1",
+);
+
+/**
+ * Whether blob content is a Git LFS pointer: the text, after an optional UTF-8
+ * byte order mark, starts with the LFS spec line. Checked on the bytes, so the
+ * main thread never decodes blob content.
+ * @param {Buffer} content
+ */
+export function isLfsPointer(content) {
+  const start =
+    content[0] === 0xef && content[1] === 0xbb && content[2] === 0xbf ? 3 : 0;
+  return content
+    .subarray(start, start + LFS_POINTER_PREFIX.length)
+    .equals(LFS_POINTER_PREFIX);
+}
+
 // The duplicate check is pinned to its index (see lineage/builder.js insertIssue).
 const issueInsertSql = `
     INSERT INTO index_issues (commit_oid, path, blob_oid, stage, kind, detail)
@@ -147,33 +171,49 @@ function errorMessage(error) {
  * new commits, plus blobs whose earlier attempts failed transiently. On `signal`
  * abort, in-flight work is drained, the checkpoint is written for the last fully
  * processed commit, and `interrupted` is true.
+ *
+ * Memory: the parse worker pool starts with the workers `limits.memoryBudgetMb`
+ * fits and grows while process RSS leaves room under it (see worker-budget.js).
+ * The worker count never changes what is extracted or stored.
  * @param {{ signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
- * @returns {Promise<{ parsed: number, skipped: number, failed: number, partial: number, retried: number, interrupted: boolean }>}
+ * @returns {Promise<{ parsed: number, skipped: number, failed: number, partial: number, retried: number, interrupted: boolean, memory: ReturnType<ReturnType<typeof createWorkerBudget>["stats"]> }>}
  */
 export async function indexSymbols(db, repoPath, config, options = {}) {
   const cpuCount = cpus().length;
-  const workerCount =
+  const maxWorkers =
     config.pipeline.workers === "auto"
       ? Math.min(Math.max(1, cpuCount - 1), 8)
       : config.pipeline.workers;
-  const maxInFlight = Math.max(
-    1,
-    Math.min(
-      config.pipeline.queueCapacity,
-      workerCount * MAX_FILES_IN_FLIGHT_PER_WORKER,
-    ),
-  );
-  const createWorkerPool = () =>
-    new Piscina({
+  const workerBudget = createWorkerBudget({
+    maxWorkers,
+    budgetMb: config.limits.memoryBudgetMb,
+  });
+  /** @param {number} workers */
+  const inFlightFor = (workers) =>
+    Math.max(
+      1,
+      Math.min(
+        config.pipeline.queueCapacity,
+        workers * MAX_FILES_IN_FLIGHT_PER_WORKER,
+      ),
+    );
+  let maxInFlight = inFlightFor(workerBudget.workers());
+  const createWorkerPool = () => {
+    maxInFlight = inFlightFor(workerBudget.workers());
+    return new Piscina({
       filename: fileURLToPath(new URL("./worker.js", import.meta.url)),
       minThreads: 1,
-      maxThreads: workerCount,
+      maxThreads: workerBudget.workers(),
       maxQueue: maxInFlight,
       resourceLimits: {
         maxOldGenerationSizeMb: config.limits.parseWorkerHeapMb,
+        maxYoungGenerationSizeMb: PARSE_WORKER_YOUNG_GENERATION_MB,
       },
     });
+  };
   let pool = createWorkerPool();
+  /** Set when the memory budget resized the pool; the submission loop recreates it. */
+  let resizePool = false;
   // A job waits behind at most MAX_FILES_IN_FLIGHT_PER_WORKER - 1 others on its
   // worker, each bounded by the in-worker timeout; add slack for worker startup.
   const watchdogMs =
@@ -301,7 +341,8 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     setMeta.run(EXTRACTOR_VERSION);
   };
 
-  /** @type {Array<{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, partialReason: string|null }>, path: string, commitOid: string, language: string, watchdog: { fired: boolean } }>} */
+  /** @typedef {{ oid: string, promise: Promise<import("./worker.js").ParsedBlob>, path: string, commitOid: string, language: string, watchdog: { fired: boolean } }} ParseTask */
+  /** @type {ParseTask[]} */
   const pending = [];
   /**
    * Oids whose read or parse failed for a transient reason (Git timeout or a dead
@@ -358,20 +399,21 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     }
   };
 
-  /**
-   * @param {{ oid: string, promise: Promise<{ status: "ok"|"partial", symbols: Array<object>, imports?: string[], partialReason: string|null }>, path: string, commitOid: string, language: string, watchdog: { fired: boolean } }} task
-   */
+  /** @param {Uint8Array} bytes structured clone turns a worker's Buffer into a Uint8Array */
+  const asBuffer = (bytes) =>
+    Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  /** @param {ParseTask} task */
   const finishTask = async (task) => {
     let result;
     try {
       result = await task.promise;
-      const compressed = gzipSync(Buffer.from(JSON.stringify(result.symbols)));
       cacheBatch.push({
         oid: task.oid,
         language: task.language,
         status: result.status,
-        symbols: compressed,
-        imports: gzipSync(Buffer.from(JSON.stringify(result.imports ?? []))),
+        symbols: asBuffer(result.symbols),
+        imports: asBuffer(result.imports),
       });
       if (result.status === "partial") {
         partial += 1;
@@ -425,6 +467,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     } finally {
       active.delete(task.oid);
       if (!task.watchdog.fired) queuedCacheOids.add(task.oid);
+      if (workerBudget.afterTask()) resizePool = true;
     }
     if (cacheBatch.length >= 500) flushCache();
     if (issueBatch.length >= 100) flushIssues();
@@ -545,8 +588,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       return;
     }
 
-    const source = new TextDecoder("utf-8", { fatal: false }).decode(content);
-    if (source.startsWith("version https://git-lfs.github.com/spec/v1")) {
+    if (isLfsPointer(content)) {
       cacheBatch.push({ oid, language, status: "skipped", symbols: null });
       queuedCacheOids.add(oid);
       skipped += 1;
@@ -569,14 +611,26 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       watchdog.fired = true;
       controller.abort();
     }, watchdogMs);
+    // The bytes go to the worker in an ArrayBuffer of their own, transferred rather
+    // than copied, and the worker decodes them and compresses its result. Posting
+    // the decoded source and the symbol arrays as structured clones allocated and
+    // freed buffers of up to megabytes per blob in the malloc arenas, which keep
+    // freed memory: on zod with 3 workers, arena memory at peak RSS went from
+    // 267 MB to 189 MB.
+    const bytes = new Uint8Array(content.length);
+    bytes.set(content);
     const promise = pool
       .run(
         {
-          source,
+          content: bytes.buffer,
           language,
           timeoutMs: config.limits.parseTimeoutMs,
         },
-        { signal: controller.signal },
+        {
+          name: "parseBlob",
+          signal: controller.signal,
+          transferList: [bytes.buffer],
+        },
       )
       .finally(() => clearTimeout(timer));
     submittedSinceRecycle += 1;
@@ -601,6 +655,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       await pool.close();
       pool = createWorkerPool();
       submittedSinceRecycle = 0;
+      resizePool = false;
     }
   };
 
@@ -644,6 +699,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
           const oldest = pending.shift();
           if (oldest) await finishTask(oldest);
         }
+        if (resizePool) await drainAndFlush(true);
       }
     }
     await drainAndFlush(false);
@@ -714,7 +770,10 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
                 const oldest = pending.shift();
                 if (oldest) await finishTask(oldest);
               }
-              if (submittedSinceRecycle >= config.pipeline.workerRecycleAfter) {
+              if (
+                resizePool ||
+                submittedSinceRecycle >= config.pipeline.workerRecycleAfter
+              ) {
                 await drainAndFlush(true);
               }
               if (cacheBatch.length >= 500) flushCache();
@@ -745,6 +804,7 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       partial,
       retried: retriedOids.size,
       interrupted,
+      memory: workerBudget.stats(),
     };
   } finally {
     heartbeat.stop();

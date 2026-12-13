@@ -3,6 +3,7 @@
 import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import Parser from "web-tree-sitter";
 
 const require = createRequire(import.meta.url);
@@ -133,131 +134,164 @@ function makeSketch(tokens) {
   return Array.from(minimum);
 }
 
-/** Exported for tests: the sketch function and its reference definition. */
-export const __testing = { makeSketch, hash32 };
-
 /**
- * @param {Parser.SyntaxNode} node
- * @param {string[]} tokens
+ * Whether a leaf node type is an identifier (its text is a name).
+ * @param {string} type
  */
-function collectTokens(node, tokens) {
-  if (node.type === "comment") return;
-  if (node.childCount === 0) {
-    const text = node.text;
-    if (!text) return;
-    const identifier =
-      node.type === "identifier" ||
-      node.type.endsWith("_identifier") ||
-      node.type === "property_identifier" ||
-      node.type === "type_identifier" ||
-      node.type === "shorthand_property_identifier";
-    tokens.push(identifier ? "ID" : `${node.type}:${text}`);
-    return;
-  }
-  for (const child of node.children) collectTokens(child, tokens);
+function isIdentifierType(type) {
+  return (
+    type === "identifier" ||
+    type.endsWith("_identifier") ||
+    type === "shorthand_property_identifier"
+  );
 }
 
 /**
- * Leaf tokens with identifier text kept, skipping comments and the node `skip`.
- * @param {Parser.SyntaxNode} node
- * @param {Array<{ id: boolean, text: string }>} out
- * @param {Parser.SyntaxNode|null} skip
+ * The leaf tokens of one parsed file, in source order. Comment subtrees and empty
+ * (zero-width or missing) leaves are left out.
+ *
+ * Collected once per file with a tree cursor. Tree-sitter nodes nest, so the
+ * leaves inside a node's byte range are exactly its descendant leaves: each
+ * symbol's token streams are slices of these arrays, and nested symbols share the
+ * token strings instead of walking their subtrees again. Walking every symbol's
+ * subtree through `node.children` allocated a wrapper per node and a string per
+ * token, four times per symbol and again at each nesting level, which dominated
+ * both the worker's CPU time and its heap.
+ * @typedef {object} Leaves
+ * @property {number[]} start byte offset of each leaf
+ * @property {string[]} exact identifier text, or `type:text` for other leaves
+ * @property {string[]} normalized `ID` for identifiers, else as `exact`
+ * @property {boolean[]} identifier
  */
-function collectIdentifierTokens(node, out, skip) {
-  if (node.type === "comment") return;
-  if (
-    skip &&
-    node.startIndex === skip.startIndex &&
-    node.endIndex === skip.endIndex &&
-    node.type === skip.type
-  )
-    return;
-  if (node.childCount === 0) {
-    const text = node.text;
-    if (!text) return;
-    const id =
-      node.type === "identifier" ||
-      node.type.endsWith("_identifier") ||
-      node.type === "shorthand_property_identifier";
-    out.push({ id, text: id ? text : `${node.type}:${text}` });
-    return;
+
+/**
+ * @param {Parser.Tree} tree
+ * @returns {Leaves}
+ */
+function collectLeaves(tree) {
+  /** @type {Leaves} */
+  const leaves = { start: [], exact: [], normalized: [], identifier: [] };
+  const cursor = tree.walk();
+  try {
+    let visited = 0;
+    for (;;) {
+      if ((visited++ & 1023) === 0) checkDeadline();
+      const type = cursor.nodeType;
+      if (type !== "comment") {
+        if (cursor.gotoFirstChild()) continue;
+        const text = cursor.nodeText;
+        if (text) {
+          const id = isIdentifierType(type);
+          const exact = id ? text : `${type}:${text}`;
+          leaves.start.push(cursor.startIndex);
+          leaves.exact.push(exact);
+          leaves.normalized.push(id ? "ID" : exact);
+          leaves.identifier.push(id);
+        }
+      }
+      while (!cursor.gotoNextSibling()) {
+        if (!cursor.gotoParent()) return leaves;
+      }
+    }
+  } finally {
+    cursor.delete();
   }
-  for (const child of node.children) collectIdentifierTokens(child, out, skip);
 }
 
 /**
- * The identifier-preserving hashes of a symbol (see ExtractedSymbol).
+ * Index of the first leaf starting at or after `offset`.
+ * @param {number[]} starts
+ * @param {number} offset
+ */
+function firstLeafAt(starts, offset) {
+  let low = 0;
+  let high = starts.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (starts[middle] < offset) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * The half-open range of leaves inside a node.
+ * @param {Leaves} leaves
+ * @param {Parser.SyntaxNode} node
+ * @returns {[number, number]}
+ */
+function leafRange(leaves, node) {
+  return [
+    firstLeafAt(leaves.start, node.startIndex),
+    firstLeafAt(leaves.start, node.endIndex),
+  ];
+}
+
+/**
+ * The identifier-preserving hashes of a symbol (see ExtractedSymbol): its leaves
+ * without those of its own name.
+ * @param {Leaves} leaves
  * @param {Parser.SyntaxNode} node
  * @returns {{ exactTokenHash: string, alphaHash: string }}
  */
-function identifierHashes(node) {
-  /** @type {Array<{ id: boolean, text: string }>} */
-  const tokens = [];
-  collectIdentifierTokens(node, tokens, node.childForFieldName("name"));
+function identifierHashes(leaves, node) {
+  const [from, to] = leafRange(leaves, node);
+  const name = node.childForFieldName("name");
+  const [skipFrom, skipTo] = name ? leafRange(leaves, name) : [to, to];
+  /** @type {number[]} */
+  const kept = [];
+  for (let i = from; i < to; i += 1) {
+    if (i < skipFrom || i >= skipTo) kept.push(i);
+  }
   /** @type {Map<string, number>} */
   const uses = new Map();
-  for (const t of tokens)
-    if (t.id) uses.set(t.text, (uses.get(t.text) ?? 0) + 1);
+  for (const i of kept) {
+    if (leaves.identifier[i]) {
+      const text = leaves.exact[i];
+      uses.set(text, (uses.get(text) ?? 0) + 1);
+    }
+  }
   /** @type {Map<string, number>} */
   const numbering = new Map();
-  const alpha = tokens.map((t) => {
-    if (!t.id) return t.text;
+  const alpha = kept.map((i) => {
+    const text = leaves.exact[i];
+    if (!leaves.identifier[i]) return text;
     // Used once: a reference (a callee, an operand), kept by name. Used more:
     // declared and used here (a local, a parameter), numbered by first use.
-    if ((uses.get(t.text) ?? 0) < 2) return `=${t.text}`;
-    let n = numbering.get(t.text);
+    if ((uses.get(text) ?? 0) < 2) return `=${text}`;
+    let n = numbering.get(text);
     if (n === undefined) {
       n = numbering.size;
-      numbering.set(t.text, n);
+      numbering.set(text, n);
     }
     return `#${n}`;
   });
   return {
-    exactTokenHash: sha256(tokens.map((t) => t.text).join("\u001e")),
+    exactTokenHash: sha256(kept.map((i) => leaves.exact[i]).join("\u001e")),
     alphaHash: sha256(alpha.join("\u001e")),
   };
 }
 
 /**
- * @param {Parser.SyntaxNode} node
- * @param {string[]} tokens
- */
-function collectSignatureTokens(node, tokens) {
-  const body = node.childForFieldName("body");
-  if (body === null) {
-    collectTokens(node, tokens);
-    return;
-  }
-  for (const child of node.children) {
-    if (
-      child.startIndex === body.startIndex &&
-      child.endIndex === body.endIndex
-    ) {
-      continue;
-    }
-    collectTokens(child, tokens);
-  }
-}
-
-/**
+ * @param {Leaves} leaves
  * @param {Parser.SyntaxNode} node
  * @param {string} kind
  * @param {string} qualifiedName
  * @returns {ExtractedSymbol}
  */
-function toSymbol(node, kind, qualifiedName) {
-  /** @type {string[]} */
-  const tokenStream = [];
-  collectTokens(node, tokenStream);
-  /** @type {string[]} */
-  const signatureTokens = [];
-  collectSignatureTokens(node, signatureTokens);
+function toSymbol(leaves, node, kind, qualifiedName) {
+  const [from, to] = leafRange(leaves, node);
+  const tokenStream = leaves.normalized.slice(from, to);
   const body = node.childForFieldName("body");
-  /** @type {string[]} */
+  // The signature is everything but the body; without a body, the whole node.
+  let signatureTokens = tokenStream;
   let bodyTokens = tokenStream;
   if (body) {
-    bodyTokens = [];
-    collectTokens(body, bodyTokens);
+    const [bodyFrom, bodyTo] = leafRange(leaves, body);
+    bodyTokens = leaves.normalized.slice(bodyFrom, bodyTo);
+    signatureTokens = tokenStream
+      .slice(0, bodyFrom - from)
+      .concat(tokenStream.slice(bodyTo - from));
   }
 
   return {
@@ -271,7 +305,7 @@ function toSymbol(node, kind, qualifiedName) {
     bodyHash: sha256(textWithoutOwnName(node)),
     normalizedHash: sha256(tokenStream.join("\u001e")),
     bodyNormalizedHash: sha256(bodyTokens.join("\u001e")),
-    ...identifierHashes(node),
+    ...identifierHashes(leaves, node),
     sketch: makeSketch(tokenStream),
     tokenCount: tokenStream.length,
   };
@@ -315,9 +349,10 @@ function nodeName(node) {
 
 /**
  * @param {Parser.SyntaxNode} root
+ * @param {Leaves} leaves
  * @returns {{ symbols: ExtractedSymbol[], truncated: boolean }}
  */
-function extractSymbols(root) {
+function extractSymbols(root, leaves) {
   /** @type {ExtractedSymbol[]} */
   const symbols = [];
   /** @type {Map<string, number>} */
@@ -344,7 +379,7 @@ function extractSymbols(root) {
       const name = nodeName(node);
       const kind = /** @type {string} */ (DECLARATION_KINDS.get(node.type));
       const qualifiedName = name ? qualify(parentName, name) : parentName;
-      if (name) symbols.push(toSymbol(node, kind, qualifiedName));
+      if (name) symbols.push(toSymbol(leaves, node, kind, qualifiedName));
       if (kind === "interface" || kind === "namespace") {
         for (const child of node.namedChildren)
           visit(
@@ -373,7 +408,9 @@ function extractSymbols(root) {
     ) {
       const name = nodeName(node);
       if (name)
-        symbols.push(toSymbol(node, "class", qualify(parentName, name)));
+        symbols.push(
+          toSymbol(leaves, node, "class", qualify(parentName, name)),
+        );
       for (const child of node.namedChildren)
         visit(child, name || parentName, name || className);
       return;
@@ -386,7 +423,9 @@ function extractSymbols(root) {
     ) {
       const name = nodeName(node);
       if (name)
-        symbols.push(toSymbol(node, "function", qualify(parentName, name)));
+        symbols.push(
+          toSymbol(leaves, node, "function", qualify(parentName, name)),
+        );
       for (const child of node.namedChildren)
         visit(child, name || parentName, className);
       return;
@@ -400,7 +439,9 @@ function extractSymbols(root) {
       const name = nodeName(node);
       if (name) {
         const methodParent = className ?? parentName;
-        symbols.push(toSymbol(node, "method", qualify(methodParent, name)));
+        symbols.push(
+          toSymbol(leaves, node, "method", qualify(methodParent, name)),
+        );
       }
       for (const child of node.namedChildren)
         visit(child, name || parentName, className);
@@ -419,7 +460,7 @@ function extractSymbols(root) {
           initializer.type === "generator_function")
       ) {
         const qualifiedName = qualify(parentName, name);
-        symbols.push(toSymbol(initializer, "function", qualifiedName));
+        symbols.push(toSymbol(leaves, initializer, "function", qualifiedName));
         for (const child of initializer.namedChildren) {
           visit(child, qualifiedName, className);
         }
@@ -444,7 +485,7 @@ function extractSymbols(root) {
         ) {
           const qualifiedName = qualify(parentName, "default");
           const kind = child.type === "class" ? "class" : "function";
-          symbols.push(toSymbol(child, kind, qualifiedName));
+          symbols.push(toSymbol(leaves, child, kind, qualifiedName));
           for (const nested of child.namedChildren)
             visit(
               nested,
@@ -471,13 +512,20 @@ function extractSymbols(root) {
               symbolNode.type === "generator_function"
             ) {
               const qualifiedName = qualify(parentName, name);
-              symbols.push(toSymbol(symbolNode, "function", qualifiedName));
+              symbols.push(
+                toSymbol(leaves, symbolNode, "function", qualifiedName),
+              );
               for (const child of symbolNode.namedChildren) {
                 visit(child, qualifiedName, className);
               }
             } else {
               symbols.push(
-                toSymbol(declarator, "variable", qualify(parentName, name)),
+                toSymbol(
+                  leaves,
+                  declarator,
+                  "variable",
+                  qualify(parentName, name),
+                ),
               );
               const initializer = declarator.childForFieldName("value");
               if (initializer) {
@@ -506,7 +554,7 @@ function extractSymbols(root) {
       if (chain) {
         const [innermost, ...outer] = chain.targets;
         const qualifiedName = qualify(parentName, innermost);
-        const symbol = toSymbol(chain.value, "function", qualifiedName);
+        const symbol = toSymbol(leaves, chain.value, "function", qualifiedName);
         symbol.aliases = outer.map((t) => qualify(parentName, t)).sort();
         symbols.push(symbol);
         for (const child of chain.value.namedChildren) {
@@ -519,7 +567,7 @@ function extractSymbols(root) {
       const target = left ? memberPath(left) : null;
       if (target && right && isFunctionNode(right)) {
         const qualifiedName = qualify(parentName, target);
-        symbols.push(toSymbol(right, "function", qualifiedName));
+        symbols.push(toSymbol(leaves, right, "function", qualifiedName));
         for (const child of right.namedChildren) {
           visit(child, qualifiedName, className);
         }
@@ -538,7 +586,7 @@ function extractSymbols(root) {
       const name = key ? propertyKeyName(key) : null;
       if (name && value && isFunctionNode(value)) {
         const qualifiedName = qualify(parentName, name);
-        symbols.push(toSymbol(value, "function", qualifiedName));
+        symbols.push(toSymbol(leaves, value, "function", qualifiedName));
         for (const child of value.namedChildren) {
           visit(child, qualifiedName, className);
         }
@@ -557,7 +605,7 @@ function extractSymbols(root) {
       const name = nameNode ? propertyKeyName(nameNode) : null;
       if (name && value && isFunctionNode(value)) {
         const qualifiedName = qualify(className ?? parentName, name);
-        symbols.push(toSymbol(value, "method", qualifiedName));
+        symbols.push(toSymbol(leaves, value, "method", qualifiedName));
         for (const child of value.namedChildren) {
           visit(child, qualifiedName, className);
         }
@@ -579,7 +627,7 @@ function extractSymbols(root) {
           parentName,
           uses > 1 ? `${label}#${uses}` : label,
         );
-        symbols.push(toSymbol(node, "function", qualifiedName));
+        symbols.push(toSymbol(leaves, node, "function", qualifiedName));
         for (const child of node.namedChildren) {
           visit(child, qualifiedName, className);
         }
@@ -589,7 +637,7 @@ function extractSymbols(root) {
       const ordinal = (anonymousOrdinals.get(currentParent) ?? 0) + 1;
       anonymousOrdinals.set(currentParent, ordinal);
       const qualifiedName = `<anon@${currentParent}:${ordinal}>`;
-      symbols.push(toSymbol(node, "function", qualifiedName));
+      symbols.push(toSymbol(leaves, node, "function", qualifiedName));
       for (const child of node.namedChildren) {
         visit(child, qualifiedName, className);
       }
@@ -888,7 +936,7 @@ export default async function parseSource(job) {
     if (performance.now() - startedAt >= job.timeoutMs || tree === null) {
       throw new Error("parse_timeout: parsing exceeded the parse timeout");
     }
-    const extracted = extractSymbols(tree.rootNode);
+    const extracted = extractSymbols(tree.rootNode, collectLeaves(tree));
     const importResult = extractImports(tree.rootNode);
     const reasons = [];
     if (importResult.truncated) {
@@ -918,4 +966,39 @@ export default async function parseSource(job) {
     parser.reset();
     parser.setTimeoutMicros(0);
   }
+}
+
+/** Exported for tests: internals that have reference definitions in the tests. */
+export const __testing = { makeSketch, hash32, collectLeaves, toSymbol };
+
+/**
+ * The result of `parseBlob`: what the symbol pass stores in `blob_symbols`.
+ * @typedef {object} ParsedBlob
+ * @property {"ok"|"partial"} status
+ * @property {string|null} partialReason
+ * @property {Uint8Array} symbols gzipped JSON of the extracted symbols
+ * @property {Uint8Array} imports gzipped JSON of the import specifiers
+ */
+
+const utf8 = new TextDecoder("utf-8", { fatal: false });
+
+/**
+ * The parse pool's entry point: decode raw blob bytes (UTF-8 with replacement,
+ * BOM removed), parse them, and return the cache rows already compressed, so only
+ * a transferred input buffer and two small compressed buffers cross threads.
+ * @param {{ content: ArrayBuffer, language: string, timeoutMs: number }} job
+ * @returns {Promise<ParsedBlob>}
+ */
+export async function parseBlob(job) {
+  const result = await parseSource({
+    source: utf8.decode(job.content),
+    language: job.language,
+    timeoutMs: job.timeoutMs,
+  });
+  return {
+    status: result.status,
+    partialReason: result.partialReason,
+    symbols: gzipSync(Buffer.from(JSON.stringify(result.symbols))),
+    imports: gzipSync(Buffer.from(JSON.stringify(result.imports))),
+  };
 }

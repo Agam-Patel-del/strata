@@ -475,7 +475,7 @@ function storeHistoryConfig(db, config) {
  *   `skipSymbols` stops after history extraction (callers that run `indexSymbols` themselves).
  *   On `signal` abort, `git log` is killed, completed commits stay checkpointed, and
  *   `interrupted` is true.
- * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, reindexed: boolean, interrupted: boolean, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number, interrupted?: boolean } }>}
+ * @returns {Promise<{ headOid: string, commitCount: number, issueCount: number, reindexed: boolean, interrupted: boolean, symbolIndex: { parsed: number, skipped: number, failed: number, partial: number, interrupted?: boolean, memory?: ReturnType<ReturnType<typeof import("../parse/worker-budget.js").createWorkerBudget>["stats"]> } }>}
  */
 export async function indexRepository(db, repoPath, config, options = {}) {
   await assertSupportedGit(repoPath);
