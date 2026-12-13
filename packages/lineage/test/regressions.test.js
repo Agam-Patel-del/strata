@@ -247,3 +247,260 @@ describe("rename detection (M1, aliases)", () => {
     expect(renamed[0].reason).toContain("kept as an alias");
   });
 });
+
+describe("name evidence for rewritten symbols", () => {
+  /** @param {import("better-sqlite3").Database} db */
+  const links = (db) =>
+    /** @type {Array<{ type: string, reason: string, from: string, to: string }>} */ (
+      db
+        .prepare(
+          `SELECT e.type, e.reason,
+                  a.path || ':' || a.qualified_name AS "from",
+                  b.path || ':' || b.qualified_name AS "to"
+           FROM lineage_edges e
+           JOIN symbol_versions a ON a.id = e.from_version
+           JOIN symbol_versions b ON b.id = e.to_version
+           ORDER BY b.commit_seq, b.path, b.start_line`,
+        )
+        .all()
+    );
+  /** @param {string} repo @param {import("better-sqlite3").Database} db */
+  const run = async (repo, db) => {
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    return links(db);
+  };
+
+  it("follows a helper moved to a new file and rewritten, with its callback", async () => {
+    const { repo, db, builder } = setup("strata-lineage-namemove-");
+    builder.write(
+      "time.js",
+      [
+        "export const timeout = (ms) => ms * 2;",
+        "",
+        "export const delay = async (ms) => new Promise((resolve) => {",
+        "  setTimeout(resolve, ms);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c1");
+    builder.write("time.js", "export const timeout = (ms) => ms * 2;\n");
+    builder.write(
+      "delay.js",
+      [
+        "export default async function delay(ms, { signal }) {",
+        "  return new Promise((resolve, reject) => {",
+        "    if (signal && signal.aborted) {",
+        "      reject(new Error('aborted'));",
+        "      return;",
+        "    }",
+        "    const id = setTimeout(() => {",
+        "      signal?.removeEventListener('abort', onAbort);",
+        "      resolve();",
+        "    }, ms);",
+        "    function onAbort() {",
+        "      clearTimeout(id);",
+        "      reject(new Error('aborted'));",
+        "    }",
+        "    signal?.addEventListener('abort', onAbort, { once: true });",
+        "  });",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c2: move delay and support abort signals");
+    const all = await run(repo, db);
+    expect(all).toContainEqual(
+      expect.objectContaining({
+        type: "moved",
+        from: "time.js:delay",
+        to: "delay.js:delay",
+      }),
+    );
+    expect(all.find((e) => e.to === "delay.js:delay")?.reason).toContain(
+      "only delay deleted and only delay added",
+    );
+    expect(all).toContainEqual(
+      expect.objectContaining({
+        type: "moved",
+        from: "time.js:<anon@delay:1>",
+        to: "delay.js:<anon@delay:1>",
+      }),
+    );
+  });
+
+  it("follows a rename with a rewrite when callers switch to the new name", async () => {
+    const { repo, db, builder } = setup("strata-lineage-refswitch-");
+    builder.write(
+      "accept.js",
+      [
+        "function quality(str) {",
+        "  var parts = str.split(';');",
+        "  var q = parts[1] ? parseFloat(parts[1].split('=')[1]) : 1;",
+        "  return { value: parts[0], quality: q };",
+        "}",
+        "",
+        "export function parse(str) {",
+        "  return str.split(',').map(quality).filter(function (obj) {",
+        "    return obj.quality;",
+        "  });",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c1");
+    builder.write(
+      "accept.js",
+      [
+        "function acceptParams(str) {",
+        "  var parts = str.split(';');",
+        "  var ret = { value: parts[0], quality: 1, params: {} };",
+        "  for (var i = 1; i < parts.length; ++i) {",
+        "    var pms = parts[i].split('=');",
+        "    if (pms[0] === 'q') ret.quality = parseFloat(pms[1]);",
+        "    else ret.params[pms[0]] = pms[1];",
+        "  }",
+        "  return ret;",
+        "}",
+        "",
+        "export function parse(str) {",
+        "  return str.split(',').map(acceptParams).filter(function (obj) {",
+        "    return obj.quality;",
+        "  });",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c2: accept params");
+    const all = await run(repo, db);
+    const edge = all.find((e) => e.to === "accept.js:acceptParams");
+    expect(edge).toMatchObject({
+      type: "renamed",
+      from: "accept.js:quality",
+    });
+    expect(edge?.reason).toContain(
+      "references switched from quality to acceptParams in parse",
+    );
+  });
+
+  it("does not link a replaced method to an unrelated new one in the same class", async () => {
+    const { repo, db, builder } = setup("strata-lineage-replace-");
+    builder.write(
+      "box.js",
+      [
+        "export class Box {",
+        "  size() {",
+        "    return this.items.length;",
+        "  }",
+        "  clear() {",
+        "    this.items = [];",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c1");
+    builder.write(
+      "box.js",
+      [
+        "export class Box {",
+        "  render(target) {",
+        "    for (const item of this.items) {",
+        "      target.append(String(item));",
+        "    }",
+        "    return target;",
+        "  }",
+        "  clear() {",
+        "    this.items = [];",
+        "  }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c2: drop size, add render");
+    const all = await run(repo, db);
+    expect(all.some((e) => e.from === "box.js:Box.size")).toBe(false);
+  });
+
+  it("does not guess when several names switched and the names do not tell", async () => {
+    const { repo, db, builder } = setup("strata-lineage-ambiguous-");
+    builder.write(
+      "ops.js",
+      [
+        "function alpha(x) { return x + 1; }",
+        "function beta(x) { return x * 2; }",
+        "export function run(x) { return alpha(x) + beta(x); }",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c1");
+    builder.write(
+      "ops.js",
+      [
+        "function gamma(list) { return list.map((v) => v - 3).join(','); }",
+        "function delta(text) { return text.trim().toUpperCase(); }",
+        "export function run(x) { return gamma(x) + delta(x); }",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c2: new helpers");
+    const all = await run(repo, db);
+    // (The merge tier may still relate these tiny bodies by shared tokens; name
+    // evidence alone must not pick a pairing.)
+    expect(all.filter((e) => e.reason.includes("references switched"))).toEqual(
+      [],
+    );
+  });
+
+  it("breaks a tie by the words two names share", async () => {
+    const { repo, db, builder } = setup("strata-lineage-tiebreak-");
+    builder.write(
+      "client.js",
+      [
+        "const cloneRetryOptions = (retry) => ({ ...retry, methods: [...retry.methods] });",
+        "const cloneSearchParametersForInitHook = (params) => Array.isArray(params) ? params.map((p) => [...p]) : params;",
+        "export function cloneInit(options) {",
+        "  return { retry: cloneRetryOptions(options.retry), searchParams: cloneSearchParametersForInitHook(options.searchParams) };",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c1");
+    builder.write(
+      "client.js",
+      [
+        "import { cloneSearchParameters } from './merge.js';",
+        "export function cloneInit(options) {",
+        "  return { retry: options.retry, searchParams: cloneSearchParameters(options.searchParams) };",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.write(
+      "merge.js",
+      [
+        "export const cloneSearchParameters = (value) => {",
+        "  if (!Array.isArray(value)) return value instanceof URLSearchParams ? new URLSearchParams(value) : value;",
+        "  const copy = [];",
+        "  for (const pair of value) copy.push([pair[0], pair[1]]);",
+        "  return copy;",
+        "};",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c2: shared clone helper");
+    const all = await run(repo, db);
+    expect(all).toContainEqual(
+      expect.objectContaining({
+        type: "moved",
+        from: "client.js:cloneSearchParametersForInitHook",
+        to: "merge.js:cloneSearchParameters",
+      }),
+    );
+    expect(all.some((e) => e.from === "client.js:cloneRetryOptions")).toBe(
+      false,
+    );
+  });
+});

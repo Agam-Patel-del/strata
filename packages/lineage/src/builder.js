@@ -361,6 +361,11 @@ export function* buildLineageSteps(db, config, options = {}) {
       const symbols = row.symbols_json
         ? JSON.parse(gunzipSync(row.symbols_json).toString("utf8"))
         : [];
+      // One string per symbol instead of an array of names: cached files hold
+      // thousands of symbols, and the names are read only by name evidence.
+      for (const sym of symbols) {
+        if (Array.isArray(sym.refs)) sym.refs = sym.refs.join("\u0000");
+      }
       /** @type {import("./matcher.js").BlobLoadResult} */
       const result = { status: row.status, symbols, skipKind: null };
       blobCache.set(blobOid, result);

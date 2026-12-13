@@ -32,8 +32,10 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  *    alias `a.old`.
  * 8: a normalized hash of the body alone (`bodyNormalizedHash`).
  * 9: identifier-preserving hashes (`exactTokenHash`, `alphaHash`).
+ * 10: the identifiers each symbol uses (`refs`), so lineage can see a caller
+ *    switch from an old name to a new one.
  */
-export const EXTRACTOR_VERSION = 9;
+export const EXTRACTOR_VERSION = 10;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /**
  * Young-generation cap per parse worker. V8 sizes it from machine memory (64 MB

@@ -21,6 +21,8 @@ export const SKETCH_LENGTH = 64;
  * @property {number} tokenCount
  * @property {string[]} [aliases] other names bound to the same function in one
  *   statement (`a.old = a.new = function () {}`: `a.new` has alias `a.old`)
+ * @property {string} [refs] distinct identifiers the symbol uses (extractor 10+),
+ *   joined with NUL as loaded by the builder
  */
 
 /**

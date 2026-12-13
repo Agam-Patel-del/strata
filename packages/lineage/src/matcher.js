@@ -4,6 +4,7 @@ import { isExcluded, languageForPath } from "@strata/core";
 import {
   declaredName,
   encodeSketch,
+  splitIdentifierTokens,
   estimateContainment,
   scoreSymbolPair,
 } from "./scoring.js";
@@ -24,6 +25,14 @@ const MIN_SPLIT_MERGE_COVERAGE = 0.5;
  */
 const MIN_SPLIT_MERGE_CONTENT_SHIFT = 0.2;
 const LSH_PAIR_THRESHOLD = 1000;
+/**
+ * Body similarity a name-evidence link needs when its only evidence is code that
+ * encloses the symbols: an enclosing scope always loses a deleted symbol's name and
+ * gains an added one's, so alone it cannot tell a rename from a replacement.
+ */
+const MIN_ENCLOSING_EVIDENCE_SIMILARITY = 0.5;
+/** Word overlap (Jaccard) a name needs to break a tie between candidates. */
+const MIN_NAME_TIEBREAK_SIMILARITY = 0.5;
 const LSH_BAND_SLOTS = 8;
 
 /**
@@ -310,6 +319,368 @@ function findSimilarityCandidates(oldItems, newItems, config, options) {
 }
 
 /**
+ * A symbol's declared name for name evidence: `#` dropped, `default` ignored.
+ * @param {string} qualifiedName
+ * @returns {string|null}
+ */
+function evidenceName(qualifiedName) {
+  const name = declaredName(qualifiedName);
+  if (name === null) return null;
+  const bare = name.startsWith("#") ? name.slice(1) : name;
+  return bare === "" || bare === "default" ? null : bare;
+}
+
+/**
+ * Tier 4c (see matchCommit): link unmatched deleted and added symbols by name
+ * evidence. Mutates the file contexts' matched flags and `crossPrimaryMatches`.
+ * @param {{
+ *   fileContexts: Array<{ oldPath: string, newPath: string, oldBlob: string|null, isCopy: boolean, isFileRename: boolean, oldSymbols: ActiveSymbol[], newSymbols: SymbolSnapshot[], oldMatched: boolean[], newMatched: boolean[], primaryMatches: Array<{ oi: number, ni: number }> }>,
+ *   crossPrimaryMatches: Array<{ oldFi: number, oi: number, newFi: number, ni: number, type: string, score: number, reason: string }>,
+ *   loadBlob: (blobOid: string, path: string) => BlobLoadResult,
+ *   weights: import("@strata/core/config").StrataConfig["lineage"]["weights"],
+ * }} input
+ */
+function matchByNameEvidence({
+  fileContexts,
+  crossPrimaryMatches,
+  loadBlob,
+  weights,
+}) {
+  /** @type {Array<{ fi: number, oi: number, sym: ActiveSymbol, name: string }>} */
+  const deleted = [];
+  /** @type {Array<{ fi: number, ni: number, sym: SymbolSnapshot, path: string, name: string }>} */
+  const added = [];
+  fileContexts.forEach((ctx, fi) => {
+    if (!ctx.isCopy) {
+      ctx.oldSymbols.forEach((sym, oi) => {
+        const name = evidenceName(sym.qualifiedName);
+        if (!ctx.oldMatched[oi] && name) deleted.push({ fi, oi, sym, name });
+      });
+    }
+    ctx.newSymbols.forEach((sym, ni) => {
+      const name = evidenceName(sym.qualifiedName);
+      if (!ctx.newMatched[ni] && name) {
+        added.push({ fi, ni, sym, path: ctx.newPath, name });
+      }
+    });
+  });
+  if (deleted.length === 0 || added.length === 0) return;
+
+  /** @param {{ startLine: number, endLine: number }} outer @param {{ startLine: number, endLine: number }} inner */
+  const encloses = (outer, inner) =>
+    outer.startLine <= inner.startLine && outer.endLine >= inner.endLine;
+
+  /**
+   * @param {{ fi: number, oi: number, sym: ActiveSymbol }} d
+   * @param {{ fi: number, ni: number, sym: SymbolSnapshot, path: string }} a
+   * @param {string} type
+   * @param {string} reason
+   */
+  const link = (d, a, type, reason) => {
+    fileContexts[d.fi].oldMatched[d.oi] = true;
+    fileContexts[a.fi].newMatched[a.ni] = true;
+    const b = scoreSymbolPair(d.sym, a.sym, weights, {
+      crossFile: d.sym.path !== a.path,
+    });
+    crossPrimaryMatches.push({
+      oldFi: d.fi,
+      oi: d.oi,
+      newFi: a.fi,
+      ni: a.ni,
+      type,
+      score: b.score,
+      reason: `${reason}, body similarity ${b.bodySimilarity.toFixed(2)}`,
+    });
+    linkChildren(d, a);
+  };
+  /**
+   * Carry a linked pair's unmatched nested symbols along: a child whose name,
+   * with the old parent's name replaced by the new one, is the name of exactly one
+   * unmatched symbol inside the new parent (`<anon@delay:1>`, `Ky.#x.y` -> `x.y`).
+   * @param {{ fi: number, oi: number, sym: ActiveSymbol }} d
+   * @param {{ fi: number, ni: number, sym: SymbolSnapshot, path: string }} a
+   */
+  const linkChildren = (d, a) => {
+    const oldCtx = fileContexts[d.fi];
+    const newCtx = fileContexts[a.fi];
+    /** @type {Map<string, number[]>} */
+    const newByName = new Map();
+    newCtx.newSymbols.forEach((sym, ni) => {
+      if (newCtx.newMatched[ni] || !encloses(a.sym, sym) || ni === a.ni) return;
+      newByName.set(sym.qualifiedName, [
+        ...(newByName.get(sym.qualifiedName) ?? []),
+        ni,
+      ]);
+    });
+    /** @type {Array<{ oi: number, ni: number }>} */
+    const pairs = [];
+    /** @type {Map<string, number>} */
+    const oldNameCount = new Map();
+    const children = oldCtx.oldSymbols
+      .map((sym, oi) => ({ sym, oi }))
+      .filter(
+        ({ sym, oi }) =>
+          !oldCtx.oldMatched[oi] &&
+          oi !== d.oi &&
+          sym.path === d.sym.path &&
+          encloses(d.sym, sym) &&
+          sym.qualifiedName.includes(d.sym.qualifiedName),
+      );
+    for (const { sym } of children) {
+      oldNameCount.set(
+        sym.qualifiedName,
+        (oldNameCount.get(sym.qualifiedName) ?? 0) + 1,
+      );
+    }
+    for (const { sym, oi } of children) {
+      if (oldNameCount.get(sym.qualifiedName) !== 1) continue;
+      const mapped = sym.qualifiedName
+        .split(d.sym.qualifiedName)
+        .join(a.sym.qualifiedName);
+      const targets = newByName.get(mapped) ?? [];
+      if (targets.length === 1) pairs.push({ oi, ni: targets[0] });
+    }
+    for (const { oi, ni } of pairs) {
+      const child = oldCtx.oldSymbols[oi];
+      const target = newCtx.newSymbols[ni];
+      oldCtx.oldMatched[oi] = true;
+      newCtx.newMatched[ni] = true;
+      const b = scoreSymbolPair(child, target, weights, {
+        crossFile: child.path !== a.path,
+      });
+      crossPrimaryMatches.push({
+        oldFi: d.fi,
+        oi,
+        newFi: a.fi,
+        ni,
+        type:
+          child.path !== a.path || newCtx.isFileRename ? "moved" : "modified",
+        score: b.score,
+        reason: `inside ${d.sym.qualifiedName} -> ${a.sym.qualifiedName}, linked by name evidence, body similarity ${b.bodySimilarity.toFixed(2)}`,
+      });
+    }
+  };
+  /**
+   * @param {{ sym: ActiveSymbol }} d
+   * @param {{ fi: number, sym: SymbolSnapshot, path: string }} a
+   */
+  const edgeType = (d, a) =>
+    d.sym.path !== a.path || fileContexts[a.fi].isFileRename
+      ? "moved"
+      : declaredName(d.sym.qualifiedName) === declaredName(a.sym.qualifiedName)
+        ? "modified"
+        : "renamed";
+
+  // Same name, other file.
+  /** @type {Map<string, { d: typeof deleted, a: typeof added }>} */
+  const byName = new Map();
+  for (const d of deleted) {
+    const entry = byName.get(d.name) ?? { d: [], a: [] };
+    entry.d.push(d);
+    byName.set(d.name, entry);
+  }
+  for (const a of added) {
+    const entry = byName.get(a.name);
+    if (entry) entry.a.push(a);
+  }
+  for (const name of [...byName.keys()].sort()) {
+    const entry = /** @type {{ d: typeof deleted, a: typeof added }} */ (
+      byName.get(name)
+    );
+    if (entry.d.length !== 1 || entry.a.length !== 1) continue;
+    const [d] = entry.d;
+    const [a] = entry.a;
+    if (d.sym.path === a.path) continue;
+    if (!kindsCompatibleForSplitMerge(d.sym.kind, a.sym.kind)) continue;
+    link(
+      d,
+      a,
+      "moved",
+      `only ${name} deleted and only ${name} added in this commit, moved ${d.sym.path} -> ${a.path}`,
+    );
+  }
+
+  // References switched, from code that survives the commit.
+  const remainingDeleted = deleted.filter(
+    (d) => !fileContexts[d.fi].oldMatched[d.oi],
+  );
+  const remainingAdded = added.filter(
+    (a) => !fileContexts[a.fi].newMatched[a.ni],
+  );
+  if (remainingDeleted.length === 0 || remainingAdded.length === 0) return;
+  /** @type {Map<string, typeof remainingDeleted>} */
+  const deletedByName = new Map();
+  for (const d of remainingDeleted) {
+    deletedByName.set(d.name, [...(deletedByName.get(d.name) ?? []), d]);
+  }
+  /** @type {Map<string, typeof remainingAdded>} */
+  const addedByName = new Map();
+  for (const a of remainingAdded) {
+    addedByName.set(a.name, [...(addedByName.get(a.name) ?? []), a]);
+  }
+
+  /** Old symbols' refs, read from the old blob's cached parse (lazily per file). */
+  /** @type {Map<number, Map<string, string|undefined>>} */
+  const oldRefsByFile = new Map();
+  /** @param {number} fi @param {ActiveSymbol} sym */
+  const oldRefs = (fi, sym) => {
+    let byKey = oldRefsByFile.get(fi);
+    if (!byKey) {
+      byKey = new Map();
+      const ctx = fileContexts[fi];
+      if (ctx.oldBlob) {
+        const result = loadBlob(ctx.oldBlob, ctx.oldPath);
+        for (const s of result.symbols) {
+          byKey.set(`${s.qualifiedName}\u0000${s.startLine}`, s.refs);
+        }
+      }
+      oldRefsByFile.set(fi, byKey);
+    }
+    return byKey.get(`${sym.qualifiedName}\u0000${sym.startLine}`);
+  };
+  /** A ref's name: `.name` (a property) and `#name` (private) count as `name`. */
+  /** @param {string} ref */
+  const bare = (ref) => ref.replace(/^\.?#?/, "");
+
+  const survivors = [
+    ...fileContexts.flatMap((ctx, fi) =>
+      ctx.primaryMatches.map((m) => ({
+        oldFi: fi,
+        oi: m.oi,
+        newFi: fi,
+        ni: m.ni,
+      })),
+    ),
+    ...crossPrimaryMatches,
+  ];
+
+  /** @type {Map<string, { d: (typeof remainingDeleted)[number], a: (typeof remainingAdded)[number], outside: string[], enclosing: string[] }>} */
+  const support = new Map();
+  for (const pair of survivors) {
+    const oldSym = fileContexts[pair.oldFi].oldSymbols[pair.oi];
+    const newSym = fileContexts[pair.newFi].newSymbols[pair.ni];
+    const packedBefore = oldRefs(pair.oldFi, oldSym);
+    const packedAfter = newSym.refs;
+    if (packedBefore === undefined || packedAfter === undefined) continue;
+    const before = packedBefore === "" ? [] : packedBefore.split("\u0000");
+    const after = packedAfter === "" ? [] : packedAfter.split("\u0000");
+    // Compared as written (`quality` and `obj.quality` differ), then by name.
+    const beforeSet = new Set(before);
+    const afterSet = new Set(after);
+    const gone = [
+      ...new Set(
+        before
+          .filter((r) => !afterSet.has(r))
+          .map(bare)
+          .filter((r) => deletedByName.has(r)),
+      ),
+    ];
+    const came = [
+      ...new Set(
+        after
+          .filter((r) => !beforeSet.has(r))
+          .map(bare)
+          .filter((r) => addedByName.has(r)),
+      ),
+    ];
+    if (gone.length === 0 || came.length === 0) continue;
+    const newPath = fileContexts[pair.newFi].newPath;
+    for (const n of gone) {
+      for (const d of deletedByName.get(n) ?? []) {
+        for (const m of came) {
+          for (const a of addedByName.get(m) ?? []) {
+            if (!kindsCompatibleForSplitMerge(d.sym.kind, a.sym.kind)) continue;
+            const key = `${d.fi}:${d.oi}>${a.fi}:${a.ni}`;
+            const entry = support.get(key) ?? {
+              d,
+              a,
+              outside: [],
+              enclosing: [],
+            };
+            const enclosingD =
+              oldSym.path === d.sym.path && encloses(oldSym, d.sym);
+            const enclosingA = newPath === a.path && encloses(newSym, a.sym);
+            (enclosingD || enclosingA ? entry.enclosing : entry.outside).push(
+              newSym.qualifiedName,
+            );
+            support.set(key, entry);
+          }
+        }
+      }
+    }
+  }
+  // Evidence from enclosing code alone also needs similar bodies.
+  const accepted = [...support.values()].filter((entry) => {
+    if (entry.outside.length > 0) return true;
+    const b = scoreSymbolPair(entry.d.sym, entry.a.sym, weights, {
+      crossFile: entry.d.sym.path !== entry.a.path,
+    });
+    return b.bodySimilarity >= MIN_ENCLOSING_EVIDENCE_SIMILARITY;
+  });
+  // Each symbol takes its only candidate; with several, the one whose name shares
+  // clearly the most words with it (`cloneSearchParametersForInitHook` ->
+  // `cloneSearchParameters` over `cloneRetryOptions`). A pair must be chosen
+  // from both sides.
+  /** @param {string} x @param {string} y */
+  const nameSimilarity = (x, y) => {
+    const a = new Set(splitIdentifierTokens(x));
+    const b = new Set(splitIdentifierTokens(y));
+    const shared = [...a].filter((t) => b.has(t)).length;
+    const union = new Set([...a, ...b]).size;
+    return union === 0 ? 0 : shared / union;
+  };
+  /** @param {Array<(typeof accepted)[number]>} options */
+  const choose = (options) => {
+    if (options.length === 1) return options[0];
+    const ranked = options
+      .map((entry) => ({
+        entry,
+        sim: nameSimilarity(entry.d.name, entry.a.name),
+      }))
+      .sort((x, y) => y.sim - x.sim);
+    return ranked[0].sim >= MIN_NAME_TIEBREAK_SIMILARITY &&
+      ranked[0].sim > ranked[1].sim
+      ? ranked[0].entry
+      : null;
+  };
+  /** @type {Map<string, Array<(typeof accepted)[number]>>} */
+  const byDeleted = new Map();
+  /** @type {Map<string, Array<(typeof accepted)[number]>>} */
+  const byAdded = new Map();
+  for (const entry of accepted) {
+    const dKey = `${entry.d.fi}:${entry.d.oi}`;
+    const aKey = `${entry.a.fi}:${entry.a.ni}`;
+    byDeleted.set(dKey, [...(byDeleted.get(dKey) ?? []), entry]);
+    byAdded.set(aKey, [...(byAdded.get(aKey) ?? []), entry]);
+  }
+  accepted.sort(
+    (x, y) =>
+      x.d.fi - y.d.fi || x.d.oi - y.d.oi || x.a.fi - y.a.fi || x.a.ni - y.a.ni,
+  );
+  for (const entry of accepted) {
+    const fromDeleted = choose(
+      byDeleted.get(`${entry.d.fi}:${entry.d.oi}`) ?? [],
+    );
+    const fromAdded = choose(byAdded.get(`${entry.a.fi}:${entry.a.ni}`) ?? []);
+    if (fromDeleted !== entry || fromAdded !== entry) continue;
+    const users = [...new Set([...entry.outside, ...entry.enclosing])]
+      .sort()
+      .slice(0, 3)
+      .join(", ");
+    const where =
+      entry.d.sym.path !== entry.a.path
+        ? `, moved ${entry.d.sym.path} -> ${entry.a.path}`
+        : "";
+    link(
+      entry.d,
+      entry.a,
+      edgeType(entry.d, entry.a),
+      `references switched from ${entry.d.name} to ${entry.a.name} in ${users}${where}`,
+    );
+  }
+}
+
+/**
  * Match symbols for a single commit and update `currentState` deterministically.
  * @param {CommitInput} commit
  * @param {FileChangeInput[]} changes
@@ -347,6 +718,7 @@ export function matchCommit(
    * @typedef {object} FileContext
    * @property {string} oldPath
    * @property {string} newPath
+   * @property {string|null} oldBlob
    * @property {string} status
    * @property {boolean} isFileRename
    * @property {boolean} isCopy
@@ -466,6 +838,7 @@ export function matchCommit(
     fileContexts.push({
       oldPath,
       newPath: change.path,
+      oldBlob: change.oldBlob,
       status: change.status,
       isFileRename: change.status === "R" && oldPath !== change.path,
       isCopy: change.status === "C",
@@ -1330,6 +1703,21 @@ export function matchCommit(
       }
     }
   }
+
+  // Tier 4c: name evidence for symbols rewritten too much for similarity.
+  //   - Same name, other file: the only unmatched deleted symbol with a declared
+  //     name and the only unmatched added one with it, in different files (a
+  //     helper moved and rewritten; a leading `#` is ignored).
+  //   - References switched: code that survives the commit (a matched pair)
+  //     stopped using the deleted symbol's name and started using the added one's
+  //     (a rename or move with a rewrite; callers were updated).
+  // Each link must be the only candidate for both symbols.
+  matchByNameEvidence({
+    fileContexts,
+    crossPrimaryMatches,
+    loadBlob,
+    weights: config.lineage.weights,
+  });
 
   // Cross-file Split & Merge detection (bounded)
   const crossSplitCandidatesOld = [];

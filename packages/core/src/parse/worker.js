@@ -49,7 +49,14 @@ function checkDeadline() {
  * @property {number[]} sketch
  * @property {number} tokenCount
  * @property {string[]} [aliases]
+ * @property {string[]} [refs] the distinct identifiers in the symbol (nested
+ *   symbols included), without its own name, sorted, property names prefixed with
+ *   `.` (`obj.name` -> `.name`); absent when there are more
+ *   than MAX_REFS, so a missing name always means the code no longer uses it
  */
+
+/** Most distinct identifiers kept per symbol (see ExtractedSymbol.refs). */
+const MAX_REFS = 256;
 
 /**
  * @param {string} language
@@ -162,6 +169,8 @@ function isIdentifierType(type) {
  * @property {string[]} exact identifier text, or `type:text` for other leaves
  * @property {string[]} normalized `ID` for identifiers, else as `exact`
  * @property {boolean[]} identifier
+ * @property {boolean[]} property identifier leaves naming a property
+ *   (`obj.name`, `this.#name`), told apart from plain names in `refs`
  */
 
 /**
@@ -170,7 +179,13 @@ function isIdentifierType(type) {
  */
 function collectLeaves(tree) {
   /** @type {Leaves} */
-  const leaves = { start: [], exact: [], normalized: [], identifier: [] };
+  const leaves = {
+    start: [],
+    exact: [],
+    normalized: [],
+    identifier: [],
+    property: [],
+  };
   const cursor = tree.walk();
   try {
     let visited = 0;
@@ -187,6 +202,10 @@ function collectLeaves(tree) {
           leaves.exact.push(exact);
           leaves.normalized.push(id ? "ID" : exact);
           leaves.identifier.push(id);
+          leaves.property.push(
+            type === "property_identifier" ||
+              type === "private_property_identifier",
+          );
         }
       }
       while (!cursor.gotoNextSibling()) {
@@ -273,6 +292,28 @@ function identifierHashes(leaves, node) {
 }
 
 /**
+ * The distinct identifiers of a symbol without its own name, or undefined when
+ * there are more than MAX_REFS (see ExtractedSymbol.refs).
+ * @param {Leaves} leaves
+ * @param {Parser.SyntaxNode} node
+ * @returns {string[]|undefined}
+ */
+function symbolRefs(leaves, node) {
+  const [from, to] = leafRange(leaves, node);
+  const name = node.childForFieldName("name");
+  const [skipFrom, skipTo] = name ? leafRange(leaves, name) : [to, to];
+  /** @type {Set<string>} */
+  const refs = new Set();
+  for (let i = from; i < to; i += 1) {
+    if ((i < skipFrom || i >= skipTo) && leaves.identifier[i]) {
+      refs.add(leaves.property[i] ? `.${leaves.exact[i]}` : leaves.exact[i]);
+      if (refs.size > MAX_REFS) return undefined;
+    }
+  }
+  return [...refs].sort();
+}
+
+/**
  * @param {Leaves} leaves
  * @param {Parser.SyntaxNode} node
  * @param {string} kind
@@ -308,6 +349,7 @@ function toSymbol(leaves, node, kind, qualifiedName) {
     ...identifierHashes(leaves, node),
     sketch: makeSketch(tokenStream),
     tokenCount: tokenStream.length,
+    refs: symbolRefs(leaves, node),
   };
 }
 
