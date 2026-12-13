@@ -19,6 +19,10 @@ export const configSchema = z
         maxFilesPerCommitForSymbols: positiveInteger.default(300),
         maxFilesPerCommitForCochange: positiveInteger.default(30),
         parseTimeoutMs: positiveInteger.default(5_000),
+        // V8 heap cap per parse worker. A blob that exceeds it kills only that worker
+        // (recorded as worker_out_of_memory), never the indexer. A 1 MB file of many
+        // small functions needs 128-256 MB.
+        parseWorkerHeapMb: positiveInteger.default(512),
         gitInactivityTimeoutMs: positiveInteger.default(60_000),
         maxCandidatePairsPerFile: positiveInteger.default(200_000),
       })

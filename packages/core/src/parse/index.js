@@ -27,6 +27,12 @@ const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;
 /** Issue kinds whose blobs are not cached and are retried by the next run. */
+/**
+ * Cached parse failures that depend on a configured limit, not only on the content;
+ * they are retried when the limits change.
+ */
+const LIMIT_DEPENDENT_FAILURE_KINDS = ["parse_timeout", "worker_out_of_memory"];
+
 export const TRANSIENT_BLOB_ISSUE_KINDS = /** @type {const} */ ([
   "git_timeout",
   "blob_read_failed",
@@ -45,6 +51,7 @@ function symbolCheckpointKey(config) {
     exclude: config.exclude,
     maxBlobBytes: config.limits.maxBlobBytes,
     parseTimeoutMs: config.limits.parseTimeoutMs,
+    parseWorkerHeapMb: config.limits.parseWorkerHeapMb,
   });
 }
 
@@ -99,11 +106,12 @@ export function isExcluded(path, patterns) {
   });
 }
 
+// The duplicate check is pinned to its index (see lineage/builder.js insertIssue).
 const issueInsertSql = `
     INSERT INTO index_issues (commit_oid, path, blob_oid, stage, kind, detail)
     SELECT ?, ?, ?, 'symbol-index', ?, ?
     WHERE NOT EXISTS (
-      SELECT 1 FROM index_issues
+      SELECT 1 FROM index_issues INDEXED BY idx_issues_path
       WHERE commit_oid IS ? AND path IS ? AND blob_oid IS ?
         AND stage = 'symbol-index' AND kind = ? AND detail = ?
     )
@@ -151,6 +159,9 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       minThreads: 1,
       maxThreads: workerCount,
       maxQueue: maxInFlight,
+      resourceLimits: {
+        maxOldGenerationSizeMb: config.limits.parseWorkerHeapMb,
+      },
     });
   let pool = createWorkerPool();
   // A job waits behind at most MAX_FILES_IN_FLIGHT_PER_WORKER - 1 others on its
@@ -207,6 +218,20 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
     getMetaValue.get("symbols_checkpoint_key")
   )?.value;
   if (storedKey !== checkpointKey) {
+    // Failures caused by a limit rather than by the content are retried under the
+    // new limits: drop their cache rows and issues; the rescan records them again
+    // if they still fail.
+    const limitKinds = LIMIT_DEPENDENT_FAILURE_KINDS.map((k) => `'${k}'`).join(
+      ", ",
+    );
+    db.prepare(
+      `DELETE FROM blob_symbols WHERE status = 'failed' AND blob_oid IN (
+         SELECT blob_oid FROM index_issues
+         WHERE stage = 'symbol-index' AND kind IN (${limitKinds}) AND blob_oid IS NOT NULL)`,
+    ).run();
+    db.prepare(
+      `DELETE FROM index_issues WHERE stage = 'symbol-index' AND kind IN (${limitKinds})`,
+    ).run();
     setMetaValue.run("symbols_last_seq", "0");
     setMetaValue.run("symbols_checkpoint_key", checkpointKey);
   }
@@ -377,8 +402,14 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
           task.commitOid,
           task.path,
           task.oid,
-          detail.includes("parse_timeout") ? "parse_timeout" : "parse_failed",
-          detail,
+          /** @type {any} */ (error)?.code === "ERR_WORKER_OUT_OF_MEMORY"
+            ? "worker_out_of_memory"
+            : detail.includes("parse_timeout")
+              ? "parse_timeout"
+              : "parse_failed",
+          /** @type {any} */ (error)?.code === "ERR_WORKER_OUT_OF_MEMORY"
+            ? `Parse worker exceeded limits.parseWorkerHeapMb (${config.limits.parseWorkerHeapMb} MB) and was replaced: ${detail}`
+            : detail,
         );
       }
     } finally {
