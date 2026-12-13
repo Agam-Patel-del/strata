@@ -16,7 +16,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 2 — Git history extraction and resumable storage (M1)
 
-**Status: Complete**
+**Status: Implemented; memory target not met**
 
 **Build:** Stream NUL-delimited Git output through `spawn`, parse commits and file changes incrementally, persist in batches, checkpoint progress, and handle root/merge/shallow history, unusual paths, timeouts, and Git failures.
 
@@ -24,7 +24,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 **Exit check:** Fixture coverage includes unusual filenames and merges; interrupted and uninterrupted runs produce equivalent index data; a representative large-repository run measures memory use against the M1 target.
 
-**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and Vitest. Real temporary-repository tests cover rename detection, newline-containing filenames, incremental indexing, file-limit skipping, and history-rewrite detection.
+**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and Vitest. Real temporary-repository tests cover rename detection, newline-containing filenames, incremental indexing, file-limit skipping, and history-rewrite detection. Property tests (fast-check) check that arbitrary byte streams never crash the parser and that generated commits are stored exactly at any chunk boundary. M1's React target (under 500 MB RSS) is **not met**: `pnpm bench:real` measured a 1,564 MB peak on React, dominated by one parse worker per CPU (about 140 MB each).
 
 ## Stage 3 — Symbol extraction and blob cache (M2)
 
@@ -36,7 +36,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 **Exit check:** Extraction tests cover supported symbol forms and malformed/oversized/binary inputs; repeated indexing reuses cached results; a scale run checks worker/WASM memory behavior.
 
-**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and 12 Vitest tests). A temporary 50,000-blob run parsed all blobs with no failures or partial results; the second run parsed zero blobs. Sampled process RSS was 64.3 MiB at start, 929.5 MiB peak, and 529.2 MiB at completion. Workers were recycled every 5,000 parses, but the process-wide RSS measurement does not isolate WASM memory, so the no-WASM-growth acceptance criterion remains unconfirmed.
+**Verification:** `pnpm run check` passes. Workers have a heap cap (`limits.parseWorkerHeapMb`, default 512); an overflow is recorded as `worker_out_of_memory`. `.ts` files use the TypeScript grammar, other JS/TS files the TSX grammar; interfaces, type aliases, enums and namespaces are symbols. A temporary 50,000-blob run parsed all blobs with no failures or partial results; the second run parsed zero blobs. Sampled process RSS was 64.3 MiB at start, 929.5 MiB peak, and 529.2 MiB at completion. Workers were recycled every 5,000 parses, but the process-wide RSS measurement does not isolate WASM memory, so the no-WASM-growth acceptance criterion remains unconfirmed.
 
 ## Stage 4 — Symbol identity and lineage (M3)
 
@@ -48,7 +48,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 **Exit check:** Deterministic fixtures cover edits, renames, moves, splits, merges, and delete/re-add; evaluation reports precision/recall/F1 and rename/move results against the baseline.
 
-**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and all Vitest tests (including deterministic fixtures, checkpoint/resume equivalence, candidate-limit fallback, failed-blob preservation, recursive CTE cycle guard/depth bounds, and evaluation assertions). `pnpm eval` across 4 pinned synthetic corpus repos (110 labeled transitions, 57 rename/move transitions) reports overall Precision 1.000 / Recall 0.991 / F1 0.995 and Rename/Move Precision 1.000 / Recall 0.982 / F1 0.991, beating `git log -L` (overall recall 0.782, rename/move recall 0.614) and `git log --follow` (overall recall 0.809, rename/move recall 0.632) with 0 delete/re-add false links.
+**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and all Vitest tests (including deterministic fixtures, checkpoint/resume equivalence, candidate-limit fallback, failed-blob preservation, recursive CTE cycle guard/depth bounds, and evaluation assertions). `pnpm eval` across 4 pinned synthetic corpus repos (110 labeled transitions, 57 rename/move transitions) reports overall Precision 1.000 / Recall 0.991 / F1 0.995 and Rename/Move Precision 1.000 / Recall 0.982 / F1 0.991, beating `git log -L` (overall recall 0.782, rename/move recall 0.614) and `git log --follow` (overall recall 0.809, rename/move recall 0.632) with 0 delete/re-add false links. The synthetic corpus was built alongside the matcher, so `pnpm eval:real` also scores hand-labeled commits from express, ky and zod (123 transitions, `eval/ground-truth/real-*.json`): Precision 0.957 / Recall 0.902 / F1 0.929, rename/move F1 0.880. These labels are a development set; a held-out set labeled by someone else is still needed.
 
 ## Stage 5 — Change analysis and evaluation (M4)
 
@@ -60,7 +60,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 **Exit check:** Mass changes are excluded as specified; every suspect includes evidence and is labeled as a suspect; evaluation and top-k suspect metrics are reproducible and reported.
 
-**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including analysis unit/integration tests, checkpoint/resume equivalence, and M4 evaluation assertions). `pnpm eval` reports M3 Lineage F1 0.995 (no regression) and M4 Analysis: Classification 7/7 (100.0%), Mass Exclusions 1/1, Suspect Labels 10/10 labeled `suspect` with evidence, and Suspect Hit Rate Top-1 1.000 / Top-3 1.000 / Top-5 1.000 across the 3 deterministic suspect repos (`eval/results/baseline-m4.json`).
+**Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including analysis unit/integration tests, checkpoint/resume equivalence, and M4 evaluation assertions). `pnpm eval` reports M3 Lineage F1 0.995 (no regression) and M4 Analysis: Classification 7/7 (100.0%), Mass Exclusions 1/1, Suspect Labels 10/10 labeled `suspect` with evidence, and Suspect Hit Rate Top-1 1.000 / Top-3 1.000 / Top-5 1.000 across the 3 deterministic suspect repos, each ranked at the fix's parent (`eval/results/baseline-m4.json`). On 25 real regressions and reverts (`eval/real/szz.js`), suspects reach Top-1 0.68 / Top-3 0.80 / Top-5 0.80, against 0.68 / 0.76 / 0.80 for `git log -L` recency; 5 cases are out of reach because the bug was introduced in a different symbol from the one fixed.
 
 ## Stage 6 — CLI and query API (M5)
 
@@ -88,7 +88,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 8 — Reliability, incremental operation, and scale (M7)
 
-**Status: Complete**
+**Status: Reliability complete; scale targets not met**
 
 **Build:** Close robustness gaps with fault injection, resource monitoring/backpressure, crash and signal handling, incremental indexing and history-rewrite detection, query/memory benchmarks, and documented degradation behavior.
 
@@ -97,6 +97,8 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 **Exit check:** Fault and scale suites meet the documented acceptance targets; interrupted runs resume correctly; degradation is visible and no failure silently yields complete-looking results.
 
 **Verification:** `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including `packages/core/test/reliability.test.js` covering empty/single-commit/detached/bare/space-path/file-dir-flip/invalid-UTF-8 hazards, missing-blob fault injection, `AbortSignal` resume equivalence, history-rewrite detection, memory pressure guard, and heartbeat stuck watchdog). `node bench/run.js` on 1,500 commits measured 158.6 commits/sec, 794.34 MiB peak RSS (< 2 GiB), 677.5 ms incremental 100-commit index (< 10 s), history p95 35.76 ms (< 200 ms), and co-change p95 0.28 ms (< 300 ms), documented in [docs/RELIABILITY.md](./docs/RELIABILITY.md). `pnpm eval` passes with no regressions.
+
+Added since: property tests for indexing determinism and resume (random histories, random aborts), SIGKILL-at-random-moments and Ctrl-C tests through the real CLI, fault injection (git dying mid-stream, worker out of memory, parse timeouts), and hazard fixtures (submodule, CRLF/BOM, minified bundle, 10 MB file, 100,000-file commit, unicode/newline paths). On real repositories (`pnpm bench:real`), the incremental +100 commits target (under 10 s) is met on ky, express and zod but **not on React (23.6 s)**, where SZZ dominates; **"100k commits in 15 min" is not met** (React's 15k commits took 29.6 min, 76% SZZ).
 
 ## Stage 9 — Stretch capabilities (M8)
 
