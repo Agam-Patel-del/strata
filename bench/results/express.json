@@ -3,7 +3,7 @@
   "kind": "mid-size JavaScript framework",
   "url": "https://github.com/expressjs/express.git",
   "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
-  "measuredAt": "2026-12-13T16:04:38.928Z",
+  "measuredAt": "2026-12-13T17:34:00.627Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,16 +17,16 @@
   },
   "full": {
     "commits": 3816,
-    "ms": 25795.4,
-    "commitsPerSec": 147.9,
+    "ms": 25925.3,
+    "commitsPerSec": 147.2,
     "stagesMs": {
-      "historyAndSymbols": 16681.5,
-      "lineage": 2484.7,
-      "classify": 469,
-      "cochange": 837.8,
-      "imports": 304.9,
-      "szz": 4728.9,
-      "suspects": 286.9
+      "historyAndSymbols": 17678.6,
+      "lineage": 2483.3,
+      "classify": 234,
+      "cochange": 718.8,
+      "imports": 319.4,
+      "szz": 4197.7,
+      "suspects": 291.7
     },
     "blobs": {
       "parsed": 4892,
@@ -44,22 +44,22 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 756.7
+        "peakRssMb": 699
       }
     },
     "szzFixCommits": 577
   },
   "incremental100": {
     "commits": 100,
-    "ms": 861.6,
+    "ms": 1135.1,
     "stagesMs": {
-      "historyAndSymbols": 345.7,
-      "lineage": 64.8,
-      "classify": 28.6,
-      "cochange": 51.8,
-      "imports": 14.7,
-      "szz": 184.5,
-      "suspects": 169.6
+      "historyAndSymbols": 395.2,
+      "lineage": 110.8,
+      "classify": 57.3,
+      "cochange": 60.6,
+      "imports": 97.7,
+      "szz": 219.8,
+      "suspects": 191.6
     },
     "blobs": {
       "parsed": 51,
@@ -77,14 +77,14 @@
         "resizes": 1,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 356.5
+        "peakRssMb": 347.4
       }
     }
   },
-  "peakRssMb": 757.5,
+  "peakRssMb": 710.1,
   "peakRssMbByRun": {
-    "full": 757.5,
-    "incremental": 365.5
+    "full": 710.1,
+    "incremental": 350.8
   },
   "dbSizeMb": 94.2,
   "repoObjectsMb": 10.9,
@@ -121,34 +121,34 @@
   ],
   "queryMs": {
     "resolve": {
-      "p50": 0.046,
-      "p95": 0.12,
-      "max": 0.347
+      "p50": 0.05,
+      "p95": 0.102,
+      "max": 0.343
     },
     "historyPage": {
-      "p50": 0.122,
-      "p95": 0.378,
-      "max": 0.938
+      "p50": 0.127,
+      "p95": 0.361,
+      "max": 0.904
     },
     "historyPageBusiest": {
-      "p50": 0.294,
-      "p95": 0.665,
-      "max": 1.045
+      "p50": 0.43,
+      "p95": 2.578,
+      "max": 9.995
     },
     "cochange": {
       "p50": 0.112,
-      "p95": 0.269,
-      "max": 0.429
+      "p95": 0.196,
+      "max": 0.335
     },
     "suspects": {
-      "p50": 0.066,
-      "p95": 0.187,
-      "max": 0.385
+      "p50": 0.067,
+      "p95": 0.126,
+      "max": 0.337
     },
     "dependencies": {
       "p50": 0.077,
-      "p95": 0.134,
-      "max": 0.142
+      "p95": 0.137,
+      "max": 0.163
     }
   }
 }

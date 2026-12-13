@@ -304,6 +304,37 @@ describe("parse cache correctness (C3, C5)", () => {
     ).toEqual({ n: 0 });
   });
 
+  it("purges older cache rows after a version change, and skips the scan otherwise", async () => {
+    const repo = createRepo();
+    commitFiles(repo, { "a.js": "export const a = 1;\n" }, "one");
+    const db = memoryDb();
+    await indexRepository(db, repo, parseConfig({}));
+    const oldRows = () =>
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM blob_symbols WHERE extractor_version <> ?",
+        )
+        .get(EXTRACTOR_VERSION);
+    const insertOld = db.prepare(
+      "INSERT INTO blob_symbols (blob_oid, extractor_version, language, status, symbols_json) VALUES (?, ?, 'tsx', 'skipped', NULL)",
+    );
+
+    // The stored version matches: no older rows can exist (each cache write
+    // stores the version), so the cache is not scanned. A planted row stays.
+    insertOld.run("planted", EXTRACTOR_VERSION - 1);
+    commitFiles(repo, { "b.js": "export const b = 2;\n" }, "two");
+    await indexRepository(db, repo, parseConfig({}));
+    expect(oldRows()).toEqual({ n: 1 });
+
+    // As after an upgrade: the stored version is older, so older rows go.
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'extractor_version'").run(
+      EXTRACTOR_VERSION - 1,
+    );
+    commitFiles(repo, { "c.js": "export const c = 3;\n" }, "three");
+    await indexRepository(db, repo, parseConfig({}));
+    expect(oldRows()).toEqual({ n: 0 });
+  });
+
   it("records in-worker parse timeouts as cached failures, never as watchdog timeouts", async () => {
     const repo = createRepo();
     const lines = [];

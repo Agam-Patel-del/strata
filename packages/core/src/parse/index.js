@@ -249,10 +249,22 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
   );
   const insertIssue = db.prepare(issueInsertSql);
   // Rows from older extractor versions can never be read again; drop them so the
-  // cache does not grow with every version bump.
-  db.prepare("DELETE FROM blob_symbols WHERE extractor_version <> ?").run(
-    EXTRACTOR_VERSION,
-  );
+  // cache does not grow with every version bump. Cache rows are written with
+  // `meta.extractor_version` set in the same transaction, so when it already
+  // names this version there is nothing to drop, and the scan of the whole cache
+  // (0.5 s on React) is skipped.
+  const storedExtractorVersion = /** @type {{ value: string }|undefined} */ (
+    db.prepare("SELECT value FROM meta WHERE key = 'extractor_version'").get()
+  )?.value;
+  // Stored as a number bound to a TEXT column, so it reads back as "9.0".
+  if (
+    storedExtractorVersion === undefined ||
+    Number(storedExtractorVersion) !== EXTRACTOR_VERSION
+  ) {
+    db.prepare("DELETE FROM blob_symbols WHERE extractor_version <> ?").run(
+      EXTRACTOR_VERSION,
+    );
+  }
   const commits = db.prepare(`
     SELECT oid, seq FROM commits
     WHERE skipped_reason IS NULL AND seq > ?

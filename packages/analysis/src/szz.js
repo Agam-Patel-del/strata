@@ -503,6 +503,41 @@ export async function runSzz(db, repoPath, config, options = {}) {
   };
 
   /**
+   * Run at most `limit` tasks at once; each call returns the task's promise.
+   * @param {number} limit
+   */
+  const createLimiter = (limit) => {
+    let active = 0;
+    /** @type {Array<() => void>} */
+    const waiting = [];
+    /**
+     * @template T
+     * @param {() => Promise<T>} task
+     * @returns {Promise<T>}
+     */
+    return async (task) => {
+      if (active >= limit) {
+        await new Promise((resolve) => waiting.push(() => resolve(undefined)));
+      }
+      active += 1;
+      try {
+        return await task();
+      } finally {
+        active -= 1;
+        waiting.shift()?.();
+      }
+    };
+  };
+  // At most SZZ_CONCURRENCY git processes run at once, across all fixes. Fixes
+  // run up to twice that many at a time, so one fix's ordered processing does not
+  // leave git slots idle; each prefetches at most SZZ_CONCURRENCY blames.
+  const gitSlots = createLimiter(SZZ_CONCURRENCY);
+  /** @param {string[]} args */
+  const runGit = (args) =>
+    gitSlots(() => spawnGitBounded(repoPath, args, timeoutMs));
+  const limit = createLimiter(2 * SZZ_CONCURRENCY);
+
+  /**
    * Run SZZ for one fix commit: diff against the first parent, blame the deleted
    * lines, and return the candidate links and issues. Reads the database but never
    * writes it, so several fix commits can run concurrently; results are applied in
@@ -521,23 +556,19 @@ export async function runSzz(db, repoPath, config, options = {}) {
     if (parentRow) {
       let diffRes;
       try {
-        diffRes = await spawnGitBounded(
-          repoPath,
-          [
-            "diff",
-            "--unified=0",
-            "--no-color",
-            // The parser needs git's default format, whatever the user's config:
-            "--no-ext-diff",
-            "--no-textconv",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "-M",
-            parentRow.parent_oid,
-            commit.oid,
-          ],
-          timeoutMs,
-        );
+        diffRes = await runGit([
+          "diff",
+          "--unified=0",
+          "--no-color",
+          // The parser needs git's default format, whatever the user's config:
+          "--no-ext-diff",
+          "--no-textconv",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
+          "-M",
+          parentRow.parent_oid,
+          commit.oid,
+        ]);
       } catch (error) {
         issues.push({
           oid: commit.oid,
@@ -574,6 +605,27 @@ export async function runSzz(db, repoPath, config, options = {}) {
           const linkAgg = new Map();
 
           /**
+           * Start `git blame` of line ranges; never rejects.
+           * @param {string} targetOid
+           * @param {string} targetPath
+           * @param {Array<{ startLine: number, endLine: number }>} ranges
+           * @param {string[]} ignoreRevs
+           */
+          const fetchBlame = (targetOid, targetPath, ranges, ignoreRevs) =>
+            runGit(
+              blameArgs(
+                ranges,
+                targetOid,
+                targetPath,
+                firstParentOnly,
+                ignoreRevs,
+              ),
+            ).then(
+              (res) => ({ res, error: null }),
+              (/** @type {unknown} */ error) => ({ res: null, error }),
+            );
+
+          /**
            * Blame a line range at `targetOid`. Lines blamed on a filtered
            * (format/rename/refactor) commit are blamed again at the same target with
            * that commit ignored (`--ignore-rev`), up to 3 levels, so they reach the
@@ -586,6 +638,8 @@ export async function runSzz(db, repoPath, config, options = {}) {
            * @param {string[]} [ignoreRevs]
            * @param {ReturnType<typeof parsePorcelainBlame>} [prefetched] this
            *   range's lines from a blame that covered several ranges at once
+           * @param {ReturnType<typeof fetchBlame>} [fetched] this range's blame,
+           *   already started
            */
           const blameRange = async (
             targetOid,
@@ -595,6 +649,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
             depth,
             ignoreRevs = [],
             prefetched = undefined,
+            fetched = undefined,
           ) => {
             const blamed =
               prefetched ??
@@ -604,6 +659,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
                 startLine,
                 endLine,
                 ignoreRevs,
+                fetched,
               ));
             if (blamed === null) return;
             await attributeBlamed(
@@ -624,6 +680,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
            * @param {number} startLine
            * @param {number} endLine
            * @param {string[]} ignoreRevs
+           * @param {ReturnType<typeof fetchBlame>} [fetched]
            */
           const blameLines = async (
             targetOid,
@@ -631,21 +688,16 @@ export async function runSzz(db, repoPath, config, options = {}) {
             startLine,
             endLine,
             ignoreRevs,
+            fetched = undefined,
           ) => {
-            let blameRes;
-            try {
-              blameRes = await spawnGitBounded(
-                repoPath,
-                blameArgs(
-                  [{ startLine, endLine }],
-                  targetOid,
-                  targetPath,
-                  firstParentOnly,
-                  ignoreRevs,
-                ),
-                timeoutMs,
-              );
-            } catch (error) {
+            const { res: blameRes, error } = await (fetched ??
+              fetchBlame(
+                targetOid,
+                targetPath,
+                [{ startLine, endLine }],
+                ignoreRevs,
+              ));
+            if (blameRes === null) {
               issues.push({
                 oid: commit.oid,
                 path: targetPath,
@@ -801,25 +853,51 @@ export async function runSzz(db, repoPath, config, options = {}) {
               }
             }
             if (filteredLines.length > 0 && depth < 3) {
+              // Blaming again with an already-ignored commit is not a no-op: the
+              // runs are a subset of the lines, and git's matching past ignored
+              // commits depends on which lines are blamed together.
               const ignore = [...ignoreRevs, ...filteredOids].sort();
               filteredLines.sort((x, y) => x - y);
-              let runStart = filteredLines[0];
-              let prev = runStart;
-              for (const line of [...filteredLines.slice(1), -1]) {
-                if (line === prev + 1) {
-                  prev = line;
-                  continue;
+              /** @type {Array<{ startLine: number, endLine: number }>} */
+              const runs = [];
+              for (const line of filteredLines) {
+                const last = runs[runs.length - 1];
+                if (last && line === last.endLine + 1) last.endLine = line;
+                else runs.push({ startLine: line, endLine: line });
+              }
+              // All runs share the ignore list: blame them in one call (as for
+              // the fix's hunks), with one blame per run as the fallback.
+              let combined = null;
+              if (runs.length > 1) {
+                const { res } = await fetchBlame(
+                  targetOid,
+                  targetPath,
+                  runs,
+                  ignore,
+                );
+                if (
+                  res &&
+                  !res.timedOut &&
+                  res.exitCode === 0 &&
+                  !res.truncated
+                ) {
+                  combined = parsePorcelainBlame(res.stdout, targetPath);
                 }
+              }
+              for (const run of runs) {
                 await blameRange(
                   targetOid,
                   targetPath,
-                  runStart,
-                  prev,
+                  run.startLine,
+                  run.endLine,
                   depth + 1,
                   ignore,
+                  combined?.filter(
+                    (b) =>
+                      b.finalLine >= run.startLine &&
+                      b.finalLine <= run.endLine,
+                  ),
                 );
-                runStart = line;
-                prev = line;
               }
             }
             const droppedTotal = Object.values(dropped).reduce(
@@ -845,39 +923,58 @@ export async function runSzz(db, repoPath, config, options = {}) {
           // once. The lines are split back into ranges and processed one range at
           // a time as before; a failed or truncated combined blame falls back to
           // one blame per range, so failures are reported per range as before.
-          for (let i = 0; i < hunks.length;) {
-            let j = i + 1;
-            while (j < hunks.length && hunks[j].oldPath === hunks[i].oldPath) {
-              j += 1;
-            }
-            const ranges = hunks.slice(i, j).map((hunk) => ({
+          /** @type {Array<{ path: string, ranges: Array<{ startLine: number, endLine: number }> }>} */
+          const groups = [];
+          for (const hunk of hunks) {
+            const range = {
               startLine: hunk.startLine,
               endLine: hunk.startLine + Math.min(hunk.count, maxBlameLines) - 1,
-            }));
-            const path = hunks[i].oldPath;
-            i = j;
-            /** @type {ReturnType<typeof parsePorcelainBlame>|null} */
-            let combined = null;
-            if (ranges.length > 1) {
-              try {
-                const res = await spawnGitBounded(
-                  repoPath,
-                  blameArgs(
-                    ranges,
-                    parentRow.parent_oid,
-                    path,
-                    firstParentOnly,
-                    [],
-                  ),
-                  timeoutMs,
-                );
-                if (!res.timedOut && res.exitCode === 0 && !res.truncated) {
-                  combined = parsePorcelainBlame(res.stdout, path);
-                }
-              } catch {
-                combined = null;
-              }
+            };
+            const last = groups[groups.length - 1];
+            if (last && last.path === hunk.oldPath) last.ranges.push(range);
+            else groups.push({ path: hunk.oldPath, ranges: [range] });
+          }
+          // Files are blamed concurrently, up to SZZ_CONCURRENCY ahead, and
+          // processed in diff order, so issues and links keep their order.
+          /** @type {Array<ReturnType<typeof fetchBlame>|undefined>} */
+          const fetches = [];
+          /** @param {number} k */
+          const startFetch = (k) => {
+            if (k < groups.length) {
+              fetches[k] = fetchBlame(
+                parentRow.parent_oid,
+                groups[k].path,
+                groups[k].ranges,
+                [],
+              );
             }
+          };
+          for (let k = 0; k < SZZ_CONCURRENCY; k++) startFetch(k);
+          for (let k = 0; k < groups.length; k++) {
+            const { path, ranges } = groups[k];
+            const fetched = /** @type {ReturnType<typeof fetchBlame>} */ (
+              fetches[k]
+            );
+            fetches[k] = undefined;
+            startFetch(k + SZZ_CONCURRENCY);
+            if (ranges.length === 1) {
+              await blameRange(
+                parentRow.parent_oid,
+                path,
+                ranges[0].startLine,
+                ranges[0].endLine,
+                0,
+                [],
+                undefined,
+                fetched,
+              );
+              continue;
+            }
+            const { res } = await fetched;
+            const combined =
+              res && !res.timedOut && res.exitCode === 0 && !res.truncated
+                ? parsePorcelainBlame(res.stdout, path)
+                : null;
             for (const range of ranges) {
               await blameRange(
                 parentRow.parent_oid,
@@ -925,34 +1022,6 @@ export async function runSzz(db, repoPath, config, options = {}) {
     }
     return { links, issues, filtered };
   };
-
-  /**
-   * Run at most `limit` tasks at once; each call returns the task's promise.
-   * @param {number} limit
-   */
-  const createLimiter = (limit) => {
-    let active = 0;
-    /** @type {Array<() => void>} */
-    const waiting = [];
-    /**
-     * @template T
-     * @param {() => Promise<T>} task
-     * @returns {Promise<T>}
-     */
-    return async (task) => {
-      if (active >= limit) {
-        await new Promise((resolve) => waiting.push(() => resolve(undefined)));
-      }
-      active += 1;
-      try {
-        return await task();
-      } finally {
-        active -= 1;
-        waiting.shift()?.();
-      }
-    };
-  };
-  const limit = createLimiter(SZZ_CONCURRENCY);
 
   /**
    * Read the next chunk of commits after `afterSeq` and start the git work for
