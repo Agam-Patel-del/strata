@@ -41,6 +41,7 @@ function checkDeadline() {
  * @property {string} normalizedHash
  * @property {number[]} sketch
  * @property {number} tokenCount
+ * @property {string[]} [aliases]
  */
 
 /**
@@ -193,11 +194,34 @@ function toSymbol(node, kind, qualifiedName) {
     signatureHash: sha256(
       `${qualifiedName}\u001e${signatureTokens.join("\u001e")}`,
     ),
-    bodyHash: sha256(node.text),
+    bodyHash: sha256(textWithoutOwnName(node)),
     normalizedHash: sha256(tokenStream.join("\u001e")),
     sketch: makeSketch(tokenStream),
     tokenCount: tokenStream.length,
   };
+}
+
+/**
+ * The node's source text with its own declared name cut out, so a declaration that
+ * is only renamed (`function foo` -> `function bar`) keeps its body hash. Nodes
+ * without a name field (an arrow function assigned to a variable) are unchanged.
+ * @param {Parser.SyntaxNode} node
+ */
+function textWithoutOwnName(node) {
+  const nameNode = node.childForFieldName("name");
+  if (!nameNode) return node.text;
+  const text = node.text;
+  const start = nameNode.startIndex - node.startIndex;
+  const end = nameNode.endIndex - node.startIndex;
+  // startIndex counts UTF-8 bytes in web-tree-sitter; slice on code units only when
+  // the prefix is ASCII-safe, else fall back to the name's text position.
+  if (text.slice(start, end) === nameNode.text) {
+    return `${text.slice(0, start)}\u0000${text.slice(end)}`;
+  }
+  const at = text.indexOf(nameNode.text);
+  return at < 0
+    ? text
+    : `${text.slice(0, at)}\u0000${text.slice(at + nameNode.text.length)}`;
 }
 
 /**
@@ -399,6 +423,21 @@ function extractSymbols(root) {
     // of its API this way. Name the function by the assigned path rather than by
     // position, so inserting one function does not rename every later one.
     if (node.type === "assignment_expression") {
+      // `a.old = a.new = function () {}`: the function is named by the innermost
+      // target, and the outer targets are kept as aliases (a rename that keeps the
+      // old name for compatibility).
+      const chain = assignmentChain(node);
+      if (chain) {
+        const [innermost, ...outer] = chain.targets;
+        const qualifiedName = qualify(parentName, innermost);
+        const symbol = toSymbol(chain.value, "function", qualifiedName);
+        symbol.aliases = outer.map((t) => qualify(parentName, t)).sort();
+        symbols.push(symbol);
+        for (const child of chain.value.namedChildren) {
+          visit(child, qualifiedName, className);
+        }
+        return;
+      }
       const left = node.childForFieldName("left");
       const right = node.childForFieldName("right");
       const target = left ? memberPath(left) : null;
@@ -492,6 +531,28 @@ function extractSymbols(root) {
       left.kind.localeCompare(right.kind),
   );
   return { symbols, truncated };
+}
+
+/**
+ * For `t1 = t2 = ... = fn` with two or more plain member-path targets and a function
+ * value: the targets, innermost first, and the function. Otherwise null.
+ * @param {Parser.SyntaxNode} node
+ * @returns {{ targets: string[], value: Parser.SyntaxNode }|null}
+ */
+function assignmentChain(node) {
+  /** @type {string[]} */
+  const targets = [];
+  let current = node;
+  while (current.type === "assignment_expression") {
+    const left = current.childForFieldName("left");
+    const right = current.childForFieldName("right");
+    const target = left ? memberPath(left) : null;
+    if (!target || !right) return null;
+    targets.push(target);
+    current = right;
+  }
+  if (targets.length < 2 || !isFunctionNode(current)) return null;
+  return { targets: targets.reverse(), value: current };
 }
 
 /** TypeScript declarations extracted as symbols, by node type. */

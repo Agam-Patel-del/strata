@@ -26,8 +26,12 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  *    fold into their implementation; `export default class {}` is `default`.
  *    The cache is per blob: content seen under both a `.ts` and a `.tsx`/`.js`
  *    path keeps the result of its first parse.
+ * 7: the body hash leaves out the declaration's own name, so a renamed function,
+ *    class or method with an unchanged body matches by body hash. A function
+ *    assigned through a chain (`a.old = a.new = function`) is named `a.new` with
+ *    alias `a.old`.
  */
-export const EXTRACTOR_VERSION = 6;
+export const EXTRACTOR_VERSION = 7;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;

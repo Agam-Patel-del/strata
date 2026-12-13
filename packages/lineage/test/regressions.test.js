@@ -185,3 +185,65 @@ describe("long symbol histories (H6)", () => {
     expect(page?.hasMore).toBe(true);
   });
 });
+
+describe("rename detection (M1, aliases)", () => {
+  /** @param {import("better-sqlite3").Database} db */
+  const edges = (db) =>
+    /** @type {Array<{ type: string, reason: string, from_name: string, to_name: string }>} */ (
+      db
+        .prepare(
+          `SELECT e.type, e.reason, a.qualified_name AS from_name,
+                  b.qualified_name AS to_name
+           FROM lineage_edges e
+           JOIN symbol_versions a ON a.id = e.from_version
+           JOIN symbol_versions b ON b.id = e.to_version
+           WHERE a.qualified_name <> b.qualified_name`,
+        )
+        .all()
+    );
+
+  it("matches a renamed declaration with an unchanged body by its body hash", async () => {
+    const { repo, db, builder } = setup("strata-lineage-rename-");
+    const body = "(a, b) {\n  const total = a + b;\n  return total * 2;\n}\n";
+    builder.write("lib.js", `export function sum${body}`);
+    builder.commit("c1");
+    builder.write("lib.js", `export function addTwice${body}`);
+    builder.commit("c2: rename");
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    const renamed = edges(db);
+    expect(renamed).toHaveLength(1);
+    expect(renamed[0]).toMatchObject({
+      type: "renamed",
+      from_name: "sum",
+      to_name: "addTwice",
+    });
+    expect(renamed[0].reason).toContain("identical body hash");
+  });
+
+  it("follows a rename that keeps the old name as an alias, even with a new body", async () => {
+    const { repo, db, builder } = setup("strata-lineage-alias-");
+    builder.write(
+      "req.js",
+      "req.acceptsEncoding = function (encoding) {\n  return !!~this.accepted.indexOf(encoding);\n};\n",
+    );
+    builder.commit("c1");
+    builder.write(
+      "req.js",
+      "req.acceptsEncoding = // backwards compatibility\nreq.acceptsEncodings = function () {\n  var accept = accepts(this);\n  return accept.encodings.apply(accept, arguments);\n};\n",
+    );
+    builder.commit("c2: rename, keep alias");
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    const renamed = edges(db);
+    expect(renamed).toHaveLength(1);
+    expect(renamed[0]).toMatchObject({
+      type: "renamed",
+      from_name: "req.acceptsEncoding",
+      to_name: "req.acceptsEncodings",
+    });
+    expect(renamed[0].reason).toContain("kept as an alias");
+  });
+});

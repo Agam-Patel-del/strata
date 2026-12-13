@@ -16,6 +16,8 @@ export const SKETCH_LENGTH = 64;
  * @property {string} normalizedHash
  * @property {number[]} sketch
  * @property {number} tokenCount
+ * @property {string[]} [aliases] other names bound to the same function in one
+ *   statement (`a.old = a.new = function () {}`: `a.new` has alias `a.old`)
  */
 
 /**

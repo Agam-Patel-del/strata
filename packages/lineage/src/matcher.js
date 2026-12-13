@@ -602,6 +602,44 @@ export function matchCommit(
       }
     }
 
+    // Tier 1c: the old name survives as an alias of a new symbol
+    // (`req.old = req.new = function () {}`): a rename that keeps the old name for
+    // compatibility, matched whatever happened to the body.
+    /** @type {Map<string, number[]>} */
+    const oldUnmatchedByName = new Map();
+    ctx.oldSymbols.forEach((sym, oi) => {
+      if (ctx.oldMatched[oi]) return;
+      const key = `${sym.kind}\u0000${sym.qualifiedName}`;
+      const list = oldUnmatchedByName.get(key);
+      if (list) list.push(oi);
+      else oldUnmatchedByName.set(key, [oi]);
+    });
+    ctx.newSymbols.forEach((newSym, ni) => {
+      if (ctx.newMatched[ni] || !newSym.aliases?.length) return;
+      for (const alias of newSym.aliases) {
+        const candidates = oldUnmatchedByName.get(
+          `${newSym.kind}\u0000${alias}`,
+        );
+        const oi = candidates?.find((i) => !ctx.oldMatched[i]);
+        if (oi === undefined) continue;
+        ctx.oldMatched[oi] = true;
+        ctx.newMatched[ni] = true;
+        const movePart =
+          ctx.isFileRename || ctx.isCopy
+            ? `, moved ${ctx.oldPath} -> ${ctx.newPath}`
+            : ` in ${ctx.newPath}`;
+        ctx.primaryMatches.push({
+          oi,
+          ni,
+          type: ctx.isFileRename || ctx.isCopy ? "moved" : "renamed",
+          score: 1,
+          reason: `renamed ${alias} -> ${newSym.qualifiedName}${movePart}; the old name is kept as an alias`,
+          tier: 1,
+        });
+        break;
+      }
+    });
+
     // Tier 2: Identical bodyHash among remaining unmatched
     /** @type {Map<string, number[]>} */
     const oldByBody = new Map();
