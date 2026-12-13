@@ -3,7 +3,7 @@
   "kind": "TypeScript-heavy library",
   "url": "https://github.com/colinhacks/zod.git",
   "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
-  "measuredAt": "2026-12-13T15:20:06.859Z",
+  "measuredAt": "2026-12-13T16:05:35.925Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,16 +17,16 @@
   },
   "full": {
     "commits": 2233,
-    "ms": 52835.3,
-    "commitsPerSec": 42.3,
+    "ms": 51288,
+    "commitsPerSec": 43.5,
     "stagesMs": {
-      "historyAndSymbols": 32074,
-      "lineage": 6898.4,
-      "classify": 702.5,
-      "cochange": 1381.5,
-      "imports": 379.7,
-      "szz": 9876,
-      "suspects": 1521.7
+      "historyAndSymbols": 31715.3,
+      "lineage": 6994.6,
+      "classify": 745.1,
+      "cochange": 1458.3,
+      "imports": 362.4,
+      "szz": 9333.6,
+      "suspects": 676.9
     },
     "blobs": {
       "parsed": 4590,
@@ -44,22 +44,22 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 950.2
+        "peakRssMb": 932.6
       }
     },
     "szzFixCommits": 726
   },
   "incremental100": {
     "commits": 100,
-    "ms": 5603.4,
+    "ms": 4931.2,
     "stagesMs": {
-      "historyAndSymbols": 3271.2,
-      "lineage": 640,
-      "classify": 13.9,
-      "cochange": 176.9,
-      "imports": 118,
-      "szz": 774.4,
-      "suspects": 606.3
+      "historyAndSymbols": 3237.2,
+      "lineage": 606.5,
+      "classify": 12.2,
+      "cochange": 118.6,
+      "imports": 68.3,
+      "szz": 739.6,
+      "suspects": 146.6
     },
     "blobs": {
       "parsed": 311,
@@ -77,14 +77,14 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 724
+        "peakRssMb": 647.1
       }
     }
   },
-  "peakRssMb": 1058.4,
+  "peakRssMb": 1091.3,
   "peakRssMbByRun": {
-    "full": 1058.4,
-    "incremental": 728.7
+    "full": 1091.3,
+    "incremental": 726.8
   },
   "dbSizeMb": 299.7,
   "repoObjectsMb": 27.9,
@@ -136,34 +136,34 @@
   ],
   "queryMs": {
     "resolve": {
-      "p50": 0.071,
-      "p95": 0.155,
-      "max": 0.563
+      "p50": 0.06,
+      "p95": 0.126,
+      "max": 0.208
     },
     "historyPage": {
-      "p50": 0.223,
-      "p95": 0.489,
-      "max": 4.251
+      "p50": 0.207,
+      "p95": 0.387,
+      "max": 1.067
     },
     "historyPageBusiest": {
-      "p50": 0.368,
-      "p95": 0.855,
-      "max": 4.382
+      "p50": 0.349,
+      "p95": 0.872,
+      "max": 8.556
     },
     "cochange": {
-      "p50": 0.122,
-      "p95": 0.27,
-      "max": 0.702
+      "p50": 0.115,
+      "p95": 0.197,
+      "max": 0.311
     },
     "suspects": {
-      "p50": 0.101,
-      "p95": 0.186,
-      "max": 1.75
+      "p50": 0.093,
+      "p95": 0.138,
+      "max": 0.234
     },
     "dependencies": {
-      "p50": 0.197,
-      "p95": 0.287,
-      "max": 0.343
+      "p50": 0.196,
+      "p95": 0.236,
+      "max": 0.344
     }
   }
 }

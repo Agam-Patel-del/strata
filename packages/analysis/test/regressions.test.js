@@ -540,3 +540,75 @@ describe("suspect ranking over time", () => {
     );
   });
 });
+
+describe("co-change evidence for suspects", () => {
+  it("counts the co-change partners changed in the same commit, incrementally as in a full pass", async () => {
+    const repo = makeRepo();
+    const t = 1_703_000_000;
+    /** @param {number} a @param {number} b @param {number} c */
+    const source = (a, b, c) =>
+      [
+        `export function alpha(x) {\n  return x + ${a};\n}`,
+        `export function beta(x) {\n  return x * ${b};\n}`,
+        `export function gamma(x) {\n  return x - ${c};\n}`,
+      ].join("\n\n");
+    commitFiles(repo, { "m.js": source(1, 1, 1) }, "feat: m", t);
+    /** @type {string[]} */
+    const together = [];
+    for (let i = 2; i <= 5; i++) {
+      together.push(
+        commitFiles(
+          repo,
+          { "m.js": source(i, i, 1) },
+          `feat: step ${i}`,
+          t + i * 60,
+        ),
+      );
+    }
+    const db = memoryDb();
+    const config = parseConfig({});
+    await fullPipeline(db, repo, config);
+    const alone = commitFiles(
+      repo,
+      { "m.js": source(9, 5, 1) },
+      "feat: alpha alone",
+      t + 600,
+    );
+    const both = commitFiles(
+      repo,
+      { "m.js": source(10, 10, 1) },
+      "feat: alpha and beta",
+      t + 660,
+    );
+    await fullPipeline(db, repo, config);
+
+    const alphaId = /** @type {{ symbol_id: number }} */ (
+      db
+        .prepare(
+          "SELECT symbol_id FROM symbol_versions WHERE qualified_name = 'alpha' LIMIT 1",
+        )
+        .get()
+    ).symbol_id;
+    const spike = (/** @type {string} */ oid) =>
+      getSuspectsForSymbol(db, alphaId)
+        .suspects.find((s) => s.commitOid === oid)
+        ?.evidence.find((e) => e.kind === "cochange_spike")?.detail ?? null;
+    // beta changed with alpha four times (min support 3); gamma never did.
+    expect(spike(both)).toBe(
+      "1 co-change partner symbol(s) also changed in this commit",
+    );
+    expect(spike(together[3])).toBe(
+      "1 co-change partner symbol(s) also changed in this commit",
+    );
+    expect(spike(alone)).toBeNull();
+
+    const incremental = db
+      .prepare("SELECT * FROM suspects ORDER BY symbol_id, commit_oid")
+      .all();
+    const { computeSuspects } = await import("../src/suspects.js");
+    computeSuspects(db, config, { rebuild: true });
+    expect(
+      db.prepare("SELECT * FROM suspects ORDER BY symbol_id, commit_oid").all(),
+    ).toEqual(incremental);
+  });
+});

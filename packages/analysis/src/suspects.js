@@ -193,8 +193,11 @@ export function computeSuspects(db, _config, options = {}) {
     ORDER BY weight DESC, partner_id ASC
     LIMIT 25
   `);
-  const selectCommitSymbols = db.prepare(
-    "SELECT DISTINCT symbol_id FROM symbol_versions WHERE commit_seq = ?",
+  // Index-only (idx_sv_symbol). Reading the partners' histories, at most 25 of
+  // them, replaces listing every symbol of each commit: a large commit lists
+  // thousands (React: 5 of 7 s of an incremental pass).
+  const selectSymbolSeqs = db.prepare(
+    "SELECT DISTINCT commit_seq FROM symbol_versions WHERE symbol_id = ?",
   );
   const upsertSuspect = db.prepare(`
     INSERT INTO suspects (symbol_id, commit_oid, commit_seq, score, rank, label, evidence_json)
@@ -314,6 +317,28 @@ export function computeSuspects(db, _config, options = {}) {
         /** @param {number} n */
         const decay = (n) => 1 / (1 + Math.log1p(n));
 
+        /** Co-change partners changed in each commit, read on first use. */
+        /** @type {Map<number, number>|null} */
+        let partnersBySeq = null;
+        /** @param {number} seq */
+        const partnersChangedAt = (seq) => {
+          if (partnersBySeq === null) {
+            partnersBySeq = new Map();
+            for (const partnerId of partnerIds) {
+              if (partnerId === sym.id) continue;
+              for (const row of /** @type {Array<{ commit_seq: number }>} */ (
+                selectSymbolSeqs.all(partnerId)
+              )) {
+                partnersBySeq.set(
+                  row.commit_seq,
+                  (partnersBySeq.get(row.commit_seq) ?? 0) + 1,
+                );
+              }
+            }
+          }
+          return partnersBySeq.get(seq) ?? 0;
+        };
+
         /** @type {Array<{ commitOid: string, commitSeq: number, score: number, evidence: SuspectEvidence[] }>} */
         const candidates = [];
 
@@ -425,15 +450,7 @@ export function computeSuspects(db, _config, options = {}) {
           }
 
           if (partnerIds.size > 0 && score > 0) {
-            const commitSyms = /** @type {Array<{ symbol_id: number }>} */ (
-              selectCommitSymbols.all(v.commit_seq)
-            );
-            let cochangedHits = 0;
-            for (const cs of commitSyms) {
-              if (cs.symbol_id !== sym.id && partnerIds.has(cs.symbol_id)) {
-                cochangedHits += 1;
-              }
-            }
+            const cochangedHits = partnersChangedAt(v.commit_seq);
             if (cochangedHits > 0) {
               const cochangeWeight = 0.1 * Math.min(1, cochangedHits / 3);
               score += cochangeWeight;
