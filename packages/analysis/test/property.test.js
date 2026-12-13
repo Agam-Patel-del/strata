@@ -160,14 +160,32 @@ describe("pipeline properties", () => {
         await pipeline(again, repo, config);
         const expected = dumpDatabase(fresh);
         expect(dumpDatabase(again)).toEqual(expected);
-        expect(dumpDatabase(incremental)).toEqual(expected);
+        const resumed = dumpDatabase(incremental);
+        // Name the differing tables first, so a failure says where to look.
+        const differing = Object.keys(expected).filter(
+          (t) => JSON.stringify(resumed[t]) !== JSON.stringify(expected[t]),
+        );
+        expect(differing).toEqual([]);
+        expect(resumed).toEqual(expected);
         fresh.close();
         again.close();
         incremental.close();
       }),
-      { numRuns: 25 },
+      {
+        numRuns: 25,
+        // Replay a failure: STRATA_PROP_SEED=<seed> STRATA_PROP_PATH=<path>.
+        ...(process.env.STRATA_PROP_SEED
+          ? {
+              seed: Number(process.env.STRATA_PROP_SEED),
+              path: process.env.STRATA_PROP_PATH,
+              endOnFailure: true,
+            }
+          : {}),
+      },
     );
     // The aborts must actually land inside runs for this to test resumption.
-    expect(interruptedRuns).toBeGreaterThan(0);
+    // (A replayed single case may contain no abort at all.)
+    if (!process.env.STRATA_PROP_SEED)
+      expect(interruptedRuns).toBeGreaterThan(0);
   }, 300_000);
 });

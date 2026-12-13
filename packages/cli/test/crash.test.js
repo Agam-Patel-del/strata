@@ -96,13 +96,21 @@ function runAndSignal(repo, db, delayMs, signal) {
     let stdout = "";
     let stderr = "";
     let signalled = false;
+    /** @type {NodeJS.Timeout|null} */
+    let timer = null;
     child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    const timer = setTimeout(() => {
-      signalled = child.kill(signal);
-    }, delayMs);
+    // Count the delay from when indexing has started, not from process launch, so
+    // it lands inside the run however slow startup is.
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      if (timer === null && stderr.includes("Indexing ")) {
+        timer = setTimeout(() => {
+          signalled = child.kill(signal);
+        }, delayMs);
+      }
+    });
     child.on("exit", (code, sig) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       resolve({ code, signal: sig, stdout, stderr, signalled });
     });
   });
@@ -147,7 +155,8 @@ describe("crash and interrupt recovery", () => {
       const result = await runAndSignal(
         repo,
         db,
-        50 + random() * fullMs,
+        // The first kill lands in the first half of a full run; later ones anywhere.
+        random() * (attempt === 0 ? fullMs / 2 : fullMs),
         "SIGKILL",
       );
       if (result.signal === "SIGKILL") kills += 1;
