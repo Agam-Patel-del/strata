@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { indexRepository, openDatabase, parseConfig } from "@strata/core";
 import { buildLineage } from "@strata/lineage";
-import { analyzeRepository, runBisect } from "../src/index.js";
+import { analyzeRepository, runBisect, runSzz } from "../src/index.js";
 
 /** @type {Array<() => void>} */
 const cleanups = [];
@@ -433,5 +433,44 @@ describe("SZZ through filtered commits", () => {
         )
         .get(),
     ).toEqual({ n: 0 });
+  });
+});
+
+describe("SZZ per-run budget", () => {
+  it("reports unanalysed commits and resumes from the checkpoint", async () => {
+    const repo = makeRepo();
+    const t = 1_701_000_000;
+    commitFiles(
+      repo,
+      { "a.js": "export function f(x) {\n  return x - 1;\n}\n" },
+      "feat: f",
+      t,
+    );
+    commitFiles(
+      repo,
+      { "a.js": "export function f(x) {\n  return x + 1;\n}\n" },
+      "fix: f",
+      t + 60,
+    );
+    commitFiles(
+      repo,
+      { "a.js": "export function f(x) {\n  return x + 2;\n}\n" },
+      "fix: f again",
+      t + 120,
+    );
+    commitFiles(repo, { "b.js": "export const b = 1;\n" }, "chore: b", t + 180);
+
+    const db = memoryDb();
+    const capped = parseConfig({ analysis: { szzMaxFixCommits: 1 } });
+    await indexRepository(db, repo, capped);
+    buildLineage(db, capped);
+    const first = await runSzz(db, repo, capped);
+    expect(first.fixCommitsScanned).toBe(1);
+    expect(first.remainingCommits).toBeGreaterThan(0);
+
+    // A different budget must not invalidate the work already done.
+    const second = await runSzz(db, repo, parseConfig({}));
+    expect(second.fixCommitsScanned).toBe(1);
+    expect(second.remainingCommits).toBe(0);
   });
 });

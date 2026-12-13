@@ -206,7 +206,7 @@ export function createCli(io = {}) {
           ? {
               classification: { versionsClassified: 0 },
               cochange: { symbolPairs: 0 },
-              szz: { linksCreated: 0 },
+              szz: { linksCreated: 0, remainingCommits: 0 },
             }
           : await analyzeRepository(db, repoPath, config, {
               signal: coordinator.signal,
@@ -232,6 +232,11 @@ export function createCli(io = {}) {
             `  Blobs    : ${symbols.parsed} parsed, ${symbols.skipped} skipped, ${symbols.failed} failed`,
             `  Lineage  : ${lineage.symbolsCreated} symbols, ${lineage.versionsCreated} versions, ${lineage.edgesCreated} edges`,
             `  Analysis : ${analysis.classification.versionsClassified} classified, ${analysis.cochange.symbolPairs} symbol co-change pairs, ${analysis.szz.linksCreated} SZZ links`,
+            ...(analysis.szz.remainingCommits > 0
+              ? [
+                  `  SZZ      : ${analysis.szz.remainingCommits} commits not yet analysed (per-run limit analysis.szzMaxFixCommits); run \`strata index\` again to continue. Suspects cover the analysed part only.`,
+                ]
+              : []),
           ].join("\n"),
         );
       } catch (err) {

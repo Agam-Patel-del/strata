@@ -80,6 +80,7 @@ export async function analyzeRepository(db, repoPath, config, options = {}) {
         filteredRefactors: 0,
         issueCount: 0,
         lastSeq: 0,
+        remainingCommits: 0,
         interrupted: true,
       }
     : await runSzz(db, repoPath, config, {

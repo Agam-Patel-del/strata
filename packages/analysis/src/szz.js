@@ -21,7 +21,6 @@ function computeSzzConfigHash(config) {
       JSON.stringify({
         bugFixKeywords: config.analysis.bugFixKeywords,
         szzMaxBlameLinesPerHunk: config.analysis.szzMaxBlameLinesPerHunk,
-        szzMaxFixCommits: config.analysis.szzMaxFixCommits,
         // 2: blame follows first parents in first-parent mode; dropped lines recorded.
         // 3: filtered commits are skipped with --ignore-rev instead of re-blaming
         //    their parent at the same line number.
@@ -273,7 +272,7 @@ function spawnGitBounded(repoPath, args, timeoutMs) {
  * @param {{ rebuild?: boolean, stopAfterSeq?: number, signal?: AbortSignal }} [options]
  *   On `signal` abort, the commit in progress is abandoned, completed commits are
  *   flushed and checkpointed, and `interrupted` is true.
- * @returns {Promise<{ fixCommitsScanned: number, linksCreated: number, filteredRefactors: number, issueCount: number, lastSeq: number, interrupted: boolean }>}
+ * @returns {Promise<{ fixCommitsScanned: number, linksCreated: number, filteredRefactors: number, issueCount: number, lastSeq: number, remainingCommits: number, interrupted: boolean }>}
  */
 export async function runSzz(db, repoPath, config, options = {}) {
   const configHash = computeSzzConfigHash(config);
@@ -822,12 +821,24 @@ export async function runSzz(db, repoPath, config, options = {}) {
       .get()
   ).count;
 
+  // `szzMaxFixCommits` bounds one run, not the analysis: what is left is picked up by
+  // the next run from the checkpoint. Report it so a capped run is not mistaken for a
+  // complete one (suspects are only as complete as SZZ).
+  const remainingCommits = /** @type {{ n: number }} */ (
+    db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM commits WHERE seq > ? AND (? IS NULL OR seq <= ?)",
+      )
+      .get(lastSeq, stopAfterSeq, stopAfterSeq)
+  ).n;
+
   return {
     fixCommitsScanned,
     linksCreated,
     filteredRefactors,
     issueCount,
     lastSeq,
+    remainingCommits,
     interrupted: Boolean(options.signal?.aborted),
   };
 }
