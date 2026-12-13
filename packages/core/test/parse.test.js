@@ -82,7 +82,9 @@ describe("TypeScript and JavaScript symbol extraction", () => {
       partial: 0,
     });
     expect(cacheCount).toBe(501);
-  });
+    // Parses 501 real files (it must cross the 500-row cache flush), which takes
+    // ~2 s on a fast machine but over 15 s on a shared 2-vCPU CI runner.
+  }, 60_000);
 
   it("extracts declarations and caches compressed results by blob", async () => {
     const repo = createRepo();
