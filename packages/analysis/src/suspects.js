@@ -1,5 +1,7 @@
 // @ts-check
 
+import { CLASSIFIER_VERSION } from "./classify.js";
+
 const SYMBOL_CHUNK_SIZE = 500;
 
 /**
@@ -40,8 +42,9 @@ const CHANGE_CLASS_WEIGHTS = /** @type {Record<string, number>} */ ({
  * ranking.
  *   2: recency of the change, and SZZ links fade as the symbol changes after their fix.
  *   3: every class weight has an evidence item (scores unchanged).
+ *   4: recency leads (weight 1.5, half for a signature-only change).
  */
-const SCORING_VERSION = 3;
+const SCORING_VERSION = 4;
 
 /** Evidence for each change class that carries weight. */
 const CLASS_EVIDENCE =
@@ -65,8 +68,19 @@ const CLASS_EVIDENCE =
     },
   });
 
-/** Weight of the most recent behavior or signature change to a symbol. */
-const RECENCY_WEIGHT = 0.3;
+/**
+ * Weight of the most recent behavior or signature change to a symbol. Suspects
+ * answer "what caused the regression I see now", before it is fixed: on real
+ * repositories the most recent change is the best single predictor (eval/real/szz.js:
+ * ranking by recency alone, 0.64 top-1, beats SZZ, co-change and author evidence,
+ * 0.36), so recency leads and the other evidence orders older changes.
+ */
+const RECENCY_WEIGHT = 1.5;
+/**
+ * Share of the recency weight for a change to the signature alone (the body is
+ * unchanged), such as an added optional parameter: less likely to change behavior.
+ */
+const SIGNATURE_ONLY_RECENCY = 0.5;
 /** Change classes that can introduce a regression, for recency. */
 const REGRESSION_CLASSES = new Set(["behavior", "signature", "add"]);
 
@@ -83,6 +97,7 @@ function suspectsInputKey(db) {
     /** @type {{ value: string }|undefined} */ (get.get(key))?.value ?? "";
   return JSON.stringify([
     SCORING_VERSION,
+    CLASSIFIER_VERSION,
     value("analysis_cochange_config_hash"),
     value("analysis_szz_config_hash"),
   ]);
@@ -334,7 +349,10 @@ export function computeSuspects(db, _config, options = {}) {
             // traced by SZZ yet, so without this the newest change ranks below old
             // commits whose bugs were fixed long ago.
             const later = changesAfter(v.commit_seq);
-            const recencyWeight = RECENCY_WEIGHT * decay(later);
+            const recencyWeight =
+              RECENCY_WEIGHT *
+              decay(later) *
+              (cls === "signature" ? SIGNATURE_ONLY_RECENCY : 1);
             score += recencyWeight;
             evidence.push({
               kind: "recent_change",

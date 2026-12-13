@@ -7,6 +7,7 @@ import { up as incrementalIndexes } from "./004-incremental-analysis.js";
 import { up as lookupIndexes } from "./005-lookup-indexes.js";
 import { up as importGraph } from "./006-import-graph.js";
 import { up as issueIndexes } from "./007-issue-indexes.js";
+import { up as bodyNormalizedHash } from "./008-body-normalized-hash.js";
 
 /**
  * @typedef {{ version: number, name: string, up: (db: import("better-sqlite3").Database) => void }} Migration
@@ -21,4 +22,5 @@ export const migrations = [
   { version: 5, name: "lookup-indexes", up: lookupIndexes },
   { version: 6, name: "import-graph", up: importGraph },
   { version: 7, name: "issue-indexes", up: issueIndexes },
+  { version: 8, name: "body-normalized-hash", up: bodyNormalizedHash },
 ];

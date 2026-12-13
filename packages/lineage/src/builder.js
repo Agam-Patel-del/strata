@@ -289,8 +289,9 @@ export function* buildLineageSteps(db, config, options = {}) {
   const insertVersion = db.prepare(`
     INSERT INTO symbol_versions (
       id, symbol_id, commit_oid, commit_seq, path, qualified_name, kind,
-      start_line, end_line, signature_hash, body_hash, normalized_hash, change_class
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      start_line, end_line, signature_hash, body_hash, normalized_hash,
+      body_normalized_hash, change_class
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
   `);
   const insertEdge = db.prepare(`
     INSERT OR IGNORE INTO lineage_edges (from_version, to_version, type, score, reason)
@@ -416,6 +417,7 @@ export function* buildLineageSteps(db, config, options = {}) {
             ver.signatureHash,
             ver.bodyHash,
             ver.normalizedHash,
+            ver.bodyNormalizedHash,
           );
           versionsCreated += 1;
         }

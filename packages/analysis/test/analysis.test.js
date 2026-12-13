@@ -458,12 +458,19 @@ describe("analysis pipeline integration", () => {
       expect(suspectResult.label).toBe("suspect");
       expect(suspectResult.suspects.length).toBeGreaterThan(0);
 
-      const top = suspectResult.suspects[0];
-      expect(top.commitOid).toBe(bugIntroOid);
+      // Suspects are for a regression seen now: the most recent behavior change
+      // (the fix) leads, and the commit SZZ traced through the rename follows,
+      // with its SZZ evidence.
+      const [top, second] = suspectResult.suspects;
+      expect(top.commitOid).toBe(fixOid);
       expect(top.label).toBe("suspect");
       expect(top.rank).toBe(1);
-      expect(top.evidence.some((e) => e.kind === "szz_link")).toBe(true);
-      expect(top.evidence.some((e) => e.kind === "behavior_change")).toBe(true);
+      expect(second.commitOid).toBe(bugIntroOid);
+      expect(second.rank).toBe(2);
+      expect(second.evidence.some((e) => e.kind === "szz_link")).toBe(true);
+      expect(second.evidence.some((e) => e.kind === "behavior_change")).toBe(
+        true,
+      );
 
       // Every point of every suspect's score is backed by an evidence item (M14).
       const all = db

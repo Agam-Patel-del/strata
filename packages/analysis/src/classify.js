@@ -23,8 +23,17 @@ const MAX_BATCH_ROWS = 50_000;
  * @property {string} signature_hash
  * @property {string} body_hash
  * @property {string} normalized_hash
+ * @property {string|null} [body_normalized_hash] NULL for versions indexed before
+ *   migration 008
  * @property {string|null} change_class
  */
+
+/**
+ * Version of the classification rules; a change reclassifies every version.
+ *   2: a signature change that also changed the body is `behavior`; `signature`
+ *      means only the signature changed (needs body_normalized_hash).
+ */
+export const CLASSIFIER_VERSION = 2;
 
 /**
  * @typedef {object} IncomingEdgeRow
@@ -91,6 +100,16 @@ export function classifySymbolVersion(version, incomingEdges, priorVersions) {
   }
 
   if (!sameSignature && primary.type === "modified" && primary.score >= 0.75) {
+    // A changed signature with a changed body is a behavior change that also
+    // changed the signature; `signature` is kept for the signature alone.
+    const bodyKnown =
+      version.body_normalized_hash != null && prev.body_normalized_hash != null;
+    if (
+      bodyKnown &&
+      version.body_normalized_hash !== prev.body_normalized_hash
+    ) {
+      return "behavior";
+    }
     return "signature";
   }
   if (primary.type === "moved" && primary.score >= 0.85) {
@@ -133,7 +152,13 @@ export function* classifyChangesSteps(db, config, options = {}) {
     "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
   );
 
-  if (options.rebuild) {
+  const storedVersion = /** @type {{ value: string }|undefined} */ (
+    getMeta.get("analysis_classify_version")
+  )?.value;
+  // Rules changed since these versions were classified (or they predate the
+  // version key): classify them again.
+  const rulesChanged = storedVersion !== String(CLASSIFIER_VERSION);
+  if (options.rebuild || rulesChanged) {
     db.transaction(() => {
       db.prepare("UPDATE symbol_versions SET change_class = NULL").run();
       db.prepare(
@@ -141,6 +166,7 @@ export function* classifyChangesSteps(db, config, options = {}) {
       ).run();
     })();
   }
+  setMeta.run("analysis_classify_version", String(CLASSIFIER_VERSION));
 
   const lastSeqRow = /** @type {{ value: string }|undefined} */ (
     getMeta.get("analysis_classify_last_seq")
@@ -156,7 +182,8 @@ export function* classifyChangesSteps(db, config, options = {}) {
   `);
   const selectVersionsInRange = db.prepare(`
     SELECT id, symbol_id, commit_oid, commit_seq, path, qualified_name, kind,
-           start_line, end_line, signature_hash, body_hash, normalized_hash, change_class
+           start_line, end_line, signature_hash, body_hash, normalized_hash,
+           body_normalized_hash, change_class
     FROM symbol_versions
     WHERE commit_seq > ? AND commit_seq <= ?
     ORDER BY commit_seq ASC, id ASC
@@ -170,7 +197,8 @@ export function* classifyChangesSteps(db, config, options = {}) {
   `);
   const selectPriorVersionsForRange = db.prepare(`
     SELECT p.id, p.symbol_id, p.commit_oid, p.commit_seq, p.path, p.qualified_name, p.kind,
-           p.start_line, p.end_line, p.signature_hash, p.body_hash, p.normalized_hash, p.change_class
+           p.start_line, p.end_line, p.signature_hash, p.body_hash, p.normalized_hash,
+           p.body_normalized_hash, p.change_class
     FROM symbol_versions p
     WHERE p.id IN (
       SELECT DISTINCT e.from_version

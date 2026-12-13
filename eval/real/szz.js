@@ -2,7 +2,7 @@
 
 // Regression-suspect and SZZ evaluation on pinned real repositories.
 //
-//   node eval/real/szz.js [--verbose] [--write] [--check]
+//   node eval/real/szz.js [--verbose] [--write] [--check] [--dump=<file.json>]
 //
 // Ground truth (eval/ground-truth/szz-real.json) is a list of real bug fixes whose
 // bug-introducing commit is known from the fix's message or a revert: a "regression"
@@ -53,7 +53,9 @@ const KS = [1, 3, 5];
  * @typedef {{ repo: string, fix: string, introducer: string, symbol: string, kind: string,
  *   resolved: string|null, reachable: boolean, recognizedAsFix: boolean,
  *   strataRank: number|null, recencyRank: number|null, szzRank: number|null,
- *   suspectCount: number, invariantViolations: number, top: string[] }} CaseResult
+ *   suspectCount: number, invariantViolations: number, top: string[],
+ *   candidates: Array<{ oid: string, score: number, evidence: Array<{ kind: string, weight: number, detail: string }> }>,
+ *   touching: string[] }} CaseResult
  */
 
 /**
@@ -196,6 +198,17 @@ async function evaluateRepo(name, cases) {
               `${s.commitOid === c.introducer ? "*" : ""}${s.commitOid.slice(0, 8)}=${s.score.toFixed(2)}[${s.evidence.map((e) => e.kind.replace(/_.*/, "")).join(",")}]`,
           ),
         invariantViolations,
+        // Every candidate with its evidence, for --dump (offline weight studies).
+        candidates: suspects.map((s) => ({
+          oid: s.commitOid,
+          score: s.score,
+          evidence: s.evidence.map((e) => ({
+            kind: e.kind,
+            weight: e.weight,
+            detail: e.detail,
+          })),
+        })),
+        touching,
       });
     }
 
@@ -325,6 +338,10 @@ async function main() {
     );
     process.exit(1);
   }
+  const dumpPath = process.argv
+    .find((a) => a.startsWith("--dump="))
+    ?.slice("--dump=".length);
+  if (dumpPath) writeFileSync(dumpPath, JSON.stringify(all, null, 2) + "\n");
   if (args.has("--write")) {
     writeFileSync(baselinePath, JSON.stringify(report, null, 2) + "\n");
   }

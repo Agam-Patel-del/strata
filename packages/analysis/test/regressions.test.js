@@ -485,7 +485,7 @@ describe("suspect ranking over time", () => {
   const body = (k) =>
     `export function f(x) {\n  const a = x + ${k[0]};\n  const b = a * ${k[1]};\n  const c = b - ${k[2]};\n  const d = c / ${k[3]};\n  return d;\n}\n`;
 
-  it("ranks a commit traced by a recent fix first, and a new change first once the fix is old", async () => {
+  it("ranks the newest change first, with commits traced by a fix next and fading as the symbol changes", async () => {
     const repo = makeRepo();
     const t = 1_702_000_000;
     commitFiles(repo, { "f.js": body([1, 2, 3, 4]) }, "feat: f", t);
@@ -513,8 +513,12 @@ describe("suspect ranking over time", () => {
         .suspects;
     };
 
-    // Right after the fix, the commit SZZ traced it to leads.
-    expect(top(1)[0].commitOid).toBe(buggy);
+    // Right after the fix, a regression seen now most likely comes from the fix
+    // itself; the commit SZZ traced the fixed bug to follows, with that evidence.
+    const afterFix = top(1);
+    expect(afterFix[0].commitOid).not.toBe(buggy);
+    expect(afterFix[1].commitOid).toBe(buggy);
+    expect(afterFix[1].evidence.map((e) => e.kind)).toContain("szz_link");
 
     // The function keeps changing; then it breaks again. The fixed bug is history now.
     commitFiles(repo, { "f.js": body([8, 5, 3, 4]) }, "feat: tweak b", t + 180);

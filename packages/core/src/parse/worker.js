@@ -39,6 +39,8 @@ function checkDeadline() {
  * @property {string} signatureHash
  * @property {string} bodyHash
  * @property {string} normalizedHash
+ * @property {string} bodyNormalizedHash normalized tokens of the body alone (the
+ *   whole symbol when it has no body field)
  * @property {number[]} sketch
  * @property {number} tokenCount
  * @property {string[]} [aliases]
@@ -185,6 +187,13 @@ function toSymbol(node, kind, qualifiedName) {
   /** @type {string[]} */
   const signatureTokens = [];
   collectSignatureTokens(node, signatureTokens);
+  const body = node.childForFieldName("body");
+  /** @type {string[]} */
+  let bodyTokens = tokenStream;
+  if (body) {
+    bodyTokens = [];
+    collectTokens(body, bodyTokens);
+  }
 
   return {
     qualifiedName,
@@ -196,6 +205,7 @@ function toSymbol(node, kind, qualifiedName) {
     ),
     bodyHash: sha256(textWithoutOwnName(node)),
     normalizedHash: sha256(tokenStream.join("\u001e")),
+    bodyNormalizedHash: sha256(bodyTokens.join("\u001e")),
     sketch: makeSketch(tokenStream),
     tokenCount: tokenStream.length,
   };

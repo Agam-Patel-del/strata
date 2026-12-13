@@ -7,7 +7,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,6 +34,14 @@ import {
 import { ANALYSIS_BUILDERS } from "./suspect-builders.js";
 
 const evalDir = dirname(fileURLToPath(import.meta.url));
+
+/**
+ * @param {string} cwd
+ * @param {string[]} args
+ */
+function git(cwd, args) {
+  return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+}
 const corpusPath = join(evalDir, "corpus.json");
 const groundTruthDir = join(evalDir, "ground-truth");
 const resultsDir = join(evalDir, "results");
@@ -583,17 +591,40 @@ export async function runAnalysisEvaluation(options = {}) {
           );
         }
 
-        // 3. Suspect top-k hit rate + evidence/label invariants
+        // 3. Suspect top-k hit rate + evidence/label invariants. Suspects answer
+        // "what caused the regression I see now", before it is fixed, so each case
+        // is ranked on an index of the history up to the fix's parent (as in the
+        // real-repository evaluation); the fix's own SZZ links are not available.
         let repoTop1 = 0;
         for (const sCase of gt.suspectCases) {
           totalSuspectCases += 1;
-          const resolved = resolveSymbolAtLocation(db, {
-            path: sCase.path,
-            line: sCase.line,
-          });
-          if (!resolved.symbol) continue;
-
-          const result = getSuspectsForSymbol(db, resolved.symbol.symbolId);
+          const head = git(repoPath, ["rev-parse", "HEAD"]);
+          const caseDb = openDatabase(":memory:");
+          /** @type {ReturnType<typeof getSuspectsForSymbol>|null} */
+          let result = null;
+          try {
+            git(repoPath, [
+              "update-ref",
+              "--no-deref",
+              "HEAD",
+              git(repoPath, ["rev-parse", `${sCase.fixOid}^`]),
+            ]);
+            await indexRepository(caseDb, repoPath, config);
+            await indexSymbols(caseDb, repoPath, config);
+            buildLineage(caseDb, config);
+            await analyzeRepository(caseDb, repoPath, config);
+            const resolved = resolveSymbolAtLocation(caseDb, {
+              path: sCase.path,
+              line: sCase.line,
+            });
+            if (resolved.symbol) {
+              result = getSuspectsForSymbol(caseDb, resolved.symbol.symbolId);
+            }
+          } finally {
+            git(repoPath, ["update-ref", "--no-deref", "HEAD", head]);
+            caseDb.close();
+          }
+          if (!result) continue;
           for (const s of result.suspects) {
             totalSuspectRows += 1;
             if (s.label === "suspect") suspectsLabeledSuspect += 1;

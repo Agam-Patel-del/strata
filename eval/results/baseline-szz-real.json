@@ -4,14 +4,14 @@
     "reachable": 20,
     "recognizedAsFix": 17,
     "suspects": {
-      "top1": 0.36,
-      "top3": 0.52,
-      "top5": 0.6
+      "top1": 0.64,
+      "top3": 0.76,
+      "top5": 0.76
     },
     "suspectsReachable": {
-      "top1": 0.45,
-      "top3": 0.65,
-      "top5": 0.75
+      "top1": 0.8,
+      "top3": 0.95,
+      "top5": 0.95
     },
     "recencyBaseline": {
       "top1": 0.68,
@@ -29,14 +29,14 @@
     "reachable": 7,
     "recognizedAsFix": 12,
     "suspects": {
-      "top1": 0.1667,
-      "top3": 0.25,
-      "top5": 0.3333
+      "top1": 0.4167,
+      "top3": 0.5833,
+      "top5": 0.5833
     },
     "suspectsReachable": {
-      "top1": 0.2857,
-      "top3": 0.4286,
-      "top5": 0.5714
+      "top1": 0.7143,
+      "top3": 1,
+      "top5": 1
     },
     "recencyBaseline": {
       "top1": 0.4167,
@@ -54,14 +54,14 @@
     "reachable": 13,
     "recognizedAsFix": 5,
     "suspects": {
-      "top1": 0.5385,
-      "top3": 0.7692,
-      "top5": 0.8462
+      "top1": 0.8462,
+      "top3": 0.9231,
+      "top5": 0.9231
     },
     "suspectsReachable": {
-      "top1": 0.5385,
-      "top3": 0.7692,
-      "top5": 0.8462
+      "top1": 0.8462,
+      "top3": 0.9231,
+      "top5": 0.9231
     },
     "recencyBaseline": {
       "top1": 0.9231,
@@ -90,7 +90,7 @@
       "fix": "f53686a2f3",
       "kind": "regression",
       "reachable": true,
-      "strataRank": 42,
+      "strataRank": 2,
       "recencyRank": 2,
       "szzRank": null
     },
@@ -126,7 +126,7 @@
       "fix": "10b21b41f7",
       "kind": "revert",
       "reachable": true,
-      "strataRank": 2,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": 1
     },
@@ -135,7 +135,7 @@
       "fix": "c3bd65eda2",
       "kind": "revert",
       "reachable": true,
-      "strataRank": 13,
+      "strataRank": 3,
       "recencyRank": 4,
       "szzRank": null
     },
@@ -144,7 +144,7 @@
       "fix": "6cf6c8b918",
       "kind": "revert",
       "reachable": true,
-      "strataRank": 2,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": 1
     },
@@ -153,7 +153,7 @@
       "fix": "7f049164b7",
       "kind": "revert",
       "reachable": true,
-      "strataRank": 4,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": 1
     },
@@ -171,7 +171,7 @@
       "fix": "3e32721e24",
       "kind": "regression",
       "reachable": true,
-      "strataRank": 6,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": null
     },
@@ -180,7 +180,7 @@
       "fix": "3c1a964362",
       "kind": "regression",
       "reachable": true,
-      "strataRank": 4,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": 1
     },
@@ -198,7 +198,7 @@
       "fix": "d6f81762fb",
       "kind": "regression",
       "reachable": true,
-      "strataRank": 6,
+      "strataRank": 2,
       "recencyRank": 2,
       "szzRank": 1
     },
@@ -207,7 +207,7 @@
       "fix": "a012fd3ad5",
       "kind": "regression",
       "reachable": true,
-      "strataRank": 3,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": 1
     },
@@ -234,7 +234,7 @@
       "fix": "0e803a2934",
       "kind": "revert",
       "reachable": true,
-      "strataRank": 2,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": null
     },

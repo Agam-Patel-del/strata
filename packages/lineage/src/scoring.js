@@ -14,6 +14,7 @@ export const SKETCH_LENGTH = 64;
  * @property {string} signatureHash
  * @property {string} bodyHash
  * @property {string} normalizedHash
+ * @property {string} [bodyNormalizedHash] absent in parse results cached before it
  * @property {number[]} sketch
  * @property {number} tokenCount
  * @property {string[]} [aliases] other names bound to the same function in one
@@ -316,8 +317,10 @@ export function scoreSymbolPair(oldSymbol, newSymbol, weights, options = {}) {
  *    (added) symbol.
  * 4: one new symbol with the identical body of 2+ deleted symbols in other files is
  *    a cross-file merge of all of them.
+ * 5: a new symbol whose aliases include an unmatched old name is that symbol
+ *    renamed (`a.old = a.new = function`).
  */
-export const MATCHER_VERSION = 4;
+export const MATCHER_VERSION = 5;
 
 /**
  * Compute a deterministic hash of all configuration values that affect lineage output.
