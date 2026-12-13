@@ -519,6 +519,83 @@ describe("analysis pipeline integration", () => {
     }
   });
 
+  it("blames several hunks of one file in one call and links each to its own suspect", async () => {
+    const repoDir = makeTempRepo();
+    const baseTime = 1_700_200_000;
+    /** @param {string} aBody @param {string} bBody */
+    const source = (aBody, bBody) =>
+      [
+        "export function alpha(x) {",
+        `  return ${aBody};`,
+        "}",
+        "",
+        "export const filler1 = 1;",
+        "export const filler2 = 2;",
+        "",
+        "export function beta(y) {",
+        `  return ${bBody};`,
+        "}",
+      ].join("\n");
+
+    commitFiles(
+      repoDir,
+      { "src/calc.js": source("x + 1", "y * 2") },
+      "feat: add calc",
+      baseTime,
+    );
+    const alphaBugOid = commitFiles(
+      repoDir,
+      { "src/calc.js": source("x - 1", "y * 2") },
+      "feat: change alpha",
+      baseTime + 3600,
+    );
+    const betaBugOid = commitFiles(
+      repoDir,
+      { "src/calc.js": source("x - 1", "y * 3") },
+      "feat: change beta",
+      baseTime + 7200,
+    );
+    // A formatting-only change to beta's line: its blame must be redone with
+    // this commit ignored, from the combined blame's range.
+    const formatOid = commitFiles(
+      repoDir,
+      { "src/calc.js": source("x - 1", "y*3") },
+      "style: tighten beta",
+      baseTime + 10800,
+    );
+    const fixOid = commitFiles(
+      repoDir,
+      { "src/calc.js": source("x + 1", "y * 2") },
+      "fix: restore alpha and beta results",
+      baseTime + 14400,
+    );
+
+    const db = openDatabase(":memory:");
+    const config = parseConfig({});
+    await indexRepository(db, repoDir, config);
+    buildLineage(db, config);
+    await analyzeRepository(db, repoDir, config);
+
+    const links =
+      /** @type {Array<{ suspect: string, name: string, lines: number }>} */ (
+        db
+          .prepare(
+            `SELECT l.suspect_commit_oid AS suspect, l.blamed_lines AS lines,
+             (SELECT qualified_name FROM symbol_versions v
+              WHERE v.symbol_id = l.symbol_id LIMIT 1) AS name
+           FROM szz_links l
+           WHERE l.fix_commit_oid = ? ORDER BY name`,
+          )
+          .all(fixOid)
+      );
+    expect(links).toEqual([
+      { suspect: alphaBugOid, name: "alpha", lines: 1 },
+      { suspect: betaBugOid, name: "beta", lines: 1 },
+    ]);
+    expect(links.some((l) => l.suspect === formatOid)).toBe(false);
+    db.close();
+  });
+
   it("produces identical analysis tables when resumed from a checkpoint", async () => {
     const repoDir = makeTempRepo();
     const baseTime = 1_700_200_000;

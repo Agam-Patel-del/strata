@@ -263,6 +263,32 @@ export function parsePorcelainBlame(blameText, fallbackPath) {
 }
 
 /**
+ * Arguments for `git blame` of one or more line ranges of a file at a commit.
+ * @param {Array<{ startLine: number, endLine: number }>} ranges
+ * @param {string} targetOid
+ * @param {string} targetPath
+ * @param {boolean} firstParentOnly
+ * @param {string[]} ignoreRevs
+ */
+function blameArgs(ranges, targetOid, targetPath, firstParentOnly, ignoreRevs) {
+  return [
+    "blame",
+    "-w",
+    "--porcelain",
+    "-M",
+    "-C",
+    // In first-parent mode only first-parent commits are indexed; attribute
+    // side-branch lines to their merge.
+    ...(firstParentOnly ? ["--first-parent"] : []),
+    ...ignoreRevs.flatMap((rev) => ["--ignore-rev", rev]),
+    ...ranges.map((r) => `-L${r.startLine},${r.endLine}`),
+    targetOid,
+    "--",
+    targetPath,
+  ];
+}
+
+/**
  * Run a bounded git command via spawn with inactivity timeout and output byte limit.
  * @param {string} repoPath
  * @param {string[]} args
@@ -558,6 +584,8 @@ export async function runSzz(db, repoPath, config, options = {}) {
            * @param {number} endLine
            * @param {number} depth
            * @param {string[]} [ignoreRevs]
+           * @param {ReturnType<typeof parsePorcelainBlame>} [prefetched] this
+           *   range's lines from a blame that covered several ranges at once
            */
           const blameRange = async (
             targetOid,
@@ -566,26 +594,55 @@ export async function runSzz(db, repoPath, config, options = {}) {
             endLine,
             depth,
             ignoreRevs = [],
+            prefetched = undefined,
+          ) => {
+            const blamed =
+              prefetched ??
+              (await blameLines(
+                targetOid,
+                targetPath,
+                startLine,
+                endLine,
+                ignoreRevs,
+              ));
+            if (blamed === null) return;
+            await attributeBlamed(
+              blamed,
+              targetOid,
+              targetPath,
+              startLine,
+              endLine,
+              depth,
+              ignoreRevs,
+            );
+          };
+
+          /**
+           * Run `git blame` for one line range; null (with an issue recorded) on failure.
+           * @param {string} targetOid
+           * @param {string} targetPath
+           * @param {number} startLine
+           * @param {number} endLine
+           * @param {string[]} ignoreRevs
+           */
+          const blameLines = async (
+            targetOid,
+            targetPath,
+            startLine,
+            endLine,
+            ignoreRevs,
           ) => {
             let blameRes;
             try {
               blameRes = await spawnGitBounded(
                 repoPath,
-                [
-                  "blame",
-                  "-w",
-                  "--porcelain",
-                  "-M",
-                  "-C",
-                  // In first-parent mode only first-parent commits are
-                  // indexed; attribute side-branch lines to their merge.
-                  ...(firstParentOnly ? ["--first-parent"] : []),
-                  ...ignoreRevs.flatMap((rev) => ["--ignore-rev", rev]),
-                  `-L${startLine},${endLine}`,
+                blameArgs(
+                  [{ startLine, endLine }],
                   targetOid,
-                  "--",
                   targetPath,
-                ],
+                  firstParentOnly,
+                  ignoreRevs,
+                ),
                 timeoutMs,
               );
             } catch (error) {
@@ -595,7 +652,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
                 kind: "szz_git_error",
                 detail: error instanceof Error ? error.message : String(error),
               });
-              return;
+              return null;
             }
 
             if (blameRes.timedOut || blameRes.exitCode !== 0) {
@@ -607,7 +664,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
                   blameRes.stderr ||
                   `git blame exited with ${blameRes.exitCode}`,
               });
-              return;
+              return null;
             }
 
             if (blameRes.truncated) {
@@ -619,7 +676,29 @@ export async function runSzz(db, repoPath, config, options = {}) {
                 detail: `git blame -L${startLine},${endLine} output exceeded ${MAX_GIT_OUTPUT_BYTES} bytes; only the first part was analysed`,
               });
             }
-            const blamed = parsePorcelainBlame(blameRes.stdout, targetPath);
+            return parsePorcelainBlame(blameRes.stdout, targetPath);
+          };
+
+          /**
+           * Attribute one range's blamed lines to suspect commits, and blame lines
+           * that landed on filtered commits again with those commits ignored.
+           * @param {ReturnType<typeof parsePorcelainBlame>} blamed
+           * @param {string} targetOid
+           * @param {string} targetPath
+           * @param {number} startLine
+           * @param {number} endLine
+           * @param {number} depth
+           * @param {string[]} ignoreRevs
+           */
+          const attributeBlamed = async (
+            blamed,
+            targetOid,
+            targetPath,
+            startLine,
+            endLine,
+            depth,
+            ignoreRevs,
+          ) => {
             /** @type {Record<string, number>} */
             const dropped = {};
             /** @type {number[]} */
@@ -761,16 +840,59 @@ export async function runSzz(db, repoPath, config, options = {}) {
             }
           };
 
-          for (const hunk of hunks) {
-            const endLine =
-              hunk.startLine + Math.min(hunk.count, maxBlameLines) - 1;
-            await blameRange(
-              parentRow.parent_oid,
-              hunk.oldPath,
-              hunk.startLine,
-              endLine,
-              0,
-            );
+          // Blame each file once for all of its hunks: most of a blame's cost is
+          // walking the file's history, which one call with several -L ranges does
+          // once. The lines are split back into ranges and processed one range at
+          // a time as before; a failed or truncated combined blame falls back to
+          // one blame per range, so failures are reported per range as before.
+          for (let i = 0; i < hunks.length;) {
+            let j = i + 1;
+            while (j < hunks.length && hunks[j].oldPath === hunks[i].oldPath) {
+              j += 1;
+            }
+            const ranges = hunks.slice(i, j).map((hunk) => ({
+              startLine: hunk.startLine,
+              endLine: hunk.startLine + Math.min(hunk.count, maxBlameLines) - 1,
+            }));
+            const path = hunks[i].oldPath;
+            i = j;
+            /** @type {ReturnType<typeof parsePorcelainBlame>|null} */
+            let combined = null;
+            if (ranges.length > 1) {
+              try {
+                const res = await spawnGitBounded(
+                  repoPath,
+                  blameArgs(
+                    ranges,
+                    parentRow.parent_oid,
+                    path,
+                    firstParentOnly,
+                    [],
+                  ),
+                  timeoutMs,
+                );
+                if (!res.timedOut && res.exitCode === 0 && !res.truncated) {
+                  combined = parsePorcelainBlame(res.stdout, path);
+                }
+              } catch {
+                combined = null;
+              }
+            }
+            for (const range of ranges) {
+              await blameRange(
+                parentRow.parent_oid,
+                path,
+                range.startLine,
+                range.endLine,
+                0,
+                [],
+                combined?.filter(
+                  (b) =>
+                    b.finalLine >= range.startLine &&
+                    b.finalLine <= range.endLine,
+                ),
+              );
+            }
           }
 
           const fixSubject = (commit.message ?? "")
@@ -832,23 +954,20 @@ export async function runSzz(db, repoPath, config, options = {}) {
   };
   const limit = createLimiter(SZZ_CONCURRENCY);
 
-  while (fixCommitsScanned < maxFixCommits && !options.signal?.aborted) {
-    const commits =
-      /** @type {Array<{ oid: string, seq: number, message: string|null, skipped_reason: string|null }>} */ (
-        selectCommits.all(
-          cursorSeq,
-          stopAfterSeq,
-          stopAfterSeq,
-          COMMIT_CHUNK_SIZE,
-        )
-      );
-    if (commits.length === 0) break;
-
-    // Start the git work for this chunk's fix commits (bounded concurrency) ...
+  /**
+   * Read the next chunk of commits after `afterSeq` and start the git work for
+   * its fix commits (bounded by the limiter).
+   * @param {number} afterSeq
+   */
+  const startChunk = (afterSeq) => {
+    /** @type {Array<{ oid: string, seq: number, message: string|null, skipped_reason: string|null }>} */
+    const chunk = [];
     /** @type {Map<string, ReturnType<typeof analyzeFix>>} */
     const scheduled = new Map();
-    /** @type {typeof commits} */
-    const chunk = [];
+    if (fixCommitsScanned >= maxFixCommits) return { chunk, scheduled };
+    const commits = /** @type {typeof chunk} */ (
+      selectCommits.all(afterSeq, stopAfterSeq, stopAfterSeq, COMMIT_CHUNK_SIZE)
+    );
     for (const commit of commits) {
       if (fixCommitsScanned >= maxFixCommits) break;
       chunk.push(commit);
@@ -863,10 +982,20 @@ export async function runSzz(db, repoPath, config, options = {}) {
         );
       }
     }
-    // ... then apply results strictly in commit order.
-    for (const commit of chunk) {
+    return { chunk, scheduled };
+  };
+
+  // The next chunk's git work starts before this chunk's results are applied,
+  // so the limiter stays busy across chunk boundaries; results are still applied
+  // strictly in commit order, and at most two chunks are in flight.
+  let current = options.signal?.aborted
+    ? { chunk: [], scheduled: new Map() }
+    : startChunk(cursorSeq);
+  while (current.chunk.length > 0) {
+    const next = startChunk(current.chunk[current.chunk.length - 1].seq);
+    for (const commit of current.chunk) {
       if (options.signal?.aborted) break;
-      const pending = scheduled.get(commit.oid);
+      const pending = current.scheduled.get(commit.oid);
       if (pending) {
         const result = await pending;
         pendingLinks.push(...result.links);
@@ -882,8 +1011,13 @@ export async function runSzz(db, repoPath, config, options = {}) {
     }
     if (options.signal?.aborted) {
       // Let started git work settle (each call is time-bounded) before returning.
-      await Promise.allSettled(scheduled.values());
+      await Promise.allSettled([
+        ...current.scheduled.values(),
+        ...next.scheduled.values(),
+      ]);
+      break;
     }
+    current = next;
   }
 
   flushBatch();
