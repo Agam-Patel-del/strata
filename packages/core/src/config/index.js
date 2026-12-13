@@ -77,6 +77,9 @@ export const configSchema = z
         cochangeMaxSymbolsPerCommit: positiveInteger.default(100),
         szzMaxBlameLinesPerHunk: positiveInteger.default(200),
         szzMaxFixCommits: positiveInteger.default(2_000),
+        // Wall time one SZZ run may take. No new chunk of commits is started after
+        // it; the next run resumes from the checkpoint (like szzMaxFixCommits).
+        szzTimeBudgetMs: positiveInteger.default(600_000),
       })
       .default({}),
     exclude: z

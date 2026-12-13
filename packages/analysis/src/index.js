@@ -82,6 +82,7 @@ export async function analyzeRepository(db, repoPath, config, options = {}) {
         issueCount: 0,
         lastSeq: 0,
         remainingCommits: 0,
+        stoppedBy: null,
         interrupted: true,
       }
     : await runSzz(db, repoPath, config, {

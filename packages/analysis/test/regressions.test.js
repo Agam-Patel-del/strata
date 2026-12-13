@@ -480,6 +480,54 @@ describe("SZZ per-run budget", () => {
   });
 });
 
+describe("SZZ per-run time budget", () => {
+  it("stops after the first chunk once over budget and resumes to the same links", async () => {
+    const repo = makeRepo();
+    const t = 1_703_000_000;
+    // More commits than one SZZ chunk (200), with fixes in both chunks.
+    for (let i = 0; i < 230; i += 1) {
+      const fix = i % 40 === 39;
+      commitFiles(
+        repo,
+        {
+          [`m${i % 5}.js`]: `export function f${i % 5}(x) {\n  return x + ${i};\n}\n`,
+        },
+        fix ? `fix: f${i % 5} off by ${i}` : `feat: tune f${i % 5} to ${i}`,
+        t + i * 60,
+      );
+    }
+    /** @param {import("better-sqlite3").Database} db */
+    const links = (db) =>
+      db
+        .prepare(
+          "SELECT fix_commit_oid, suspect_commit_oid, path, blamed_lines FROM szz_links ORDER BY 1, 2, 3",
+        )
+        .all();
+
+    const whole = memoryDb();
+    const config = parseConfig({});
+    await indexRepository(whole, repo, config);
+    buildLineage(whole, config);
+    const once = await runSzz(whole, repo, config);
+    expect(once).toMatchObject({ remainingCommits: 0, stoppedBy: null });
+
+    const db = memoryDb();
+    const tight = parseConfig({ analysis: { szzTimeBudgetMs: 1 } });
+    await indexRepository(db, repo, tight);
+    buildLineage(db, tight);
+    const first = await runSzz(db, repo, tight);
+    expect(first.stoppedBy).toBe("timeBudget");
+    expect(first.remainingCommits).toBe(30);
+    const second = await runSzz(db, repo, tight);
+    expect(second).toMatchObject({ remainingCommits: 0, stoppedBy: null });
+    expect(first.fixCommitsScanned + second.fixCommitsScanned).toBe(
+      once.fixCommitsScanned,
+    );
+    expect(links(db)).toEqual(links(whole));
+    expect(links(db).length).toBeGreaterThan(0);
+  }, 60_000);
+});
+
 describe("suspect ranking over time", () => {
   /** @param {number[]} k */
   const body = (k) =>

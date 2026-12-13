@@ -363,13 +363,18 @@ function spawnGitBounded(repoPath, args, timeoutMs) {
 
 /**
  * Run improved SZZ across bug-fix commits and persist candidate suspect links with evidence.
+ * One run is bounded by `analysis.szzMaxFixCommits` and `analysis.szzTimeBudgetMs`:
+ * past either, no new chunk of commits is started, the chunk in progress is
+ * finished and checkpointed, and `stoppedBy` names the limit; the next run resumes.
+ * Each fix's links depend only on the fix, so where a run stops does not change
+ * the result.
  * @param {import("better-sqlite3").Database} db
  * @param {string} repoPath
  * @param {import("@strata/core/config").StrataConfig} config
  * @param {{ rebuild?: boolean, stopAfterSeq?: number, signal?: AbortSignal }} [options]
  *   On `signal` abort, the commit in progress is abandoned, completed commits are
  *   flushed and checkpointed, and `interrupted` is true.
- * @returns {Promise<{ fixCommitsScanned: number, linksCreated: number, filteredRefactors: number, issueCount: number, lastSeq: number, remainingCommits: number, interrupted: boolean }>}
+ * @returns {Promise<{ fixCommitsScanned: number, linksCreated: number, filteredRefactors: number, issueCount: number, lastSeq: number, remainingCommits: number, stoppedBy: "maxFixCommits"|"timeBudget"|null, interrupted: boolean }>}
  */
 export async function runSzz(db, repoPath, config, options = {}) {
   const configHash = computeSzzConfigHash(config);
@@ -404,6 +409,10 @@ export async function runSzz(db, repoPath, config, options = {}) {
   const stopAfterSeq = options.stopAfterSeq ?? null;
   const timeoutMs = config.limits.gitInactivityTimeoutMs;
   const maxFixCommits = config.analysis.szzMaxFixCommits;
+  const deadline = Date.now() + config.analysis.szzTimeBudgetMs;
+  /** @type {"maxFixCommits"|"timeBudget"|null} */
+  let stoppedBy = null;
+  let chunksStarted = 0;
   const maxBlameLines = config.analysis.szzMaxBlameLinesPerHunk;
   const firstParentOnly = config.history.mode === "first-parent";
 
@@ -1033,12 +1042,24 @@ export async function runSzz(db, repoPath, config, options = {}) {
     const chunk = [];
     /** @type {Map<string, ReturnType<typeof analyzeFix>>} */
     const scheduled = new Map();
-    if (fixCommitsScanned >= maxFixCommits) return { chunk, scheduled };
+    if (fixCommitsScanned >= maxFixCommits) {
+      stoppedBy = "maxFixCommits";
+      return { chunk, scheduled };
+    }
+    // The first chunk always runs, so every run makes progress.
+    if (chunksStarted > 0 && Date.now() >= deadline) {
+      stoppedBy = "timeBudget";
+      return { chunk, scheduled };
+    }
+    chunksStarted += 1;
     const commits = /** @type {typeof chunk} */ (
       selectCommits.all(afterSeq, stopAfterSeq, stopAfterSeq, COMMIT_CHUNK_SIZE)
     );
     for (const commit of commits) {
-      if (fixCommitsScanned >= maxFixCommits) break;
+      if (fixCommitsScanned >= maxFixCommits) {
+        stoppedBy = "maxFixCommits";
+        break;
+      }
       chunk.push(commit);
       if (
         commit.skipped_reason === null &&
@@ -1123,6 +1144,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
     issueCount,
     lastSeq,
     remainingCommits,
+    stoppedBy: remainingCommits > 0 ? stoppedBy : null,
     interrupted: Boolean(options.signal?.aborted),
   };
 }

@@ -300,7 +300,7 @@ export function createCli(io = {}) {
           ? {
               classification: { versionsClassified: 0 },
               cochange: { symbolPairs: 0 },
-              szz: { linksCreated: 0, remainingCommits: 0 },
+              szz: { linksCreated: 0, remainingCommits: 0, stoppedBy: null },
             }
           : await analyzeRepository(db, repoPath, config, {
               signal: coordinator.signal,
@@ -361,7 +361,7 @@ export function createCli(io = {}) {
                   )}${newIssues.length > 6 ? ", ..." : ""}); see \`strata status\``,
             ...(analysis.szz.remainingCommits > 0
               ? [
-                  `  SZZ      : ${analysis.szz.remainingCommits} commits not yet analysed (per-run limit analysis.szzMaxFixCommits); run \`strata index\` again to continue. Suspects cover the analysed part only.`,
+                  `  SZZ      : ${analysis.szz.remainingCommits} commits not yet analysed (per-run limit ${analysis.szz.stoppedBy === "timeBudget" ? "analysis.szzTimeBudgetMs" : "analysis.szzMaxFixCommits"}); run \`strata index\` again to continue. Suspects cover the analysed part only.`,
                 ]
               : []),
           ].join("\n"),
