@@ -221,3 +221,157 @@ describe("Strata CLI", () => {
     expect(missingSym.exitCode).toBe(EXIT_CODES.NOT_FOUND);
   });
 });
+
+describe("CLI paths, history order and status (Phase E)", () => {
+  it("normalizes target paths to the index form", async () => {
+    const { normalizeRepoPath } = await import("../src/index.js");
+    const repo = "/work/repo";
+    expect(normalizeRepoPath(repo, "./src/a.ts")).toBe("src/a.ts");
+    expect(normalizeRepoPath(repo, "src\\a.ts")).toBe("src/a.ts");
+    expect(normalizeRepoPath(repo, "src/x/../a.ts")).toBe("src/a.ts");
+    expect(normalizeRepoPath(repo, "/work/repo/src/a.ts")).toBe("src/a.ts");
+    expect(() => normalizeRepoPath(repo, "/elsewhere/a.ts")).toThrow(
+      /not a file inside the repository/,
+    );
+    expect(() => normalizeRepoPath(repo, "../a.ts")).toThrow();
+  });
+
+  it("lists history newest first, pages it, reports stages, staleness and issues", async () => {
+    const repoDir = makeTempDir("strata-cli-e-");
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "t@example.com"], {
+      cwd: repoDir,
+    });
+    execFileSync("git", ["config", "user.name", "T"], { cwd: repoDir });
+    const oids = [];
+    for (let i = 1; i <= 4; i++) {
+      oids.push(
+        commitFiles(
+          repoDir,
+          {
+            "src/calc.js": `export function add(a, b) {\n  return a + b + ${i};\n}\n`,
+            "src/bad.js": "export function broken( {\n",
+          },
+          `change ${i}`,
+          1_700_000_000 + i * 1000,
+        ),
+      );
+    }
+    const dbPath = join(makeTempDir("strata-cli-e-db-"), "s.db");
+
+    const idx = await runCli(["index", repoDir, "--db", dbPath, "--json"]);
+    expect(idx.exitCode).toBe(EXIT_CODES.OK);
+    const idxJson = JSON.parse(idx.stdout);
+    expect(idxJson.issues.recordedThisRun).toBeGreaterThan(0);
+    expect(
+      idxJson.issues.byKind.map((/** @type {any} */ i) => i.kind),
+    ).toContain("parse_partial");
+    const human = await runCli(["index", repoDir, "--db", dbPath]);
+    expect(human.stdout).toContain("Issues   : none recorded this run");
+
+    // ./ and absolute paths resolve; newest version first by default.
+    for (const target of ["./src/calc.js:2", `${repoDir}/src/calc.js:2`]) {
+      const res = await runCli([
+        "history",
+        repoDir,
+        target,
+        "--db",
+        dbPath,
+        "--limit",
+        "3",
+        "--json",
+      ]);
+      expect(res.exitCode).toBe(EXIT_CODES.OK);
+      const json = JSON.parse(res.stdout);
+      expect(
+        json.history.versions.map((/** @type {any} */ v) => v.commit_oid),
+      ).toEqual([oids[3], oids[2], oids[1]]);
+      expect(json.history.nextCursor).toBeTruthy();
+    }
+    const first = JSON.parse(
+      (
+        await runCli([
+          "history",
+          repoDir,
+          "src/calc.js:2",
+          "--db",
+          dbPath,
+          "--limit",
+          "3",
+          "--json",
+        ])
+      ).stdout,
+    );
+    const rest = await runCli([
+      "history",
+      repoDir,
+      "src/calc.js:2",
+      "--db",
+      dbPath,
+      "--cursor",
+      first.history.nextCursor,
+      "--json",
+    ]);
+    expect(
+      JSON.parse(rest.stdout).history.versions.map(
+        (/** @type {any} */ v) => v.commit_oid,
+      ),
+    ).toEqual([oids[0]]);
+    const oldest = await runCli([
+      "history",
+      repoDir,
+      "src/calc.js:2",
+      "--db",
+      dbPath,
+      "--oldest-first",
+      "--limit",
+      "1",
+      "--json",
+    ]);
+    expect(JSON.parse(oldest.stdout).history.versions[0].commit_oid).toBe(
+      oids[0],
+    );
+    const badCursor = await runCli([
+      "history",
+      repoDir,
+      "src/calc.js:2",
+      "--db",
+      dbPath,
+      "--cursor",
+      "nope",
+      "--json",
+    ]);
+    expect(badCursor.exitCode).toBe(EXIT_CODES.INVALID_ARGS);
+    const outside = await runCli([
+      "history",
+      repoDir,
+      "/elsewhere/calc.js:2",
+      "--db",
+      dbPath,
+      "--json",
+    ]);
+    expect(outside.exitCode).toBe(EXIT_CODES.INVALID_ARGS);
+
+    // Status: caught up, then one commit behind the repository.
+    let status = JSON.parse(
+      (await runCli(["status", repoDir, "--db", dbPath, "--json"])).stdout,
+    );
+    expect(status.commitsBehindRepo).toBe(0);
+    expect(Object.values(status.stagesBehind).every((n) => n === 0)).toBe(true);
+    commitFiles(
+      repoDir,
+      { "src/new.js": "export const x = 1;\n" },
+      "new",
+      1_700_010_000,
+    );
+    status = JSON.parse(
+      (await runCli(["status", repoDir, "--db", dbPath, "--json"])).stdout,
+    );
+    expect(status.commitsBehindRepo).toBe(1);
+    const statusText = (await runCli(["status", repoDir, "--db", dbPath]))
+      .stdout;
+    expect(statusText).toContain("1 new commit(s)");
+    expect(statusText).toContain("Stages       : all caught up");
+    expect(statusText).toMatch(/symbol-index\/parse_partial/);
+  });
+});

@@ -1,10 +1,12 @@
 // @ts-check
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import {
+  createLogger,
   createSignalCoordinator,
   getIndexStatus,
   indexRepository,
@@ -14,7 +16,7 @@ import {
 } from "@strata/core";
 import {
   buildLineageAsync,
-  getSymbolHistory,
+  getSymbolHistoryPage,
   resolveSymbolAtLocation,
 } from "@strata/lineage";
 import {
@@ -73,11 +75,40 @@ function loadRepoConfig(repoPath, overrides = {}) {
 }
 
 /**
- * Parse a `<path>:<line>` target argument.
+ * Turn a user-supplied file path into the repository-relative, slash-separated form
+ * the index stores: `./src/a.ts`, `src\\a.ts`, `src/x/../a.ts` and an absolute path
+ * inside the repository all become `src/a.ts`. Relative paths are relative to the
+ * repository root. Throws for a path outside the repository.
+ * @param {string} repoPath
+ * @param {string} path
+ */
+export function normalizeRepoPath(repoPath, path) {
+  const root = resolve(repoPath);
+  const rel = isAbsolute(path) ? relative(root, path) : path;
+  const normalized = posix
+    .normalize(rel.replaceAll("\\", "/"))
+    .replace(/^(\.\/)+/, "");
+  if (
+    normalized === "." ||
+    normalized === "" ||
+    normalized.startsWith("../") ||
+    normalized === ".."
+  ) {
+    throw new Error(
+      `Path "${path}" is not a file inside the repository ${root}`,
+    );
+  }
+  return normalized;
+}
+
+/**
+ * Parse a `<path>:<line>` target argument. With `repoPath`, the path is normalized
+ * to the index's repository-relative form (see `normalizeRepoPath`).
  * @param {string} target
+ * @param {string} [repoPath]
  * @returns {{ path: string, line: number }}
  */
-export function parsePathLine(target) {
+export function parsePathLine(target, repoPath) {
   const lastColon = target.lastIndexOf(":");
   if (lastColon <= 0) {
     throw new Error(`Expected <path>:<line>, received "${target}"`);
@@ -91,7 +122,53 @@ export function parsePathLine(target) {
   if (line <= 0) {
     throw new Error(`Line number must be positive in "${target}"`);
   }
-  return { path, line };
+  return { path: repoPath ? normalizeRepoPath(repoPath, path) : path, line };
+}
+
+/**
+ * Compare the indexed HEAD with the repository's current HEAD.
+ * @param {string} repoPath
+ * @param {string|null} indexedHead
+ * @returns {{ repoHeadOid: string|null, commitsBehind: number|null, describe: string }}
+ */
+function repoStaleness(repoPath, indexedHead) {
+  const git = (/** @type {string[]} */ args) => {
+    const r = spawnSync("git", args, {
+      cwd: repoPath,
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  const repoHeadOid = git(["rev-parse", "HEAD"]);
+  if (repoHeadOid === null)
+    return { repoHeadOid, commitsBehind: null, describe: "cannot read" };
+  if (indexedHead === null)
+    return { repoHeadOid, commitsBehind: null, describe: "not indexed yet" };
+  if (repoHeadOid === indexedHead)
+    return { repoHeadOid, commitsBehind: 0, describe: "up to date" };
+  const count = git(["rev-list", "--count", `${indexedHead}..${repoHeadOid}`]);
+  const isAncestor =
+    spawnSync(
+      "git",
+      ["merge-base", "--is-ancestor", indexedHead, repoHeadOid],
+      {
+        cwd: repoPath,
+        timeout: 10_000,
+      },
+    ).status === 0;
+  if (!isAncestor || count === null)
+    return {
+      repoHeadOid,
+      commitsBehind: null,
+      describe:
+        "history was rewritten; run `strata index` (it will ask for --reindex)",
+    };
+  return {
+    repoHeadOid,
+    commitsBehind: Number(count),
+    describe: `${count} new commit(s); run \`strata index\``,
+  };
 }
 
 /**
@@ -162,6 +239,10 @@ export function createCli(io = {}) {
       "--reindex",
       "Drop the index (history, lineage, analysis) and rebuild it; the parse cache is kept",
     )
+    .option(
+      "--log-level <level>",
+      "Write JSON logs to stderr at this level (debug|info|warn|error); info adds progress heartbeats",
+    )
     .option("--json", "Emit JSON output")
     .action(async (repo, opts) => {
       const repoPath = resolve(repo);
@@ -184,6 +265,17 @@ export function createCli(io = {}) {
 
       mkdirSync(dirname(dbPath), { recursive: true });
       const db = openDatabase(dbPath);
+      const logger = createLogger({
+        // Off unless asked for: the run summary already reports issues.
+        level: opts.logLevel ?? process.env.LOG_LEVEL ?? "silent",
+      });
+      /** @param {{ stage: string, processed: number, ratePerSec: number, rssMb: number }} info */
+      const onHeartbeat = (info) =>
+        logger.info({ event: "heartbeat", ...info }, `${info.stage} progress`);
+      const issuesBefore =
+        /** @type {{ id: number|null }} */ (
+          db.prepare("SELECT MAX(id) AS id FROM index_issues").get()
+        ).id ?? 0;
       const coordinator = createSignalCoordinator(() => {
         writeErr(
           "Signal received; draining in-flight work and checkpointing...",
@@ -195,12 +287,14 @@ export function createCli(io = {}) {
         const history = await indexRepository(db, repoPath, config, {
           signal: coordinator.signal,
           reindex: Boolean(opts.reindex),
+          onHeartbeat,
         });
         const symbols = history.symbolIndex;
         const lineage = coordinator.isInterrupted()
           ? { symbolsCreated: 0, versionsCreated: 0, edgesCreated: 0 }
           : await buildLineageAsync(db, config, {
               signal: coordinator.signal,
+              onHeartbeat,
             });
         const analysis = coordinator.isInterrupted()
           ? {
@@ -210,7 +304,26 @@ export function createCli(io = {}) {
             }
           : await analyzeRepository(db, repoPath, config, {
               signal: coordinator.signal,
+              onHeartbeat,
             });
+
+        // End-of-run issue summary (spec: printed at the end of every run).
+        const newIssues =
+          /** @type {Array<{ stage: string, kind: string, count: number }>} */ (
+            db
+              .prepare(
+                `SELECT stage, kind, COUNT(*) AS count FROM index_issues
+                 WHERE id > ? GROUP BY stage, kind ORDER BY count DESC, stage, kind`,
+              )
+              .all(issuesBefore)
+          );
+        const newIssueCount = newIssues.reduce((n, i) => n + i.count, 0);
+        if (newIssueCount > 0) {
+          logger.warn(
+            { event: "issues", count: newIssueCount, byKind: newIssues },
+            `${newIssueCount} issue(s) recorded`,
+          );
+        }
 
         const payload = {
           repoPath,
@@ -220,6 +333,7 @@ export function createCli(io = {}) {
           symbols,
           lineage,
           analysis,
+          issues: { recordedThisRun: newIssueCount, byKind: newIssues },
         };
         emitResult(
           opts.json,
@@ -228,10 +342,18 @@ export function createCli(io = {}) {
             coordinator.isInterrupted()
               ? `Interrupted; progress is checkpointed. Run \`strata index\` again to resume.`
               : `Indexed ${repoPath}`,
-            `  Commits  : ${history.commitCount} (${history.issueCount} history issues)`,
+            `  Commits  : ${history.commitCount} new`,
             `  Blobs    : ${symbols.parsed} parsed, ${symbols.skipped} skipped, ${symbols.failed} failed`,
             `  Lineage  : ${lineage.symbolsCreated} symbols, ${lineage.versionsCreated} versions, ${lineage.edgesCreated} edges`,
             `  Analysis : ${analysis.classification.versionsClassified} classified, ${analysis.cochange.symbolPairs} symbol co-change pairs, ${analysis.szz.linksCreated} SZZ links`,
+            newIssueCount === 0
+              ? `  Issues   : none recorded this run`
+              : `  Issues   : ${newIssueCount} recorded this run (${newIssues
+                  .slice(0, 6)
+                  .map((i) => `${i.kind} ${i.count}`)
+                  .join(
+                    ", ",
+                  )}${newIssues.length > 6 ? ", ..." : ""}); see \`strata status\``,
             ...(analysis.szz.remainingCommits > 0
               ? [
                   `  SZZ      : ${analysis.szz.remainingCommits} commits not yet analysed (per-run limit analysis.szzMaxFixCommits); run \`strata index\` again to continue. Suspects cover the analysed part only.`,
@@ -280,18 +402,40 @@ export function createCli(io = {}) {
           `,
           )
           .all();
-        const payload = { dbPath, ...status, fileChangeCount, issues };
+        const staleness = repoStaleness(repo, status.headOid);
+        const behind = Object.entries(status.stagesBehind).filter(
+          ([, n]) => n > 0,
+        );
+        const payload = {
+          dbPath,
+          ...status,
+          fileChangeCount,
+          issues,
+          repoHeadOid: staleness.repoHeadOid,
+          commitsBehindRepo: staleness.commitsBehind,
+        };
         emitResult(
           opts.json,
           payload,
           [
             `Strata index status (${dbPath})`,
-            `  HEAD OID     : ${status.headOid ?? "(none)"}`,
-            `  Last indexed : ${status.lastIndexedOid ?? "(none)"}`,
+            `  Indexed HEAD : ${status.headOid ?? "(none)"}`,
+            `  Repo HEAD    : ${staleness.repoHeadOid ?? "(unreadable)"} (${staleness.describe})`,
             `  Commits      : ${status.commitCount}`,
             `  File changes : ${fileChangeCount}`,
+            `  Stages       : ${behind.length === 0 ? "all caught up" : behind.map(([stage, n]) => `${stage} ${n} commit(s) behind`).join(", ")}`,
             `  Issues       : ${status.issueCount}`,
+            ...issues.map(
+              (i) =>
+                `    ${/** @type {any} */ (i).count.toString().padStart(6)}  ${/** @type {any} */ (i).stage}/${/** @type {any} */ (i).kind}`,
+            ),
           ].join("\n"),
+        );
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
         );
       } finally {
         db.close();
@@ -304,11 +448,16 @@ export function createCli(io = {}) {
     .description("Show symbol lineage history at <path>:<line>")
     .option("--db <path>", "SQLite index database path")
     .option("--limit <n>", "Maximum versions to display", "50")
+    .option(
+      "--oldest-first",
+      "List from the symbol's first version instead of its newest",
+    )
+    .option("--cursor <cursor>", "Continue from a previous page's nextCursor")
     .option("--json", "Emit JSON output")
     .action((repo, target, opts) => {
       let loc;
       try {
-        loc = parsePathLine(target);
+        loc = parsePathLine(target, repo);
       } catch (err) {
         fail(
           opts.json,
@@ -343,9 +492,21 @@ export function createCli(io = {}) {
           );
           return;
         }
-        const history = getSymbolHistory(db, resolved.symbol.symbolId, {
-          limit,
-        });
+        let history;
+        try {
+          history = getSymbolHistoryPage(db, resolved.symbol.symbolId, {
+            limit,
+            order: opts.oldestFirst ? "asc" : "desc",
+            cursor: opts.cursor ?? null,
+          });
+        } catch (err) {
+          fail(
+            opts.json,
+            EXIT_CODES.INVALID_ARGS,
+            err instanceof Error ? err.message : String(err),
+          );
+          return;
+        }
         const refactors = getRefactorAttribution(db, resolved.symbol.symbolId, {
           limit: 10,
         });
@@ -354,7 +515,11 @@ export function createCli(io = {}) {
           history,
           refactors,
         };
-        const lines = (history?.versions ?? []).map(
+        const versions =
+          /** @type {Array<{ change_class: string|null, commit_oid: string, path: string, start_line: number, end_line: number, qualified_name: string }>} */ (
+            /** @type {unknown} */ (history?.versions ?? [])
+          );
+        const lines = versions.map(
           (v) =>
             `  [${v.change_class ?? "unknown"}] ${v.commit_oid.slice(0, 8)} ${v.path}:${v.start_line}-${v.end_line} (${v.qualified_name})`,
         );
@@ -362,9 +527,18 @@ export function createCli(io = {}) {
           opts.json,
           payload,
           [
-            `History for ${resolved.symbol.qualifiedName} (#${resolved.symbol.symbolId}, ${resolved.symbol.kind}):`,
+            `History for ${resolved.symbol.qualifiedName} (#${resolved.symbol.symbolId}, ${resolved.symbol.kind}), ${lines.length} of ${history?.totalVersions ?? lines.length} versions, ${opts.oldestFirst ? "oldest" : "newest"} first:`,
             ...lines,
+            ...(history?.nextCursor
+              ? [`  More: --cursor ${history.nextCursor}`]
+              : []),
           ].join("\n"),
+        );
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
         );
       } finally {
         db.close();
@@ -381,7 +555,7 @@ export function createCli(io = {}) {
     .action((repo, target, opts) => {
       let loc;
       try {
-        loc = parsePathLine(target);
+        loc = parsePathLine(target, repo);
       } catch (err) {
         fail(
           opts.json,
@@ -432,6 +606,12 @@ export function createCli(io = {}) {
             ...(lines.length > 0 ? lines : ["  (none)"]),
           ].join("\n"),
         );
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
+        );
       } finally {
         db.close();
       }
@@ -450,7 +630,7 @@ export function createCli(io = {}) {
     .action((repo, target, opts) => {
       let loc;
       try {
-        loc = parsePathLine(target);
+        loc = parsePathLine(target, repo);
       } catch (err) {
         fail(
           opts.json,
@@ -501,6 +681,12 @@ export function createCli(io = {}) {
             `Regression suspects for ${resolved.symbol.qualifiedName} (correlation is not causation):`,
             ...(lines.length > 0 ? lines : ["  (none)"]),
           ].join("\n"),
+        );
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          err instanceof Error ? err.message : String(err),
         );
       } finally {
         db.close();
@@ -582,6 +768,11 @@ export function createCli(io = {}) {
           "../../web/dist",
         );
         const staticDir = existsSync(webDistDir) ? webDistDir : undefined;
+        if (!staticDir) {
+          writeErr(
+            "Warning: the web UI is not built (packages/web/dist is missing); serving the API only. Run `pnpm build` to build it.",
+          );
+        }
         const handle = await startServer({
           dbPath,
           repoPath: resolve(repo),

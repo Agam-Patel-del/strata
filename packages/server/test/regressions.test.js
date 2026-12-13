@@ -173,3 +173,30 @@ describe("GET /api/graph/dependencies (H1)", () => {
     expect((await fetch(`${base}?cursor=not-a-cursor`)).status).toBe(400);
   });
 });
+
+describe("errors are JSON (M17)", () => {
+  it("answers unknown API routes and unexpected failures with JSON", async () => {
+    const { createApp } = await import("../src/index.js");
+    const dbDir = mkdtempSync(join(tmpdir(), "strata-srv-err-"));
+    cleanups.push(() => rmSync(dbDir, { recursive: true, force: true }));
+    const db = openDatabase(join(dbDir, "index.db"));
+    const app = createApp({ db });
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    cleanups.push(() => new Promise((r) => server.close(() => r(undefined))));
+    const addr = /** @type {import("node:net").AddressInfo} */ (
+      server.address()
+    );
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const missing = await fetch(`${base}/api/nope`);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: "Not found" });
+
+    db.close(); // every query now throws
+    const broken = await fetch(`${base}/api/status`);
+    expect(broken.status).toBe(500);
+    expect(broken.headers.get("content-type")).toMatch(/application\/json/);
+    expect((await broken.json()).error).toBe("Internal error");
+  });
+});

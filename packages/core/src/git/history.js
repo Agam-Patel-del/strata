@@ -681,12 +681,29 @@ export function getIndexStatus(db) {
     /** @type {{ value: string | null }|undefined} */ (
       db.prepare("SELECT value FROM meta WHERE key = ?").get(key)
     )?.value ?? null;
+  const maxSeq =
+    /** @type {{ seq: number|null }} */ (
+      db.prepare("SELECT MAX(seq) AS seq FROM commits").get()
+    ).seq ?? 0;
+  /** @param {string} key */
+  const seq = (key) => Number(value(key) ?? "0");
   return {
     headOid: value("head_oid"),
     lastIndexedOid: value("last_indexed_oid"),
     commitCount: /** @type {{ count: number }} */ (
       db.prepare("SELECT COUNT(*) AS count FROM commits").get()
     ).count,
+    // How far each stage has got, as the number of indexed commits it has not
+    // processed yet (0 = caught up with the indexed history).
+    stagesBehind: {
+      symbols: Math.max(0, maxSeq - seq("symbols_last_seq")),
+      lineage: Math.max(0, maxSeq - seq("lineage_last_seq")),
+      classification: Math.max(0, maxSeq - seq("analysis_classify_last_seq")),
+      cochange: Math.max(0, maxSeq - seq("analysis_cochange_last_seq")),
+      imports: Math.max(0, maxSeq - seq("imports_last_seq")),
+      szz: Math.max(0, maxSeq - seq("analysis_szz_last_seq")),
+      suspects: Math.max(0, maxSeq - seq("analysis_suspects_seq")),
+    },
     issueCount: /** @type {{ count: number }} */ (
       db.prepare("SELECT COUNT(*) AS count FROM index_issues").get()
     ).count,

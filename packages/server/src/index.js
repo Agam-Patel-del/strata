@@ -927,6 +927,21 @@ export function createApp(options) {
     app.use(express.static(options.staticDir));
   }
 
+  // Unknown API routes and unexpected errors answer in JSON, never with Express's
+  // HTML stack-trace page.
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "Not found" });
+  });
+  app.use(
+    /** @type {import("express").ErrorRequestHandler} */ (
+      (err, _req, res, _next) => {
+        const message = err instanceof Error ? err.message : String(err);
+        if (res.headersSent) return;
+        res.status(500).json({ error: "Internal error", detail: message });
+      }
+    ),
+  );
+
   return app;
 }
 
