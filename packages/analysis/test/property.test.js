@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { indexRepository, openDatabase, parseConfig } from "@strata/core";
 import { buildLineageAsync } from "@strata/lineage";
 import { analyzeRepository } from "../src/index.js";
+import { dumpDatabase } from "../../core/test/dump.js";
 
 /** @type {string[]} */
 const cleanups = [];
@@ -22,32 +23,6 @@ afterEach(() => {
     });
   }
 });
-
-/**
- * Every table, every row, in a canonical order. Excludes only meta keys that record
- * where a run stopped rather than what was indexed.
- * @param {import("better-sqlite3").Database} db
- */
-export function dumpDatabase(db) {
-  /** @type {Record<string, unknown[]>} */
-  const dump = {};
-  const tables = /** @type {Array<{ name: string }>} */ (
-    db
-      .prepare(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-      )
-      .all()
-  );
-  for (const { name } of tables) {
-    const columns = /** @type {Array<{ name: string }>} */ (
-      db.prepare(`PRAGMA table_info(${name})`).all()
-    ).map((c) => c.name);
-    dump[name] = db
-      .prepare(`SELECT * FROM ${name} ORDER BY ${columns.join(", ")}`)
-      .all();
-  }
-  return dump;
-}
 
 /** Function templates a file is built from; the number changes the body. */
 const FUNCTIONS = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
