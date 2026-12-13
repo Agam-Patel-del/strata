@@ -9,6 +9,12 @@
       "note": "time.ts renamed to timeout.ts; delay extracted to delay.ts and rewritten",
       "transitions": [
         {
+          "from": "source/utils/time.ts:3",
+          "to": "source/utils/timeout.ts:3",
+          "type": "moved",
+          "note": "TimeoutOptions type, unchanged in the renamed file"
+        },
+        {
           "from": "source/utils/time.ts:9",
           "to": "source/utils/timeout.ts:9",
           "type": "moved"
@@ -41,7 +47,11 @@
           "note": "its promise executor"
         }
       ],
-      "births": ["source/utils/delay.ts:24", "source/utils/delay.ts:29"]
+      "births": [
+        "source/utils/delay.ts:24",
+        "source/utils/delay.ts:29",
+        "source/utils/delay.ts:6"
+      ]
     },
     {
       "commit": "2049affe2ca939f53350fb9b7354c3ff8d2e1c1f",
@@ -192,7 +202,11 @@
           "note": "one-line helper extracted from streamResponse and streamRequest; extract-function counts as a split in the synthetic fixtures"
         }
       ],
-      "births": ["source/utils/is.ts:5", "source/utils/is.ts:8"]
+      "births": [
+        "source/utils/is.ts:5",
+        "source/utils/is.ts:8",
+        "source/utils/merge.ts:235"
+      ]
     },
     {
       "commit": "3419113b48e034fdcf8fa6bd3be3da7b3d0d758f",
@@ -216,7 +230,9 @@
       "births": [
         "source/core/retry-timing.ts:51",
         "source/core/retry-timing.ts:86",
-        "source/core/retry-timing.ts:88"
+        "source/core/retry-timing.ts:88",
+        "source/core/retry-timing.ts:11",
+        "source/core/retry-timing.ts:16"
       ]
     },
     {

@@ -238,6 +238,35 @@ function extractSymbols(root) {
     }
     checkDeadline();
 
+    // TypeScript declarations: `interface I {}`, `type T = ...`, `enum E {}` and
+    // `namespace N {}`. Interface members are named `I.member`.
+    if (DECLARATION_KINDS.has(node.type)) {
+      const name = nodeName(node);
+      const kind = /** @type {string} */ (DECLARATION_KINDS.get(node.type));
+      const qualifiedName = name ? qualify(parentName, name) : parentName;
+      if (name) symbols.push(toSymbol(node, kind, qualifiedName));
+      if (kind === "interface" || kind === "namespace") {
+        for (const child of node.namedChildren)
+          visit(
+            child,
+            qualifiedName,
+            kind === "interface" ? qualifiedName : null,
+          );
+      }
+      return;
+    }
+
+    // An overload signature (`function f(a: string): void;` followed by the
+    // implementation) is part of the implementation's symbol, not a symbol of its
+    // own; a signature without an implementation (`declare function`) is kept.
+    if (
+      (node.type === "function_signature" ||
+        node.type === "method_signature") &&
+      hasImplementation(node)
+    ) {
+      return;
+    }
+
     if (
       node.type === "class_declaration" ||
       node.type === "abstract_class_declaration"
@@ -304,7 +333,26 @@ function extractSymbols(root) {
     }
 
     if (node.type === "export_statement") {
+      // `export default class {}` / `export default function () {}`: named
+      // `default`, so their members have a parent.
+      const isDefault = node.children.some((c) => c.type === "default");
       for (const child of node.namedChildren) {
+        if (
+          isDefault &&
+          (child.type === "class" || isFunctionNode(child)) &&
+          !nodeName(child)
+        ) {
+          const qualifiedName = qualify(parentName, "default");
+          const kind = child.type === "class" ? "class" : "function";
+          symbols.push(toSymbol(child, kind, qualifiedName));
+          for (const nested of child.namedChildren)
+            visit(
+              nested,
+              qualifiedName,
+              kind === "class" ? qualifiedName : className,
+            );
+          continue;
+        }
         if (
           child.type === "lexical_declaration" ||
           child.type === "variable_declaration" ||
@@ -444,6 +492,52 @@ function extractSymbols(root) {
       left.kind.localeCompare(right.kind),
   );
   return { symbols, truncated };
+}
+
+/** TypeScript declarations extracted as symbols, by node type. */
+const DECLARATION_KINDS = new Map([
+  ["interface_declaration", "interface"],
+  ["type_alias_declaration", "type"],
+  ["enum_declaration", "enum"],
+  ["internal_module", "namespace"],
+  ["module", "namespace"],
+]);
+
+/** Node types holding an implementation, for each overload signature type. */
+const IMPLEMENTATION_TYPES = /** @type {Record<string, string[]>} */ ({
+  function_signature: [
+    "function_declaration",
+    "generator_function_declaration",
+  ],
+  method_signature: ["method_definition"],
+});
+
+/**
+ * Whether an overload signature has an implementation with the same name among its
+ * siblings (looking through `export`).
+ * @param {Parser.SyntaxNode} node
+ */
+function hasImplementation(node) {
+  const name = nodeName(node);
+  if (!name) return false;
+  const wanted = IMPLEMENTATION_TYPES[node.type] ?? [];
+  const container =
+    node.parent?.type === "export_statement" ? node.parent.parent : node.parent;
+  if (!container) return false;
+  for (const sibling of container.namedChildren) {
+    const candidate =
+      sibling.type === "export_statement"
+        ? (sibling.namedChildren.find((c) => wanted.includes(c.type)) ?? null)
+        : sibling;
+    if (
+      candidate &&
+      wanted.includes(candidate.type) &&
+      nodeName(candidate) === name
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Longest string label kept in a callback name. */

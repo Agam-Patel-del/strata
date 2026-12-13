@@ -120,18 +120,22 @@ async function evaluateRepo(name, cases) {
 
       const path = c.symbol.replace(/:\d+(\+\d+)?$/, "");
       const resolved = resolver.resolve(parent, c.symbol);
+      // The symbol starting at the case's line: TypeScript declaration merging
+      // gives an interface and a function (or class) in one file the same name, so
+      // the name alone is ambiguous; the kind tells them apart.
+      const line = Number(/:(\d+)(?:\+\d+)?$/.exec(c.symbol)?.[1]);
       const sym = resolved
         ? resolver
             .symbolsAt(parent, path)
-            ?.find((s) => s.qualifiedName === resolved)
+            ?.find((s) => s.qualifiedName === resolved && s.startLine === line)
         : undefined;
-      const state = resolved
+      const state = sym
         ? /** @type {{ symbol_id: number }|undefined} */ (
             db
               .prepare(
-                "SELECT symbol_id FROM lineage_state WHERE path = ? AND qualified_name = ?",
+                "SELECT symbol_id FROM lineage_state WHERE path = ? AND qualified_name = ? AND kind = ?",
               )
-              .get(path, resolved)
+              .get(path, sym.qualifiedName, sym.kind)
           )
         : undefined;
       if (!sym || !state) {

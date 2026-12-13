@@ -21,8 +21,13 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  *    properties (`{ parse: () => {} }`) are named by path instead of position.
  * 5: class fields holding functions are named `Class.field`; callbacks passed after
  *    a string argument are named `callee("string")` (tests, routes, getters).
+ * 6: `.ts`/`.mts`/`.cts` use the TypeScript grammar; interfaces, type aliases, enums
+ *    and namespaces are symbols (interface members `I.member`); overload signatures
+ *    fold into their implementation; `export default class {}` is `default`.
+ *    The cache is per blob: content seen under both a `.ts` and a `.tsx`/`.js`
+ *    path keeps the result of its first parse.
  */
-export const EXTRACTOR_VERSION = 5;
+export const EXTRACTOR_VERSION = 6;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;
@@ -57,15 +62,14 @@ function symbolCheckpointKey(config) {
 
 /**
  * @param {string} path
- * @returns {"tsx"|null}
+ * @returns {"typescript"|"tsx"|null}
  */
 export function languageForPath(path) {
-  const extension = path.toLowerCase().split(".").at(-1);
-  return ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"].includes(
-    extension ?? "",
-  )
-    ? "tsx"
-    : null;
+  const extension = path.toLowerCase().split(".").at(-1) ?? "";
+  // TypeScript proper: the TSX grammar misreads `<T>(x) => x` and `<T>value`.
+  if (["ts", "mts", "cts"].includes(extension)) return "typescript";
+  // JavaScript and JSX: the TSX grammar parses both (and stray type syntax).
+  return ["js", "mjs", "cjs", "jsx", "tsx"].includes(extension) ? "tsx" : null;
 }
 
 /**
