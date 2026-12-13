@@ -222,6 +222,8 @@ function extractSymbols(root) {
   const symbols = [];
   /** @type {Map<string, number>} */
   const anonymousOrdinals = new Map();
+  /** Uses of each callback name per parent, to number repeats (`#2`). */
+  const callbackNames = new Map();
   let truncated = false;
 
   /**
@@ -344,7 +346,82 @@ function extractSymbols(root) {
       return;
     }
 
+    // `app.listen = function () {}`, `exports.parse = () => {}`,
+    // `Foo.prototype.bar = function () {}`: CommonJS and prototype code defines most
+    // of its API this way. Name the function by the assigned path rather than by
+    // position, so inserting one function does not rename every later one.
+    if (node.type === "assignment_expression") {
+      const left = node.childForFieldName("left");
+      const right = node.childForFieldName("right");
+      const target = left ? memberPath(left) : null;
+      if (target && right && isFunctionNode(right)) {
+        const qualifiedName = qualify(parentName, target);
+        symbols.push(toSymbol(right, "function", qualifiedName));
+        for (const child of right.namedChildren) {
+          visit(child, qualifiedName, className);
+        }
+        return;
+      }
+      if (target && right && right.type === "object") {
+        visit(right, qualify(parentName, target), className);
+        return;
+      }
+    }
+
+    // `{ parse: function () {} }` and `{ parse: () => {} }` in an object literal.
+    if (node.type === "pair") {
+      const key = node.childForFieldName("key");
+      const value = node.childForFieldName("value");
+      const name = key ? propertyKeyName(key) : null;
+      if (name && value && isFunctionNode(value)) {
+        const qualifiedName = qualify(parentName, name);
+        symbols.push(toSymbol(value, "function", qualifiedName));
+        for (const child of value.namedChildren) {
+          visit(child, qualifiedName, className);
+        }
+        return;
+      }
+    }
+
+    // Class fields holding a function: `handleClick = () => {}`, `optional = () => ...`.
+    if (
+      node.type === "public_field_definition" ||
+      node.type === "field_definition"
+    ) {
+      const nameNode =
+        node.childForFieldName("name") ?? node.childForFieldName("property");
+      const value = node.childForFieldName("value");
+      const name = nameNode ? propertyKeyName(nameNode) : null;
+      if (name && value && isFunctionNode(value)) {
+        const qualifiedName = qualify(className ?? parentName, name);
+        symbols.push(toSymbol(value, "method", qualifiedName));
+        for (const child of value.namedChildren) {
+          visit(child, qualifiedName, className);
+        }
+        return;
+      }
+    }
+
     if (node.type === "arrow_function" || node.type === "function_expression") {
+      // A callback passed after a string argument is named after the call and that
+      // string: `describe("parse")`, `it("rejects empty input")`, `app.get("/")`,
+      // `req.__defineGetter__("protocol")`. Test suites, routes and event handlers keep
+      // a stable name when siblings are added or removed. Repeats get `#2`, `#3`.
+      const label = callbackLabel(node);
+      if (label) {
+        const key = `${parentName}\u0000${label}`;
+        const uses = (callbackNames.get(key) ?? 0) + 1;
+        callbackNames.set(key, uses);
+        const qualifiedName = qualify(
+          parentName,
+          uses > 1 ? `${label}#${uses}` : label,
+        );
+        symbols.push(toSymbol(node, "function", qualifiedName));
+        for (const child of node.namedChildren) {
+          visit(child, qualifiedName, className);
+        }
+        return;
+      }
       const currentParent = parentName || "<module>";
       const ordinal = (anonymousOrdinals.get(currentParent) ?? 0) + 1;
       anonymousOrdinals.set(currentParent, ordinal);
@@ -367,6 +444,112 @@ function extractSymbols(root) {
       left.kind.localeCompare(right.kind),
   );
   return { symbols, truncated };
+}
+
+/** Longest string label kept in a callback name. */
+const MAX_CALLBACK_LABEL = 60;
+
+/**
+ * `callee("label")` for a function passed to a call after a plain string argument,
+ * else null. The label is the nearest string literal before the function.
+ * @param {Parser.SyntaxNode} fn
+ * @returns {string|null}
+ */
+function callbackLabel(fn) {
+  const args = fn.parent;
+  if (!args || args.type !== "arguments") return null;
+  const call = args.parent;
+  if (!call || call.type !== "call_expression") return null;
+  const callee = call.childForFieldName("function");
+  const calleeName = callee ? memberPath(callee) : null;
+  if (!calleeName) return null;
+  /** @type {string|null} */
+  let text = null;
+  for (const arg of args.namedChildren) {
+    if (arg.id === fn.id) break;
+    const literal = stringLiteralText(arg);
+    if (literal !== null) text = literal;
+  }
+  if (text === null) return null;
+  const clipped = text.replace(/\s+/g, " ").trim().slice(0, MAX_CALLBACK_LABEL);
+  const escaped = clipped.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `${calleeName}("${escaped}")`;
+}
+
+/**
+ * Text of a plain string literal or a template literal without substitutions.
+ * @param {Parser.SyntaxNode} node
+ * @returns {string|null}
+ */
+function stringLiteralText(node) {
+  if (node.type === "string") return node.text.slice(1, -1);
+  if (
+    node.type === "template_string" &&
+    !node.namedChildren.some((c) => c.type === "template_substitution")
+  ) {
+    return node.text.slice(1, -1);
+  }
+  return null;
+}
+
+/** @param {Parser.SyntaxNode} node */
+function isFunctionNode(node) {
+  return (
+    node.type === "arrow_function" ||
+    node.type === "function_expression" ||
+    node.type === "function" ||
+    node.type === "generator_function"
+  );
+}
+
+/** Longest member path used as a name (`a.b.c.d.e`); deeper chains stay anonymous. */
+const MAX_MEMBER_PATH_PARTS = 5;
+
+/**
+ * Dotted name for an assignment target made only of identifiers, `this` and
+ * plain property accesses (`module.exports`, `Foo.prototype.bar`). Computed or
+ * optional accesses (`a[b]`, `a?.b`) and calls return null.
+ * @param {Parser.SyntaxNode} node
+ * @returns {string|null}
+ */
+function memberPath(node) {
+  /** @type {string[]} */
+  const parts = [];
+  let current = node;
+  while (current.type === "member_expression") {
+    if (current.childForFieldName("optional_chain")) return null;
+    const property = current.childForFieldName("property");
+    const object = current.childForFieldName("object");
+    if (!property || !object || property.type !== "property_identifier") {
+      return null;
+    }
+    if (current.text.includes("?.")) return null;
+    parts.push(property.text);
+    if (parts.length >= MAX_MEMBER_PATH_PARTS) return null;
+    current = object;
+  }
+  if (current.type !== "identifier" && current.type !== "this") return null;
+  parts.push(current.text);
+  return parts.reverse().join(".");
+}
+
+/**
+ * @param {Parser.SyntaxNode} key
+ * @returns {string|null}
+ */
+function propertyKeyName(key) {
+  if (
+    key.type === "property_identifier" ||
+    key.type === "private_property_identifier" ||
+    key.type === "number"
+  ) {
+    return key.text;
+  }
+  if (key.type === "string") {
+    const text = key.text.slice(1, -1);
+    return /^[A-Za-z_$][\w$]*$/.test(text) ? text : null;
+  }
+  return null;
 }
 
 /**

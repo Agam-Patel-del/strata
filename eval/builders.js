@@ -364,7 +364,8 @@ export function buildSmallLibRepo(repoPath) {
         path: "src/validate.js",
         qualifiedName: "<anon@checkRequiredFields:1>",
       },
-      type: "renamed",
+      // Anonymous: only its parent was renamed, so the edge is not a rename.
+      type: "modified",
     },
     {
       from: {

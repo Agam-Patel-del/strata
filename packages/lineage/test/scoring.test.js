@@ -138,3 +138,18 @@ describe("lineage scoring primitives", () => {
     expect(a).not.toBe(c);
   });
 });
+
+describe("qualified name splitting", () => {
+  it("ignores dots inside brackets and quoted callback labels", () => {
+    expect(baseName('describe("a.b").it("uses x.y")')).toBe('it("uses x.y")');
+    expect(parentContext('describe("a.b").it("uses x.y")')).toBe(
+      'describe("a.b")',
+    );
+    expect(baseName('it("say \\"a.b\\"")')).toBe('it("say \\"a.b\\"")');
+    expect(parentContext("Ky.#fetch")).toBe("Ky");
+    expect(baseName("<anon@delay:1>.handleAbort")).toBe("handleAbort");
+    expect(parentContext("<anon@delay:1>.handleAbort")).toBe("<anon@delay:1>");
+    expect(parentContext("<anon@create.result:1>")).toBe("create.result");
+    expect(baseName("<anon@create.result:1>")).toBe("<anon@create.result:1>");
+  });
+});

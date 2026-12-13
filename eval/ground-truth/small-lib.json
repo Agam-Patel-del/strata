@@ -169,7 +169,7 @@
         "path": "src/validate.js",
         "qualifiedName": "<anon@checkRequiredFields:1>"
       },
-      "type": "renamed"
+      "type": "modified"
     },
     {
       "from": {

@@ -17,8 +17,12 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  * 2: exclusion is no longer cached per blob (cache held path-based skips), and
  *    transient read/watchdog failures are no longer cached.
  * 3: import specifiers are extracted and cached in `imports_json`.
+ * 4: functions assigned to member paths (`app.listen = function`) and object
+ *    properties (`{ parse: () => {} }`) are named by path instead of position.
+ * 5: class fields holding functions are named `Class.field`; callbacks passed after
+ *    a string argument are named `callee("string")` (tests, routes, getters).
  */
-export const EXTRACTOR_VERSION = 3;
+export const EXTRACTOR_VERSION = 5;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;

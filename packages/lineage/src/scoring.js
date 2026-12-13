@@ -102,18 +102,56 @@ export function estimateContainment(
 }
 
 /**
+ * Index of the dot that separates a qualified name's last segment, or -1. Dots inside
+ * brackets (`<anon@a.b:1>`, `it("uses a.b")`) or quoted strings are not separators.
+ * @param {string} qualifiedName
+ */
+function lastSeparator(qualifiedName) {
+  let depth = 0;
+  let quoted = false;
+  let last = -1;
+  for (let i = 0; i < qualifiedName.length; i += 1) {
+    const ch = qualifiedName[i];
+    if (quoted) {
+      if (ch === "\\") i += 1;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === "(" || ch === "[" || ch === "<") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === ">")
+      depth = Math.max(0, depth - 1);
+    else if (ch === "." && depth === 0) last = i;
+  }
+  return last;
+}
+
+/**
  * Extract the enclosing parent context from a symbol's qualified name.
  * @param {string} qualifiedName
  * @returns {string}
  */
 export function parentContext(qualifiedName) {
-  if (qualifiedName.startsWith("<anon@")) {
+  const sep = lastSeparator(qualifiedName);
+  if (sep === -1 && qualifiedName.startsWith("<anon@")) {
     const match = qualifiedName.match(/^<anon@(.+):\d+>$/);
     if (!match || match[1] === "<module>") return "";
     return match[1];
   }
-  const lastDot = qualifiedName.lastIndexOf(".");
-  return lastDot === -1 ? "" : qualifiedName.slice(0, lastDot);
+  return sep === -1 ? "" : qualifiedName.slice(0, sep);
+}
+
+/**
+ * The identifier a symbol declares, or null when it declares none: anonymous
+ * functions (`<anon@...>`) and callbacks named after a call (`it("parses")`).
+ * A lineage edge is a rename only when this changes; a new qualified name caused by a
+ * renamed parent or a shifted position is not a rename.
+ * @param {string} qualifiedName
+ * @returns {string|null}
+ */
+export function declaredName(qualifiedName) {
+  const base = baseName(qualifiedName);
+  if (base.startsWith("<anon@")) return null;
+  if (/\("(?:[^"\\]|\\.)*"\)(?:#\d+)?$/.test(base)) return null;
+  return base;
 }
 
 /**
@@ -122,9 +160,8 @@ export function parentContext(qualifiedName) {
  * @returns {string}
  */
 export function baseName(qualifiedName) {
-  if (qualifiedName.startsWith("<anon@")) return qualifiedName;
-  const lastDot = qualifiedName.lastIndexOf(".");
-  return lastDot === -1 ? qualifiedName : qualifiedName.slice(lastDot + 1);
+  const sep = lastSeparator(qualifiedName);
+  return sep === -1 ? qualifiedName : qualifiedName.slice(sep + 1);
 }
 
 /**
@@ -269,12 +306,25 @@ export function scoreSymbolPair(oldSymbol, newSymbol, weights, options = {}) {
 }
 
 /**
+ * Version of the matching rules. Bump when the matcher would produce different edges
+ * for the same symbols, so existing indexes rebuild their lineage.
+ * 2: an edge is `renamed` only when the declared name changes (see declaredName).
+ * 3: split/merge pieces must not be nested in the successor, their code must have
+ *    left the source (arrived in the target), and they must cover half of a deleted
+ *    (added) symbol.
+ * 4: one new symbol with the identical body of 2+ deleted symbols in other files is
+ *    a cross-file merge of all of them.
+ */
+export const MATCHER_VERSION = 4;
+
+/**
  * Compute a deterministic hash of all configuration values that affect lineage output.
  * @param {import("@strata/core/config").StrataConfig} config
  * @returns {string}
  */
 export function computeLineageConfigHash(config) {
   const payload = JSON.stringify({
+    matcherVersion: MATCHER_VERSION,
     extractorVersion: EXTRACTOR_VERSION,
     history: {
       mode: config.history.mode,

@@ -144,6 +144,100 @@ describe("TypeScript and JavaScript symbol extraction", () => {
     expect(secondRun.symbolIndex.parsed).toBe(0);
   });
 
+  it("names functions assigned to member paths and object properties", async () => {
+    const repo = createRepo();
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    writeFileSync(
+      join(repo, "app.js"),
+      [
+        "var app = exports = module.exports = {};",
+        "app.listen = function listen() { return 1; };",
+        "app.render = function () { return 2; };",
+        "exports.parse = (s) => s.trim();",
+        "Foo.prototype.bar = function () { this.x = function () {}; };",
+        "module.exports.utils = { escape: function (s) { return s; }, 'trim': (s) => s };",
+        "var api = { get: () => 1, [key]: () => 2 };",
+        "handlers[name] = function () {};",
+        "a?.b = 1;",
+      ].join("\n"),
+    );
+    commitAll(repo, "add commonjs");
+
+    await indexRepository(db, repo, parseConfig({}));
+    const cache = /** @type {{ symbols_json: Buffer }} */ (
+      db
+        .prepare(
+          "SELECT symbols_json FROM blob_symbols WHERE extractor_version = ?",
+        )
+        .get(EXTRACTOR_VERSION)
+    );
+    const names = JSON.parse(
+      gunzipSync(cache.symbols_json).toString("utf8"),
+    ).map(
+      (/** @type {{ qualifiedName: string }} */ symbol) => symbol.qualifiedName,
+    );
+    expect(names).toEqual([
+      "app.listen",
+      "app.render",
+      "exports.parse",
+      "Foo.prototype.bar",
+      "Foo.prototype.bar.this.x",
+      "module.exports.utils.escape",
+      "module.exports.utils.trim",
+      "<anon@api:1>",
+      "api.get",
+      "<anon@<module>:1>",
+    ]);
+  });
+
+  it("names class fields and callbacks passed after a string argument", async () => {
+    const repo = createRepo();
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+
+    writeFileSync(
+      join(repo, "spec.ts"),
+      [
+        "class Box { optional = () => 1; #hidden = function () {}; size = 3; }",
+        "describe('Box', () => {",
+        "  it('opens a.b', () => {});",
+        "  it('opens a.b', () => {});",
+        '  it(`say "hi"`, function () {});',
+        "});",
+        "req.__defineGetter__('protocol', function () { return 1; });",
+        "setTimeout(() => {}, 10);",
+      ].join("\n"),
+    );
+    commitAll(repo, "add spec");
+
+    await indexRepository(db, repo, parseConfig({}));
+    const cache = /** @type {{ symbols_json: Buffer }} */ (
+      db
+        .prepare(
+          "SELECT symbols_json FROM blob_symbols WHERE extractor_version = ?",
+        )
+        .get(EXTRACTOR_VERSION)
+    );
+    const names = JSON.parse(
+      gunzipSync(cache.symbols_json).toString("utf8"),
+    ).map(
+      (/** @type {{ qualifiedName: string }} */ symbol) => symbol.qualifiedName,
+    );
+    expect(names).toEqual([
+      "Box",
+      "Box.#hidden",
+      "Box.optional",
+      'describe("Box")',
+      'describe("Box").it("opens a.b")',
+      'describe("Box").it("opens a.b")#2',
+      'describe("Box").it("say \\"hi\\"")',
+      'req.__defineGetter__("protocol")',
+      "<anon@<module>:1>",
+    ]);
+  });
+
   it("records oversized, binary, and LFS blobs instead of parsing them", async () => {
     const repo = createRepo();
     const db = openDatabase(":memory:");

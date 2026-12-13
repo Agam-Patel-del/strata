@@ -1,7 +1,7 @@
 {
   "milestone": "M3",
   "totalTransitions": 110,
-  "totalRenameMove": 57,
+  "totalRenameMove": 56,
   "strata": {
     "overall": {
       "tp": 109,
@@ -12,16 +12,16 @@
       "f1": 0.995433789954338
     },
     "renameMove": {
-      "tp": 56,
+      "tp": 55,
       "fp": 0,
       "fn": 1,
       "precision": 1,
-      "recall": 0.9824561403508771,
-      "f1": 0.9911504424778761
+      "recall": 0.9821428571428571,
+      "f1": 0.9909909909909909
     },
     "byType": {
       "modified": {
-        "tp": 27,
+        "tp": 28,
         "fp": 0,
         "fn": 0,
         "precision": 1,
@@ -29,12 +29,12 @@
         "f1": 1
       },
       "renamed": {
-        "tp": 15,
+        "tp": 14,
         "fp": 0,
         "fn": 1,
         "precision": 1,
-        "recall": 0.9375,
-        "f1": 0.967741935483871
+        "recall": 0.9333333333333333,
+        "f1": 0.9655172413793104
       },
       "moved": {
         "tp": 41,
@@ -69,15 +69,15 @@
   "baselines": {
     "gitLogL": {
       "overallRecall": 0.7818181818181819,
-      "renameMoveRecall": 0.6140350877192983,
+      "renameMoveRecall": 0.6071428571428571,
       "matched": 86,
-      "renameMoveMatched": 35
+      "renameMoveMatched": 34
     },
     "gitLogFollow": {
       "overallRecall": 0.8090909090909091,
-      "renameMoveRecall": 0.631578947368421,
+      "renameMoveRecall": 0.625,
       "matched": 89,
-      "renameMoveMatched": 36
+      "renameMoveMatched": 35
     }
   },
   "repos": [

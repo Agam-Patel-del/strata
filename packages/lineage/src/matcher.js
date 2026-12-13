@@ -2,6 +2,7 @@
 
 import { isExcluded, languageForPath } from "@strata/core";
 import {
+  declaredName,
   encodeSketch,
   estimateContainment,
   scoreSymbolPair,
@@ -10,6 +11,18 @@ import {
 const MIN_SPLIT_MERGE_TOKENS = 8;
 const MIN_SPLIT_MERGE_CONTAINMENT = 0.6;
 const MIN_SPLIT_MERGE_JACCARD = 0.2;
+/**
+ * A deleted symbol only splits (a new one only merges) when the pieces account for
+ * at least this share of its code; otherwise it was deleted (written) and the pieces
+ * merely resemble it.
+ */
+const MIN_SPLIT_MERGE_COVERAGE = 0.5;
+/**
+ * When the source keeps a successor, a piece only split off it if the piece's code left:
+ * its containment in the source must exceed its containment in the successor by this
+ * much (and symmetrically for merges: the absorbed code must be new in the target).
+ */
+const MIN_SPLIT_MERGE_CONTENT_SHIFT = 0.2;
 const LSH_PAIR_THRESHOLD = 1000;
 const LSH_BAND_SLOTS = 8;
 
@@ -64,6 +77,50 @@ function compareSnapshots(a, b) {
     a.qualifiedName.localeCompare(b.qualifiedName) ||
     a.kind.localeCompare(b.kind)
   );
+}
+
+/**
+ * Whether a piece's code actually moved: it is found in `from` (containment given)
+ * clearly more than in `stayed`, the symbol that kept the identity on the other side
+ * (the source's successor for a split, the target's predecessor for a merge).
+ * @param {{ sketch: number[], tokenCount: number }} piece
+ * @param {number} containmentInFrom
+ * @param {{ sketch: number[], tokenCount: number }} stayed
+ */
+function contentMoved(piece, containmentInFrom, stayed) {
+  const { containment: inStayed } = estimateContainment(
+    piece.sketch,
+    piece.tokenCount,
+    stayed.sketch,
+    stayed.tokenCount,
+  );
+  return containmentInFrom - inStayed >= MIN_SPLIT_MERGE_CONTENT_SHIFT;
+}
+
+/**
+ * `inner` lies within `outer`'s lines (and is not the same range). Code nested in a
+ * symbol is still part of it, so it was not split off it or merged into it.
+ * @param {{ startLine: number, endLine: number }} inner
+ * @param {{ startLine: number, endLine: number }} outer
+ */
+function isNestedIn(inner, outer) {
+  return (
+    inner.startLine >= outer.startLine &&
+    inner.endLine <= outer.endLine &&
+    (inner.startLine !== outer.startLine || inner.endLine !== outer.endLine)
+  );
+}
+
+/**
+ * Share of `whole` accounted for by `pieces`.
+ * @param {number} wholeTokens
+ * @param {Array<{ tokens: number, containment: number }>} pieces
+ */
+function coverage(wholeTokens, pieces) {
+  if (wholeTokens <= 0) return 0;
+  let covered = 0;
+  for (const piece of pieces) covered += piece.tokens * piece.containment;
+  return covered / wholeTokens;
 }
 
 /**
@@ -608,7 +665,13 @@ export function matchCommit(
         ctx.newMatched[pair.ni] = true;
         const oldSym = ctx.oldSymbols[pair.oi];
         const newSym = ctx.newSymbols[pair.ni];
-        const type = ctx.isFileRename || ctx.isCopy ? "moved" : "renamed";
+        const type =
+          ctx.isFileRename || ctx.isCopy
+            ? "moved"
+            : declaredName(oldSym.qualifiedName) ===
+                declaredName(newSym.qualifiedName)
+              ? "modified"
+              : "renamed";
         const movePart =
           ctx.isFileRename || ctx.isCopy
             ? `, moved ${ctx.oldPath} -> ${ctx.newPath}`
@@ -673,7 +736,8 @@ export function matchCommit(
       const type =
         ctx.isFileRename || ctx.isCopy
           ? "moved"
-          : oldSym.qualifiedName === newSym.qualifiedName
+          : declaredName(oldSym.qualifiedName) ===
+              declaredName(newSym.qualifiedName)
             ? "modified"
             : "renamed";
       const parts = [
@@ -724,9 +788,12 @@ export function matchCommit(
         if (oldSym.tokenCount <= newSym.tokenCount) continue;
 
         const existingPrimary = primaryByOld.get(oi);
+        /** @type {SymbolSnapshot|null} */
+        let primaryNew = null;
         if (existingPrimary) {
-          const primaryNew = ctx.newSymbols[existingPrimary.match.ni];
+          primaryNew = ctx.newSymbols[existingPrimary.match.ni];
           if (primaryNew.tokenCount >= oldSym.tokenCount) continue;
+          if (isNestedIn(newSym, primaryNew)) continue;
         } else if (ctx.oldMatched[oi]) {
           // Matched in Tier 1 exact-unchanged or Tier 2 identical-body: cannot have split
           continue;
@@ -738,6 +805,9 @@ export function matchCommit(
           oldSym.sketch,
           oldSym.tokenCount,
         );
+        if (primaryNew && !contentMoved(newSym, containment, primaryNew)) {
+          continue;
+        }
         const breakdown = scoreSymbolPair(
           oldSym,
           newSym,
@@ -793,6 +863,18 @@ export function matchCommit(
 
       if (!existingPrimary && targets.length < 2) {
         // Need 2+ targets if old symbol wasn't already matched to a shrunk version
+        continue;
+      }
+      if (
+        !existingPrimary &&
+        coverage(
+          oldSym.tokenCount,
+          targets.map((t) => ({
+            tokens: ctx.newSymbols[t.ni].tokenCount,
+            containment: t.containment,
+          })),
+        ) < MIN_SPLIT_MERGE_COVERAGE
+      ) {
         continue;
       }
 
@@ -855,9 +937,12 @@ export function matchCommit(
         if (newSym.tokenCount <= oldSym.tokenCount) continue;
 
         const existingPrimary = primaryByNew.get(ni);
+        /** @type {ActiveSymbol|null} */
+        let primaryOld = null;
         if (existingPrimary) {
-          const primaryOld = ctx.oldSymbols[existingPrimary.match.oi];
+          primaryOld = ctx.oldSymbols[existingPrimary.match.oi];
           if (primaryOld.tokenCount >= newSym.tokenCount) continue;
+          if (isNestedIn(oldSym, primaryOld)) continue;
         } else if (ctx.newMatched[ni]) {
           continue;
         }
@@ -868,6 +953,9 @@ export function matchCommit(
           newSym.sketch,
           newSym.tokenCount,
         );
+        if (primaryOld && !contentMoved(oldSym, containment, primaryOld)) {
+          continue;
+        }
         const breakdown = scoreSymbolPair(
           oldSym,
           newSym,
@@ -921,6 +1009,18 @@ export function matchCommit(
       const newSym = ctx.newSymbols[ni];
 
       if (!existingPrimary && sources.length < 2) {
+        continue;
+      }
+      if (
+        !existingPrimary &&
+        coverage(
+          newSym.tokenCount,
+          sources.map((src) => ({
+            tokens: ctx.oldSymbols[src.oi].tokenCount,
+            containment: src.containment,
+          })),
+        ) < MIN_SPLIT_MERGE_COVERAGE
+      ) {
         continue;
       }
 
@@ -1033,6 +1133,44 @@ export function matchCommit(
       const oldIndices = crossOldByBody.get(hash);
       const newIndices = crossNewByBody.get(hash);
       if (!oldIndices || !newIndices) continue;
+
+      // Several deleted symbols with one identical body, and one new symbol with it in
+      // another file: duplicated code consolidated (e.g. a method pulled up into a base
+      // class). That is a merge of all of them, not a move of one plus deletions.
+      if (newIndices.length === 1) {
+        const nIdx = newIndices[0];
+        const nItem = crossNew[nIdx];
+        const sources = oldIndices
+          .filter((oIdx) => crossOld[oIdx].fi !== nItem.fi)
+          .filter((oIdx) => crossOld[oIdx].sym.kind === nItem.sym.kind)
+          .sort(
+            (x, y) =>
+              crossOld[x].sym.path.localeCompare(crossOld[y].sym.path) ||
+              crossOld[x].sym.startLine - crossOld[y].sym.startLine,
+          );
+        if (sources.length >= 2) {
+          const nKey = `${nItem.fi}:${nItem.ni}`;
+          crossNewUsed.add(nKey);
+          fileContexts[nItem.fi].newMatched[nItem.ni] = true;
+          sources.forEach((oIdx, k) => {
+            const oItem = crossOld[oIdx];
+            crossOldUsed.add(`${oItem.fi}:${oItem.oi}`);
+            fileContexts[oItem.fi].oldMatched[oItem.oi] = true;
+            const edge = {
+              oldFi: oItem.fi,
+              oi: oItem.oi,
+              newFi: nItem.fi,
+              ni: nItem.ni,
+              type: "merged",
+              score: 1,
+              reason: `identical body hash in ${sources.length} symbols, merged ${oItem.sym.qualifiedName} (${oItem.sym.path}) into ${nItem.sym.qualifiedName} (${nItem.path})`,
+            };
+            if (k === 0) crossPrimaryMatches.push(edge);
+            else crossExtraEdges.push(edge);
+          });
+          continue;
+        }
+      }
 
       /** @type {Array<{ oIdx: number, nIdx: number, sameKind: number, score: number }>} */
       const pairs = [];
@@ -1163,7 +1301,13 @@ export function matchCommit(
     for (let oi = 0; oi < ctx.oldSymbols.length; oi += 1) {
       const oldSym = ctx.oldSymbols[oi];
       if (!ctx.oldMatched[oi]) {
-        crossSplitCandidatesOld.push({ fi, oi, sym: oldSym, isPrimary: false });
+        crossSplitCandidatesOld.push({
+          fi,
+          oi,
+          sym: oldSym,
+          isPrimary: false,
+          successor: null,
+        });
       } else {
         const primary = ctx.primaryMatches.find((m) => m.oi === oi);
         if (
@@ -1175,6 +1319,7 @@ export function matchCommit(
             oi,
             sym: oldSym,
             isPrimary: true,
+            successor: ctx.newSymbols[primary.ni],
           });
         }
       }
@@ -1225,6 +1370,12 @@ export function matchCommit(
           oldItem.sym.tokenCount,
         );
         if (
+          oldItem.successor &&
+          !contentMoved(newItem.sym, containment, oldItem.successor)
+        ) {
+          continue;
+        }
+        if (
           containment >= MIN_SPLIT_MERGE_CONTAINMENT &&
           jaccard >= MIN_SPLIT_MERGE_JACCARD
         ) {
@@ -1268,6 +1419,18 @@ export function matchCommit(
       const targets = groupedByOldIdx.get(oldIdx);
       if (!targets) continue;
       if (!oldItem.isPrimary && targets.length < 2) continue;
+      if (
+        !oldItem.isPrimary &&
+        coverage(
+          oldItem.sym.tokenCount,
+          targets.map((t) => ({
+            tokens: fileContexts[t.fi].newSymbols[t.ni].tokenCount,
+            containment: t.containment,
+          })),
+        ) < MIN_SPLIT_MERGE_COVERAGE
+      ) {
+        continue;
+      }
 
       targets.sort((a, b) => b.score - a.score || a.fi - b.fi || a.ni - b.ni);
       for (const target of targets) {
@@ -1342,6 +1505,7 @@ export function matchCommit(
           sym: newSym,
           path: ctx.newPath,
           isPrimary: false,
+          predecessor: null,
         });
       } else {
         const primary = ctx.primaryMatches.find((m) => m.ni === ni);
@@ -1355,6 +1519,7 @@ export function matchCommit(
             sym: newSym,
             path: ctx.newPath,
             isPrimary: true,
+            predecessor: ctx.oldSymbols[primary.oi],
           });
         }
       }
@@ -1383,6 +1548,12 @@ export function matchCommit(
           newItem.sym.sketch,
           newItem.sym.tokenCount,
         );
+        if (
+          newItem.predecessor &&
+          !contentMoved(oldItem.sym, containment, newItem.predecessor)
+        ) {
+          continue;
+        }
         if (
           containment >= MIN_SPLIT_MERGE_CONTAINMENT &&
           jaccard >= MIN_SPLIT_MERGE_JACCARD
@@ -1427,6 +1598,18 @@ export function matchCommit(
       const sources = groupedByNewIdx.get(newIdx);
       if (!sources) continue;
       if (!newItem.isPrimary && sources.length < 2) continue;
+      if (
+        !newItem.isPrimary &&
+        coverage(
+          newItem.sym.tokenCount,
+          sources.map((src) => ({
+            tokens: src.sym.tokenCount,
+            containment: src.containment,
+          })),
+        ) < MIN_SPLIT_MERGE_COVERAGE
+      ) {
+        continue;
+      }
 
       sources.sort((a, b) => b.score - a.score || a.fi - b.fi || a.oi - b.oi);
       for (const source of sources) {
