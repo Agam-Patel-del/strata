@@ -15,6 +15,8 @@ export const SKETCH_LENGTH = 64;
  * @property {string} bodyHash
  * @property {string} normalizedHash
  * @property {string} [bodyNormalizedHash] absent in parse results cached before it
+ * @property {string} [exactTokenHash]
+ * @property {string} [alphaHash]
  * @property {number[]} sketch
  * @property {number} tokenCount
  * @property {string[]} [aliases] other names bound to the same function in one

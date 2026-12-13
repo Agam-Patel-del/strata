@@ -103,3 +103,48 @@ describe("classification rules version", () => {
     }
   });
 });
+
+describe("identifier-only edits (M2)", () => {
+  it("classes a changed reference as behavior and a consistent local rename as refactor", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { indexRepository, openDatabase, parseConfig } =
+      await import("@strata/core");
+    const { buildLineage } = await import("@strata/lineage");
+    const { classifyChanges } = await import("../src/classify.js");
+    const { FixtureRepoBuilder } =
+      await import("../../../fixtures/build-lineage-fixtures.js");
+    const steps = [
+      "export function f(a, b, c) {\n  const s = a + b;\n  return g(s);\n}\n",
+      "export function f(a, b, c) {\n  const s = a + c;\n  return g(s);\n}\n",
+      "export function f(a, b, c) {\n  const s = a + c;\n  return h(s);\n}\n",
+      "export function f(a, b, c) {\n  const t = a + c;\n  return h(t);\n}\n",
+      "export function f(a, b, c) {\n  const t = a + c; // sum\n  return h( t );\n}\n",
+    ];
+    const repo = mkdtempSync(join(tmpdir(), "strata-m2-"));
+    const db = openDatabase(":memory:");
+    try {
+      const builder = new FixtureRepoBuilder(repo);
+      for (const [i, src] of steps.entries()) {
+        builder.write("f.js", src);
+        builder.commit(`step ${i}`);
+      }
+      const config = parseConfig({});
+      await indexRepository(db, repo, config);
+      buildLineage(db, config);
+      classifyChanges(db, config);
+      expect(
+        db
+          .prepare(
+            "SELECT change_class FROM symbol_versions ORDER BY commit_seq",
+          )
+          .all()
+          .map((/** @type {any} */ r) => r.change_class),
+      ).toEqual(["add", "behavior", "behavior", "refactor", "format"]);
+    } finally {
+      db.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});

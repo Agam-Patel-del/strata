@@ -31,8 +31,9 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  *    assigned through a chain (`a.old = a.new = function`) is named `a.new` with
  *    alias `a.old`.
  * 8: a normalized hash of the body alone (`bodyNormalizedHash`).
+ * 9: identifier-preserving hashes (`exactTokenHash`, `alphaHash`).
  */
-export const EXTRACTOR_VERSION = 8;
+export const EXTRACTOR_VERSION = 9;
 const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
 /** Upper bound on oids remembered as transiently failed within one run. */
 const MAX_TRANSIENT_FAILURES_TRACKED = 100_000;

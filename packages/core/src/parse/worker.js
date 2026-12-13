@@ -41,6 +41,10 @@ function checkDeadline() {
  * @property {string} normalizedHash
  * @property {string} bodyNormalizedHash normalized tokens of the body alone (the
  *   whole symbol when it has no body field)
+ * @property {string} exactTokenHash tokens with identifiers kept (whitespace and
+ *   comments ignored), without the symbol's own name
+ * @property {string} alphaHash as `exactTokenHash`, but identifiers used two or
+ *   more times are numbered by first use, so a consistent rename keeps the hash
  * @property {number[]} sketch
  * @property {number} tokenCount
  * @property {string[]} [aliases]
@@ -154,6 +158,67 @@ function collectTokens(node, tokens) {
 }
 
 /**
+ * Leaf tokens with identifier text kept, skipping comments and the node `skip`.
+ * @param {Parser.SyntaxNode} node
+ * @param {Array<{ id: boolean, text: string }>} out
+ * @param {Parser.SyntaxNode|null} skip
+ */
+function collectIdentifierTokens(node, out, skip) {
+  if (node.type === "comment") return;
+  if (
+    skip &&
+    node.startIndex === skip.startIndex &&
+    node.endIndex === skip.endIndex &&
+    node.type === skip.type
+  )
+    return;
+  if (node.childCount === 0) {
+    const text = node.text;
+    if (!text) return;
+    const id =
+      node.type === "identifier" ||
+      node.type.endsWith("_identifier") ||
+      node.type === "shorthand_property_identifier";
+    out.push({ id, text: id ? text : `${node.type}:${text}` });
+    return;
+  }
+  for (const child of node.children) collectIdentifierTokens(child, out, skip);
+}
+
+/**
+ * The identifier-preserving hashes of a symbol (see ExtractedSymbol).
+ * @param {Parser.SyntaxNode} node
+ * @returns {{ exactTokenHash: string, alphaHash: string }}
+ */
+function identifierHashes(node) {
+  /** @type {Array<{ id: boolean, text: string }>} */
+  const tokens = [];
+  collectIdentifierTokens(node, tokens, node.childForFieldName("name"));
+  /** @type {Map<string, number>} */
+  const uses = new Map();
+  for (const t of tokens)
+    if (t.id) uses.set(t.text, (uses.get(t.text) ?? 0) + 1);
+  /** @type {Map<string, number>} */
+  const numbering = new Map();
+  const alpha = tokens.map((t) => {
+    if (!t.id) return t.text;
+    // Used once: a reference (a callee, an operand), kept by name. Used more:
+    // declared and used here (a local, a parameter), numbered by first use.
+    if ((uses.get(t.text) ?? 0) < 2) return `=${t.text}`;
+    let n = numbering.get(t.text);
+    if (n === undefined) {
+      n = numbering.size;
+      numbering.set(t.text, n);
+    }
+    return `#${n}`;
+  });
+  return {
+    exactTokenHash: sha256(tokens.map((t) => t.text).join("\u001e")),
+    alphaHash: sha256(alpha.join("\u001e")),
+  };
+}
+
+/**
  * @param {Parser.SyntaxNode} node
  * @param {string[]} tokens
  */
@@ -206,6 +271,7 @@ function toSymbol(node, kind, qualifiedName) {
     bodyHash: sha256(textWithoutOwnName(node)),
     normalizedHash: sha256(tokenStream.join("\u001e")),
     bodyNormalizedHash: sha256(bodyTokens.join("\u001e")),
+    ...identifierHashes(node),
     sketch: makeSketch(tokenStream),
     tokenCount: tokenStream.length,
   };

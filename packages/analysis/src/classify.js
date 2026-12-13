@@ -25,6 +25,8 @@ const MAX_BATCH_ROWS = 50_000;
  * @property {string} normalized_hash
  * @property {string|null} [body_normalized_hash] NULL for versions indexed before
  *   migration 008
+ * @property {string|null} [exact_token_hash] NULL before migration 009
+ * @property {string|null} [alpha_hash] NULL before migration 009
  * @property {string|null} change_class
  */
 
@@ -32,8 +34,11 @@ const MAX_BATCH_ROWS = 50_000;
  * Version of the classification rules; a change reclassifies every version.
  *   2: a signature change that also changed the body is `behavior`; `signature`
  *      means only the signature changed (needs body_normalized_hash).
+ *   3: identifier-only edits are no longer `format`: a changed reference
+ *      (`a + b` -> `a + c`, `g()` -> `h()`) is `behavior`, a consistent rename of
+ *      locals is `refactor` (needs exact_token_hash and alpha_hash).
  */
-export const CLASSIFIER_VERSION = 2;
+export const CLASSIFIER_VERSION = 3;
 
 /**
  * @typedef {object} IncomingEdgeRow
@@ -81,6 +86,15 @@ export function classifySymbolVersion(version, incomingEdges, priorVersions) {
   const sameBody = version.body_hash === prev.body_hash;
 
   if (sameNormalized) {
+    // The normalized hash maps every identifier to one token; the identifier
+    // hashes tell what changed among identifiers (unknown for older versions).
+    const identifiersKnown =
+      version.exact_token_hash != null && prev.exact_token_hash != null;
+    const identifiersChanged =
+      identifiersKnown && version.exact_token_hash !== prev.exact_token_hash;
+    if (identifiersChanged && version.alpha_hash !== prev.alpha_hash) {
+      return "behavior";
+    }
     if (primary.type === "moved" || version.path !== prev.path) {
       return "move";
     }
@@ -92,6 +106,10 @@ export function classifySymbolVersion(version, incomingEdges, priorVersions) {
     }
     if (!sameSignature) {
       return "signature";
+    }
+    if (identifiersChanged) {
+      // Locals or parameters renamed consistently: same structure and references.
+      return "refactor";
     }
     if (!sameBody) {
       return "format";
@@ -183,7 +201,7 @@ export function* classifyChangesSteps(db, config, options = {}) {
   const selectVersionsInRange = db.prepare(`
     SELECT id, symbol_id, commit_oid, commit_seq, path, qualified_name, kind,
            start_line, end_line, signature_hash, body_hash, normalized_hash,
-           body_normalized_hash, change_class
+           body_normalized_hash, exact_token_hash, alpha_hash, change_class
     FROM symbol_versions
     WHERE commit_seq > ? AND commit_seq <= ?
     ORDER BY commit_seq ASC, id ASC
@@ -198,7 +216,7 @@ export function* classifyChangesSteps(db, config, options = {}) {
   const selectPriorVersionsForRange = db.prepare(`
     SELECT p.id, p.symbol_id, p.commit_oid, p.commit_seq, p.path, p.qualified_name, p.kind,
            p.start_line, p.end_line, p.signature_hash, p.body_hash, p.normalized_hash,
-           p.body_normalized_hash, p.change_class
+           p.body_normalized_hash, p.exact_token_hash, p.alpha_hash, p.change_class
     FROM symbol_versions p
     WHERE p.id IN (
       SELECT DISTINCT e.from_version

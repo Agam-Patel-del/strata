@@ -59,7 +59,7 @@ const LSH_BAND_SLOTS = 8;
  * @typedef {object} CommitMutations
  * @property {Array<{ id: number, kind: string, firstCommitSeq: number }>} newSymbols
  * @property {Array<{ symbolId: number, lastCommitSeq: number }>} closedSymbols
- * @property {Array<{ id: number, symbolId: number, commitOid: string, commitSeq: number, path: string, qualifiedName: string, kind: string, startLine: number, endLine: number, signatureHash: string, bodyHash: string, normalizedHash: string, bodyNormalizedHash: string|null }>} newVersions
+ * @property {Array<{ id: number, symbolId: number, commitOid: string, commitSeq: number, path: string, qualifiedName: string, kind: string, startLine: number, endLine: number, signatureHash: string, bodyHash: string, normalizedHash: string, bodyNormalizedHash: string|null, exactTokenHash: string|null, alphaHash: string|null }>} newVersions
  * @property {Array<{ fromVersion: number, toVersion: number, type: string, score: number, reason: string }>} newEdges
  * @property {Array<ActiveSymbol & { encodedSketch: Buffer }>} stateUpserts
  * @property {number[]} stateDeletes
@@ -1723,6 +1723,8 @@ export function matchCommit(
       bodyHash: newSym.bodyHash,
       normalizedHash: newSym.normalizedHash,
       bodyNormalizedHash: newSym.bodyNormalizedHash ?? null,
+      exactTokenHash: newSym.exactTokenHash ?? null,
+      alphaHash: newSym.alphaHash ?? null,
     });
     const active = {
       ...newSym,

@@ -4,14 +4,14 @@
     "reachable": 20,
     "recognizedAsFix": 17,
     "suspects": {
-      "top1": 0.64,
-      "top3": 0.76,
-      "top5": 0.76
+      "top1": 0.68,
+      "top3": 0.8,
+      "top5": 0.8
     },
     "suspectsReachable": {
-      "top1": 0.8,
-      "top3": 0.95,
-      "top5": 0.95
+      "top1": 0.85,
+      "top3": 1,
+      "top5": 1
     },
     "recencyBaseline": {
       "top1": 0.68,
@@ -54,14 +54,14 @@
     "reachable": 13,
     "recognizedAsFix": 5,
     "suspects": {
-      "top1": 0.8462,
-      "top3": 0.9231,
-      "top5": 0.9231
+      "top1": 0.9231,
+      "top3": 1,
+      "top5": 1
     },
     "suspectsReachable": {
-      "top1": 0.8462,
-      "top3": 0.9231,
-      "top5": 0.9231
+      "top1": 0.9231,
+      "top3": 1,
+      "top5": 1
     },
     "recencyBaseline": {
       "top1": 0.9231,
@@ -189,7 +189,7 @@
       "fix": "697547cde6",
       "kind": "revert",
       "reachable": true,
-      "strataRank": null,
+      "strataRank": 1,
       "recencyRank": 1,
       "szzRank": 1
     },

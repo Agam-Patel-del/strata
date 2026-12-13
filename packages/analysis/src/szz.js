@@ -26,7 +26,9 @@ function computeSzzConfigHash(config) {
         //    their parent at the same line number.
         // 4: diff hunks parsed by line count (header-like content), quoted paths
         //    decoded, and `*` counts as a comment only in block-comment form.
-        blameVersion: 4,
+        // 5: a commit that changed a reference (identifier hashes) is not skipped
+        //    as a refactor.
+        blameVersion: 5,
         historyMode: config.history.mode,
       }),
     )
@@ -399,14 +401,14 @@ export async function runSzz(db, repoPath, config, options = {}) {
     "SELECT symbol_id, change_class FROM symbol_versions WHERE commit_seq = ?",
   );
   const selectSymbolAtLine = db.prepare(`
-    SELECT sv.id, sv.symbol_id, sv.change_class, sv.normalized_hash
+    SELECT sv.id, sv.symbol_id, sv.change_class, sv.normalized_hash, sv.alpha_hash
     FROM symbol_versions sv
     WHERE sv.commit_seq = ? AND sv.path = ? AND sv.start_line <= ? AND sv.end_line >= ?
     ORDER BY (sv.end_line - sv.start_line) ASC, sv.id ASC
     LIMIT 1
   `);
   const selectIncomingPriorNorm = db.prepare(`
-    SELECT p.normalized_hash
+    SELECT p.normalized_hash, p.alpha_hash
     FROM lineage_edges e
     JOIN symbol_versions p ON p.id = e.from_version
     WHERE e.to_version = ?
@@ -660,7 +662,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
               }
 
               const symRow =
-                /** @type {{ id: number, symbol_id: number, change_class: string|null, normalized_hash: string }|undefined} */ (
+                /** @type {{ id: number, symbol_id: number, change_class: string|null, normalized_hash: string, alpha_hash: string|null }|undefined} */ (
                   selectSymbolAtLine.get(
                     suspectCommit.seq,
                     b.origPath,
@@ -678,12 +680,17 @@ export async function runSzz(db, repoPath, config, options = {}) {
                   isFiltered = true;
                 } else {
                   const priorNorm =
-                    /** @type {{ normalized_hash: string }|undefined} */ (
+                    /** @type {{ normalized_hash: string, alpha_hash: string|null }|undefined} */ (
                       selectIncomingPriorNorm.get(symRow.id)
                     );
                   if (
                     priorNorm &&
-                    priorNorm.normalized_hash === symRow.normalized_hash
+                    priorNorm.normalized_hash === symRow.normalized_hash &&
+                    // Same structure, but a changed reference (`a + b` ->
+                    // `a + c`) is a real change, not a refactor.
+                    (priorNorm.alpha_hash == null ||
+                      symRow.alpha_hash == null ||
+                      priorNorm.alpha_hash === symRow.alpha_hash)
                   ) {
                     isFiltered = true;
                   }
