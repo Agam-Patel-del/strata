@@ -24,7 +24,9 @@ function computeSzzConfigHash(config) {
         // 2: blame follows first parents in first-parent mode; dropped lines recorded.
         // 3: filtered commits are skipped with --ignore-rev instead of re-blaming
         //    their parent at the same line number.
-        blameVersion: 3,
+        // 4: diff hunks parsed by line count (header-like content), quoted paths
+        //    decoded, and `*` counts as a comment only in block-comment form.
+        blameVersion: 4,
         historyMode: config.history.mode,
       }),
     )
@@ -52,37 +54,94 @@ export function isBugFixCommit(message, keywords) {
 
 /**
  * Check if a diff line (without leading +/-) is whitespace-only or comment-only.
+ * A leading `*` counts as a comment only as a block-comment continuation (`* text`,
+ * `*`, or the end of a block comment), not as code such as `*ptr = 1` or a generator
+ * method `*items() {`.
  * @param {string} content
  * @returns {boolean}
  */
 export function isTrivialDiffLine(content) {
   const trimmed = content.trim();
   if (trimmed.length === 0) return true;
-  if (
+  return (
     trimmed.startsWith("//") ||
     trimmed.startsWith("/*") ||
     trimmed.startsWith("*/") ||
-    trimmed.startsWith("*")
-  ) {
-    return true;
+    /^\*(\s|$)/.test(trimmed)
+  );
+}
+
+const C_ESCAPES = /** @type {Record<string, number>} */ ({
+  a: 7,
+  b: 8,
+  t: 9,
+  n: 10,
+  v: 11,
+  f: 12,
+  r: 13,
+  '"': 34,
+  "\\": 92,
+});
+
+/**
+ * Decode a path as git prints it in diff headers: C-quoted (`"a/\303\274.js"`,
+ * `"a/tab\there"`) when it has unusual bytes, otherwise as is. A path with a space
+ * ends with a tab in `---`/`+++` lines, which is dropped.
+ * @param {string} raw
+ */
+export function unquoteGitPath(raw) {
+  if (!(raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"'))) {
+    return raw.endsWith("\t") ? raw.slice(0, -1) : raw;
   }
-  return false;
+  /** @type {number[]} */
+  const bytes = [];
+  const body = raw.slice(1, -1);
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch !== "\\") {
+      bytes.push(...Buffer.from(ch, "utf8"));
+      continue;
+    }
+    const next = body[i + 1] ?? "";
+    if (/[0-7]/.test(next)) {
+      const oct = /^[0-7]{1,3}/.exec(body.slice(i + 1))?.[0] ?? "0";
+      bytes.push(Number.parseInt(oct, 8) & 0xff);
+      i += oct.length;
+    } else if (next in C_ESCAPES) {
+      bytes.push(C_ESCAPES[next]);
+      i += 1;
+    } else {
+      bytes.push(92);
+    }
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
+/** @param {string} header @param {string} prefix */
+function stripPrefix(header, prefix) {
+  return header.startsWith(prefix) ? header.slice(prefix.length) : header;
 }
 
 /**
- * Parse unified=0 git diff output into non-trivial deleted/modified line ranges in the parent commit.
+ * Parse unified=0 git diff output into non-trivial deleted/modified line ranges in the
+ * parent commit. Hunk bodies are consumed by their line counts, so a content line
+ * that looks like a header (a deleted `-- comment` prints as `--- comment`) is never
+ * read as one.
  * @param {string} diffText
  * @returns {Array<{ oldPath: string, startLine: number, count: number }>}
  */
 export function parseDiffDeletedRanges(diffText) {
   /** @type {Array<{ oldPath: string, startLine: number, count: number }>} */
   const ranges = [];
-  const lines = diffText.split(/\r?\n/);
+  const lines = diffText.split("\n");
 
   /** @type {string|null} */
   let currentOldPath = null;
   /** @type {{ oldPath: string, startLine: number, count: number, hasNonTrivial: boolean }|null} */
   let activeHunk = null;
+  // Body lines still expected in the current hunk.
+  let oldLeft = 0;
+  let newLeft = 0;
 
   const flushHunk = () => {
     if (activeHunk && activeHunk.count > 0 && activeHunk.hasNonTrivial) {
@@ -95,47 +154,57 @@ export function parseDiffDeletedRanges(diffText) {
     activeHunk = null;
   };
 
-  for (const line of lines) {
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (oldLeft > 0 || newLeft > 0) {
+      if (line.startsWith("-") && oldLeft > 0) {
+        oldLeft -= 1;
+        // The raw line (with its own \r, if any) is the content.
+        if (activeHunk && !isTrivialDiffLine(rawLine.slice(1))) {
+          activeHunk.hasNonTrivial = true;
+        }
+        continue;
+      }
+      if (line.startsWith("+") && newLeft > 0) {
+        newLeft -= 1;
+        continue;
+      }
+      if (line.startsWith("\\")) continue; // "\ No newline at end of file"
+      // Anything else ends the hunk early (malformed or truncated input).
+      oldLeft = 0;
+      newLeft = 0;
+    }
+    if (line.startsWith("\\")) continue;
     if (line.startsWith("diff --git ")) {
       flushHunk();
       currentOldPath = null;
       continue;
     }
     if (line.startsWith("rename from ")) {
-      currentOldPath = line.slice("rename from ".length).trim();
+      currentOldPath = unquoteGitPath(line.slice("rename from ".length));
       continue;
     }
     if (line.startsWith("--- ")) {
-      const raw = line.slice(4).trim();
-      if (raw === "/dev/null") {
-        currentOldPath = null;
-      } else if (raw.startsWith("a/")) {
-        currentOldPath = raw.slice(2);
-      } else {
-        currentOldPath = raw;
-      }
+      const raw = line.slice(4);
+      currentOldPath =
+        raw === "/dev/null" ? null : stripPrefix(unquoteGitPath(raw), "a/");
       continue;
     }
     if (line.startsWith("@@ ")) {
       flushHunk();
-      if (!currentOldPath) continue;
-      const match = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line);
+      const match = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
       if (!match) continue;
       const startLine = Number.parseInt(match[1], 10);
       const count = match[2] !== undefined ? Number.parseInt(match[2], 10) : 1;
-      if (count > 0 && startLine > 0) {
+      oldLeft = count;
+      newLeft = match[3] !== undefined ? Number.parseInt(match[3], 10) : 1;
+      if (currentOldPath && count > 0 && startLine > 0) {
         activeHunk = {
           oldPath: currentOldPath,
           startLine,
           count,
           hasNonTrivial: false,
         };
-      }
-      continue;
-    }
-    if (activeHunk && line.startsWith("-") && !line.startsWith("---")) {
-      if (!isTrivialDiffLine(line.slice(1))) {
-        activeHunk.hasNonTrivial = true;
       }
     }
   }
@@ -430,6 +499,11 @@ export async function runSzz(db, repoPath, config, options = {}) {
             "diff",
             "--unified=0",
             "--no-color",
+            // The parser needs git's default format, whatever the user's config:
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             "-M",
             parentRow.parent_oid,
             commit.oid,

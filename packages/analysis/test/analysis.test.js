@@ -21,6 +21,7 @@ import {
   isBugFixCommit,
   isTrivialDiffLine,
   parseDiffDeletedRanges,
+  unquoteGitPath,
   parsePorcelainBlame,
 } from "../src/index.js";
 
@@ -180,6 +181,62 @@ describe("analysis unit helpers", () => {
         finalLine: 12,
       },
     ]);
+  });
+});
+
+describe("SZZ diff parsing (M16)", () => {
+  it("reads real git diffs with header-like content, code starting with *, and quoted paths", () => {
+    expect(isTrivialDiffLine("   * continues a block comment")).toBe(true);
+    expect(isTrivialDiffLine("*/")).toBe(true);
+    expect(isTrivialDiffLine("  *ptr = 1;")).toBe(false);
+    expect(isTrivialDiffLine("  *items() {")).toBe(false);
+    expect(unquoteGitPath('"a/\\303\\274 \\t\\"x.js"')).toBe('a/ü \t"x.js');
+    expect(unquoteGitPath("a/sp ace.js\t")).toBe("a/sp ace.js");
+
+    const repoDir = makeTempRepo();
+    const names = ["q.sql.js", "sp ace.js", "ü.js", "ta\tb.js", 'q"t.js'];
+    const before = {
+      "q.sql.js": "const q = `\n-- select everything\nSELECT 1\n`;\n",
+      "sp ace.js": "export function a() {\n  return 1;\n}\n",
+      "ü.js": "export function u() {\n  return 1;\n}\n",
+      "ta\tb.js": "export function t() {\n  return 1;\n}\n",
+      'q"t.js': "function* g() {\n  *other();\n}\n",
+    };
+    const t0 = 1_700_000_000;
+    const parent = commitFiles(repoDir, before, "base", t0);
+    const after = {
+      "q.sql.js": "const q = `\nSELECT 1\n`;\n",
+      "sp ace.js": "export function a() {\n  return 2;\n}\n",
+      "ü.js": "export function u() {\n  return 2;\n}\n",
+      "ta\tb.js": "export function t() {\n  return 2;\n}\n",
+      'q"t.js': "function* g() {\n  yield 1;\n}\n",
+    };
+    const fix = commitFiles(repoDir, after, "fix", t0 + 100);
+    const diff = execFileSync(
+      "git",
+      [
+        "diff",
+        "--unified=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "-M",
+        parent,
+        fix,
+      ],
+      { cwd: repoDir, encoding: "utf8" },
+    );
+    const ranges = parseDiffDeletedRanges(diff);
+    expect(ranges.map((r) => r.oldPath).sort()).toEqual([...names].sort());
+    // The deleted "-- select everything" line is content, not a file header.
+    expect(ranges.find((r) => r.oldPath === "q.sql.js")).toEqual({
+      oldPath: "q.sql.js",
+      startLine: 2,
+      count: 1,
+    });
+    // "*other();" is code, so that hunk counts.
+    expect(ranges.find((r) => r.oldPath === 'q"t.js')?.startLine).toBe(2);
   });
 });
 
@@ -407,6 +464,29 @@ describe("analysis pipeline integration", () => {
       expect(top.rank).toBe(1);
       expect(top.evidence.some((e) => e.kind === "szz_link")).toBe(true);
       expect(top.evidence.some((e) => e.kind === "behavior_change")).toBe(true);
+
+      // Every point of every suspect's score is backed by an evidence item (M14).
+      const all = db
+        .prepare("SELECT score, evidence_json FROM suspects")
+        .all()
+        .map((/** @type {any} */ r) => ({
+          score: r.score,
+          evidence: JSON.parse(r.evidence_json),
+        }));
+      expect(all.length).toBeGreaterThan(1);
+      for (const s of all) {
+        const sum = s.evidence.reduce(
+          (/** @type {number} */ n, /** @type {{ weight: number }} */ e) =>
+            n + e.weight,
+          0,
+        );
+        expect(sum).toBeCloseTo(s.score, 3);
+      }
+      expect(
+        all.some((s) =>
+          s.evidence.some((/** @type {any} */ e) => e.kind === "symbol_added"),
+        ),
+      ).toBe(true);
 
       // Decoy format & rename commits must not outrank or appear as SZZ suspects
       expect(

@@ -4,7 +4,7 @@ const SYMBOL_CHUNK_SIZE = 500;
 
 /**
  * @typedef {object} SuspectEvidence
- * @property {'behavior_change'|'signature_change'|'szz_link'|'fix_proximity'|'author_churn'|'cochange_spike'|'recent_change'} kind
+ * @property {'behavior_change'|'signature_change'|'symbol_added'|'refactor_change'|'szz_link'|'fix_proximity'|'author_churn'|'cochange_spike'|'recent_change'} kind
  * @property {number} weight
  * @property {string} detail
  */
@@ -39,8 +39,31 @@ const CHANGE_CLASS_WEIGHTS = /** @type {Record<string, number>} */ ({
  * Version of the scoring rules; part of the input key, so a change recomputes every
  * ranking.
  *   2: recency of the change, and SZZ links fade as the symbol changes after their fix.
+ *   3: every class weight has an evidence item (scores unchanged).
  */
-const SCORING_VERSION = 2;
+const SCORING_VERSION = 3;
+
+/** Evidence for each change class that carries weight. */
+const CLASS_EVIDENCE =
+  /** @type {Record<string, { kind: SuspectEvidence["kind"], detail: string }>} */ ({
+    behavior: {
+      kind: "behavior_change",
+      detail: "Commit modified symbol behavior (normalized AST changed)",
+    },
+    signature: {
+      kind: "signature_change",
+      detail: "Commit modified symbol signature",
+    },
+    add: {
+      kind: "symbol_added",
+      detail: "Commit created the symbol (all of its code is new)",
+    },
+    refactor: {
+      kind: "refactor_change",
+      detail:
+        "Commit restructured the symbol (a refactor can still change behavior)",
+    },
+  });
 
 /** Weight of the most recent behavior or signature change to a symbol. */
 const RECENCY_WEIGHT = 0.3;
@@ -301,20 +324,9 @@ export function computeSuspects(db, _config, options = {}) {
 
           if (classWeight > 0) {
             score += classWeight;
-            if (cls === "behavior") {
-              evidence.push({
-                kind: "behavior_change",
-                weight: classWeight,
-                detail:
-                  "Commit modified symbol behavior (normalized AST changed)",
-              });
-            } else if (cls === "signature") {
-              evidence.push({
-                kind: "signature_change",
-                weight: classWeight,
-                detail: "Commit modified symbol signature",
-              });
-            }
+            // Every weighted class has an item, so evidence weights sum to the score.
+            const item = CLASS_EVIDENCE[cls];
+            if (item) evidence.push({ ...item, weight: classWeight });
           }
 
           if (REGRESSION_CLASSES.has(cls)) {

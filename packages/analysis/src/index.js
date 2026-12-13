@@ -28,6 +28,7 @@ import {
   parseDiffDeletedRanges,
   parsePorcelainBlame,
   runSzz,
+  unquoteGitPath,
 } from "./szz.js";
 import { computeSuspects, getSuspectsForSymbol } from "./suspects.js";
 
@@ -145,4 +146,5 @@ export {
   parsePorcelainBlame,
   runBisect,
   runSzz,
+  unquoteGitPath,
 };
