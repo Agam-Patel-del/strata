@@ -24,6 +24,13 @@
       "kind": "large framework monorepo",
       "url": "https://github.com/facebook/react.git",
       "sha": "bd1b10d8245dafb4aa78bd459ea546464fd0faa0"
+    },
+    {
+      "name": "vscode",
+      "kind": "stress: ~100k-commit TypeScript application (run by name only)",
+      "url": "https://github.com/microsoft/vscode.git",
+      "sha": "2d5ea84cb35cb9b98c2db8ce48f7eb68ef22192f",
+      "stress": true
     }
   ]
 }

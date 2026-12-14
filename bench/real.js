@@ -341,11 +341,11 @@ async function benchRepo(repo) {
 const args = process.argv.slice(2);
 const write = args.includes("--write");
 const names = args.filter((a) => !a.startsWith("--"));
-/** @type {{ repos: Array<{ name: string, kind: string, url: string, sha: string }> }} */
+/** @type {{ repos: Array<{ name: string, kind: string, url: string, sha: string, stress?: boolean }> }} */
 const pinned = { repos: pinnedRepos() };
 const selected = names.length
   ? pinned.repos.filter((r) => names.includes(r.name))
-  : pinned.repos;
+  : pinned.repos.filter((r) => !r.stress);
 if (selected.length === 0) {
   console.error(`No pinned repo matches: ${names.join(", ")}`);
   process.exit(2);

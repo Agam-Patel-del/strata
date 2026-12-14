@@ -12,7 +12,11 @@ const benchDir = dirname(fileURLToPath(import.meta.url));
 export const rootDir = join(benchDir, "..");
 const cacheDir = join(rootDir, ".cache", "bench-repos");
 
-/** @typedef {{ name: string, url: string, sha: string }} PinnedRepo */
+/**
+ * `stress` repos (hours to index) are benchmarked only when named:
+ * `node bench/real.js vscode`.
+ * @typedef {{ name: string, url: string, sha: string, kind?: string, stress?: boolean }} PinnedRepo
+ */
 
 /** @returns {PinnedRepo[]} */
 export function pinnedRepos() {
