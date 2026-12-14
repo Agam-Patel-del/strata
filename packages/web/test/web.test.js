@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   indexRepository,
   indexSymbols,
@@ -19,6 +19,8 @@ import { FileViewerPanel } from "../src/components/FileViewerPanel.js";
 import { TimelinePanel } from "../src/components/TimelinePanel.js";
 import { StatusBadge } from "../src/components/StatusBadge.js";
 import { FileRail } from "../src/components/FileRail.js";
+import { CommandPalette } from "../src/components/CommandPalette.js";
+import { createLatestSearch } from "../src/search.js";
 import { computeLineDiff } from "../src/diff.js";
 import {
   buildCochangeGraphElements,
@@ -386,5 +388,127 @@ describe("web UI virtualization, graph caps, and diff", () => {
     } finally {
       await handle.close();
     }
+  });
+});
+
+describe("command palette search", () => {
+  /** @returns {{ promise: Promise<any>, resolve: (v: any) => void, reject: (e: any) => void }} */
+  function deferred() {
+    /** @type {(v: any) => void} */
+    let resolve = () => {};
+    /** @type {(e: any) => void} */
+    let reject = () => {};
+    const promise = new Promise((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it("waits for a pause in typing and queries once with the last text", async () => {
+    vi.useFakeTimers();
+    try {
+      /** @type {string[]} */
+      const calls = [];
+      /** @type {Array<[string, any]>} */
+      const results = [];
+      const searcher = createLatestSearch({
+        search: async (q) => {
+          calls.push(q);
+          return { items: [q] };
+        },
+        onResult: (q, r) => results.push([q, r]),
+        onError: () => {},
+        delayMs: 150,
+      });
+      searcher.update("p");
+      await vi.advanceTimersByTimeAsync(100);
+      searcher.update("pa");
+      await vi.advanceTimersByTimeAsync(100);
+      searcher.update("par");
+      expect(calls).toEqual([]);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(calls).toEqual(["par"]);
+      expect(results).toEqual([["par", { items: ["par"] }]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a response or error that arrives after a newer query", async () => {
+    vi.useFakeTimers();
+    try {
+      /** @type {Map<string, ReturnType<typeof deferred>>} */
+      const pending = new Map();
+      /** @type {string[]} */
+      const shown = [];
+      /** @type {unknown[]} */
+      const errors = [];
+      const searcher = createLatestSearch({
+        search: (q) => {
+          const d = deferred();
+          pending.set(q, d);
+          return d.promise;
+        },
+        onResult: (q) => shown.push(q),
+        onError: (err) => errors.push(err),
+        delayMs: 10,
+      });
+      searcher.update("old");
+      await vi.advanceTimersByTimeAsync(10);
+      searcher.update("new");
+      await vi.advanceTimersByTimeAsync(10);
+      pending.get("new")?.resolve({});
+      await vi.advanceTimersByTimeAsync(0);
+      pending.get("old")?.resolve({});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown).toEqual(["new"]);
+
+      searcher.update("failing");
+      await vi.advanceTimersByTimeAsync(10);
+      searcher.cancel();
+      pending.get("failing")?.reject(new Error("late"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(errors).toEqual([]);
+      expect(shown).toEqual(["new"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists the given symbols for an empty query and renders nothing when closed", () => {
+    const symbols = Array.from({ length: 40 }, (_, i) => ({
+      symbolId: i + 1,
+      path: `src/f${i}.js`,
+      qualifiedName: `fn${i}`,
+      kind: "function",
+      startLine: 1,
+      endLine: 2,
+    }));
+    const search = vi.fn(async () => ({ items: [] }));
+    const html = renderToStaticMarkup(
+      React.createElement(CommandPalette, {
+        open: true,
+        onClose: () => {},
+        symbols,
+        onSelectSymbol: () => {},
+        search,
+      }),
+    );
+    expect(html).toContain("fn0 · src/f0.js");
+    expect(html).toContain("fn29 · src/f29.js");
+    expect(html).not.toContain("fn30 · ");
+    expect(search).not.toHaveBeenCalled();
+
+    const closed = renderToStaticMarkup(
+      React.createElement(CommandPalette, {
+        open: false,
+        onClose: () => {},
+        symbols,
+        onSelectSymbol: () => {},
+        search,
+      }),
+    );
+    expect(closed).toBe("");
   });
 });
