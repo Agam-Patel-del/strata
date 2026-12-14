@@ -125,7 +125,9 @@ async function fullPipeline(db, repoDir, config) {
   const history = await timed(timings, "historyAndSymbols", () =>
     indexRepository(db, repoDir, config),
   );
-  await timed(timings, "lineage", () => buildLineage(db, config));
+  const lineage = await timed(timings, "lineage", () =>
+    buildLineage(db, config),
+  );
   await timed(timings, "classify", () => classifyChanges(db, config));
   await timed(timings, "cochange", () => mineCochange(db, config));
   await timed(timings, "imports", () => buildImportGraph(db, config));
@@ -146,7 +148,7 @@ async function fullPipeline(db, repoDir, config) {
     }
   });
   await timed(timings, "suspects", () => computeSuspects(db, config));
-  return { timings, history, szz };
+  return { timings, history, szz, lineageBlobCache: lineage.blobCache };
 }
 
 /** @param {{ name: string, kind: string, url: string, sha: string }} repo */
@@ -311,6 +313,7 @@ async function benchRepo(repo) {
       stagesMs: full.timings,
       blobs: full.history.symbolIndex,
       szzFixCommits: full.szz.fixCommitsScanned,
+      lineageBlobCache: full.lineageBlobCache,
     },
     incremental100: {
       commits: inc.history.commitCount,

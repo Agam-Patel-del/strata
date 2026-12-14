@@ -9,6 +9,7 @@ import {
   getSymbolHistory,
   resolveSymbolAtLocation,
 } from "../src/index.js";
+import { BlobSymbolCache } from "../src/builder.js";
 import {
   FixtureRepoBuilder,
   buildDeleteAndReaddFixture,
@@ -652,5 +653,85 @@ describe("symbol identity and lineage matching", () => {
       maxDepth: 50,
     });
     expect(fullGuarded?.edges.length).toBe(3);
+  });
+});
+
+describe("blob symbol cache", () => {
+  /** @param {string} tag */
+  const entry = (tag) =>
+    /** @type {import("../src/matcher.js").BlobLoadResult} */ ({
+      status: "ok",
+      symbols: [],
+      skipKind: tag,
+    });
+
+  it("evicts least recently used entries to stay within its byte budget", () => {
+    // Each entry costs 256 bytes of overhead plus its size.
+    const cache = new BlobSymbolCache(100, 3_000);
+    cache.set("a", entry("a"), 744); // 1,000
+    cache.set("b", entry("b"), 744); // 2,000
+    expect(cache.get("a")?.skipKind).toBe("a"); // a is now most recent
+    cache.set("c", entry("c"), 1_744); // 2,000 more: evicts b, then fits
+    expect(cache.get("b")).toBeUndefined();
+    expect(cache.get("a")?.skipKind).toBe("a");
+    expect(cache.get("c")?.skipKind).toBe("c");
+    expect(cache.bytes).toBe(3_000);
+    cache.set("big", entry("big"), 10_000); // larger than the budget: not kept
+    expect(cache.get("big")).toBeUndefined();
+    expect(cache.get("a")?.skipKind).toBe("a");
+    cache.set("a", entry("a2"), 0); // replacing an entry releases its old cost
+    expect(cache.bytes).toBe(256 + 2_000);
+    expect(cache.stats).toMatchObject({
+      maxBytes: 3_000,
+      peakBytes: 3_000,
+      peakEntries: 2,
+      evictions: 1,
+      hits: 4,
+      misses: 2,
+    });
+  });
+
+  it("also caps the number of entries", () => {
+    const cache = new BlobSymbolCache(2, 1_000_000);
+    cache.set("a", entry("a"), 0);
+    cache.set("b", entry("b"), 0);
+    cache.set("c", entry("c"), 0);
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.map.size).toBe(2);
+    expect(cache.stats.evictions).toBe(1);
+  });
+
+  it("writes the same lineage with no cache as with the default cache, and reports its use", async () => {
+    /** @type {Array<ReturnType<typeof dumpLineageTables>>} */
+    const dumps = [];
+    /** @type {Array<import("../src/builder.js").LineageResult>} */
+    const results = [];
+    for (const blobCacheBytes of [undefined, 0]) {
+      const { repo, db } = setupFixture(
+        "strata-lineage-cache-",
+        // Deleting and re-adding a file loads the same blob twice: one cache hit.
+        buildDeleteAndReaddFixture,
+      );
+      const config = parseConfig({});
+      await indexRepository(db, repo, config);
+      results.push(
+        buildLineage(
+          db,
+          config,
+          blobCacheBytes === undefined ? {} : { blobCacheBytes },
+        ),
+      );
+      dumps.push(dumpLineageTables(db));
+    }
+    expect(dumps[0].versions.length).toBeGreaterThan(0);
+    expect(dumps[1]).toEqual(dumps[0]);
+    expect(results[0].blobCache?.hits).toBeGreaterThan(0);
+    expect(results[0].blobCache?.peakBytes).toBeGreaterThan(0);
+    expect(results[1].blobCache).toMatchObject({
+      maxBytes: 0,
+      peakBytes: 0,
+      peakEntries: 0,
+      hits: 0,
+    });
   });
 });

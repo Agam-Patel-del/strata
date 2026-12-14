@@ -14,16 +14,47 @@ const COMMIT_CHUNK_SIZE = 500;
 const FILE_CHANGE_CHUNK_SIZE = 500;
 const MAX_BATCH_ROWS = 50_000;
 const BLOB_CACHE_MAX_ENTRIES = 1_000;
+/**
+ * Byte budget of the blob symbol cache, counted as decompressed symbol JSON. Parsed,
+ * a blob's symbols take less heap than their JSON (about 0.7x on zod), so this
+ * bounds the cache's live memory; the entry cap alone did not (on zod 1,000 entries
+ * held 245 MB of JSON, and large generated files could hold far more). The cache only
+ * saves re-reading blobs: lineage output is the same at any size, and on zod and
+ * React this budget ran as fast as the 1,000-entry cache.
+ */
+export const BLOB_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+/** Cost charged for an entry with no symbols (missing, skipped, failed blobs). */
+const BLOB_CACHE_ENTRY_OVERHEAD = 256;
 
 /**
- * Bounded LRU cache for decompressed blob symbol lists.
+ * @typedef {{ maxBytes: number, maxEntries: number, peakBytes: number, peakEntries: number, hits: number, misses: number, evictions: number }} BlobCacheStats
  */
-class BlobSymbolCache {
-  /** @param {number} maxEntries */
-  constructor(maxEntries) {
+
+/**
+ * LRU cache for decompressed blob symbol lists, bounded by entries and by bytes.
+ * An entry larger than the whole budget is not kept.
+ */
+export class BlobSymbolCache {
+  /**
+   * @param {number} maxEntries
+   * @param {number} maxBytes
+   */
+  constructor(maxEntries, maxBytes) {
     this.maxEntries = maxEntries;
-    /** @type {Map<string, import("./matcher.js").BlobLoadResult>} */
+    this.maxBytes = maxBytes;
+    /** @type {Map<string, { value: import("./matcher.js").BlobLoadResult, cost: number }>} */
     this.map = new Map();
+    this.bytes = 0;
+    /** @type {BlobCacheStats} */
+    this.stats = {
+      maxBytes,
+      maxEntries,
+      peakBytes: 0,
+      peakEntries: 0,
+      hits: 0,
+      misses: 0,
+      evictions: 0,
+    };
   }
 
   /**
@@ -31,23 +62,45 @@ class BlobSymbolCache {
    * @returns {import("./matcher.js").BlobLoadResult|undefined}
    */
   get(key) {
-    const value = this.map.get(key);
-    if (value === undefined) return undefined;
+    const entry = this.map.get(key);
+    if (entry === undefined) {
+      this.stats.misses += 1;
+      return undefined;
+    }
+    this.stats.hits += 1;
     this.map.delete(key);
-    this.map.set(key, value);
-    return value;
+    this.map.set(key, entry);
+    return entry.value;
   }
 
   /**
    * @param {string} key
    * @param {import("./matcher.js").BlobLoadResult} value
+   * @param {number} sizeBytes decompressed size of the entry's symbol JSON
    */
-  set(key, value) {
-    if (this.map.has(key)) this.map.delete(key);
-    this.map.set(key, value);
-    if (this.map.size > this.maxEntries) {
-      const oldest = this.map.keys().next().value;
-      if (oldest !== undefined) this.map.delete(oldest);
+  set(key, value, sizeBytes) {
+    const existing = this.map.get(key);
+    if (existing) {
+      this.map.delete(key);
+      this.bytes -= existing.cost;
+    }
+    const cost = BLOB_CACHE_ENTRY_OVERHEAD + sizeBytes;
+    if (cost > this.maxBytes) return;
+    this.map.set(key, { value, cost });
+    this.bytes += cost;
+    while (this.map.size > this.maxEntries || this.bytes > this.maxBytes) {
+      const oldest = this.map.keys().next();
+      if (oldest.done) break;
+      const evicted = /** @type {{ cost: number }} */ (
+        this.map.get(oldest.value)
+      );
+      this.map.delete(oldest.value);
+      this.bytes -= evicted.cost;
+      this.stats.evictions += 1;
+    }
+    if (this.bytes > this.stats.peakBytes) this.stats.peakBytes = this.bytes;
+    if (this.map.size > this.stats.peakEntries) {
+      this.stats.peakEntries = this.map.size;
     }
   }
 }
@@ -134,14 +187,14 @@ function resetLineageTables(db) {
 }
 
 /**
- * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number }} LineageResult
+ * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number, blobCache: BlobCacheStats|null }} LineageResult
  */
 
 /**
  * Build or incrementally resume symbol identity and lineage edges across indexed commits.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number }} [options]
  * @returns {LineageResult}
  */
 export function buildLineage(db, config, options = {}) {
@@ -154,7 +207,7 @@ export function buildLineage(db, config, options = {}) {
  * is the checkpoint), emits heartbeats and checks memory.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
  * @returns {Promise<LineageResult & { interrupted: boolean }>}
  */
 export async function buildLineageAsync(db, config, options = {}) {
@@ -178,6 +231,7 @@ export async function buildLineageAsync(db, config, options = {}) {
       issueCount: 0,
       rebuilt: false,
       lastSeq,
+      blobCache: null,
       interrupted: true,
     };
   }
@@ -188,7 +242,7 @@ export async function buildLineageAsync(db, config, options = {}) {
  * The lineage pass as a generator that yields after each commit chunk.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number }} [options]
  * @returns {Generator<void, LineageResult, void>}
  */
 export function* buildLineageSteps(db, config, options = {}) {
@@ -250,7 +304,10 @@ export function* buildLineageSteps(db, config, options = {}) {
     nextVersionId: () => nextVersionIdCounter++,
   };
 
-  const blobCache = new BlobSymbolCache(BLOB_CACHE_MAX_ENTRIES);
+  const blobCache = new BlobSymbolCache(
+    BLOB_CACHE_MAX_ENTRIES,
+    options.blobCacheBytes ?? BLOB_CACHE_MAX_BYTES,
+  );
 
   const selectCommits = db.prepare(`
     SELECT oid, seq, skipped_reason
@@ -352,15 +409,14 @@ export function* buildLineageSteps(db, config, options = {}) {
     if (!row) {
       /** @type {import("./matcher.js").BlobLoadResult} */
       const result = { status: "missing", symbols: [], skipKind: null };
-      blobCache.set(blobOid, result);
+      blobCache.set(blobOid, result, 0);
       return result;
     }
 
     if (row.status === "ok" || row.status === "partial") {
+      const json = row.symbols_json ? gunzipSync(row.symbols_json) : null;
       /** @type {import("./scoring.js").SymbolSnapshot[]} */
-      const symbols = row.symbols_json
-        ? JSON.parse(gunzipSync(row.symbols_json).toString("utf8"))
-        : [];
+      const symbols = json ? JSON.parse(json.toString("utf8")) : [];
       // One string per symbol instead of an array of names: cached files hold
       // thousands of symbols, and the names are read only by name evidence.
       for (const sym of symbols) {
@@ -368,7 +424,7 @@ export function* buildLineageSteps(db, config, options = {}) {
       }
       /** @type {import("./matcher.js").BlobLoadResult} */
       const result = { status: row.status, symbols, skipKind: null };
-      blobCache.set(blobOid, result);
+      blobCache.set(blobOid, result, json?.length ?? 0);
       return result;
     }
 
@@ -381,7 +437,7 @@ export function* buildLineageSteps(db, config, options = {}) {
     }
     /** @type {import("./matcher.js").BlobLoadResult} */
     const result = { status: row.status, symbols: [], skipKind };
-    blobCache.set(blobOid, result);
+    blobCache.set(blobOid, result, 0);
     return result;
   };
 
@@ -589,5 +645,6 @@ export function* buildLineageSteps(db, config, options = {}) {
     issueCount,
     rebuilt: shouldRebuild,
     lastSeq: lastProcessedSeq,
+    blobCache: { ...blobCache.stats },
   };
 }
