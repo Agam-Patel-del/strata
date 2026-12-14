@@ -3,11 +3,11 @@
   "scopes": 13,
   "overall": {
     "tp": 120,
-    "fp": 3,
+    "fp": 0,
     "fn": 3,
-    "precision": 0.975609756097561,
+    "precision": 1,
     "recall": 0.975609756097561,
-    "f1": 0.975609756097561
+    "f1": 0.9876543209876543
   },
   "renameMove": {
     "tp": 28,
@@ -52,18 +52,18 @@
     },
     "merged": {
       "tp": 50,
-      "fp": 3,
+      "fp": 0,
       "fn": 0,
-      "precision": 0.9433962264150944,
+      "precision": 1,
       "recall": 1,
-      "f1": 0.970873786407767
+      "f1": 1
     }
   },
-  "typeMismatches": 1,
+  "typeMismatches": 0,
   "identityRecall": {
     "modified": {
       "n": 44,
-      "strata": 0.9545,
+      "strata": 0.9318,
       "gitLogL": 0.8636,
       "gitFollow": 1
     },
@@ -97,12 +97,12 @@
       "name": "express",
       "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
       "tp": 31,
-      "fp": 3,
+      "fp": 0,
       "fn": 3,
       "scopes": 6,
-      "precision": 0.9117647058823529,
+      "precision": 1,
       "recall": 0.9117647058823529,
-      "f1": 0.9117647058823528
+      "f1": 0.9538461538461539
     },
     {
       "name": "ky",

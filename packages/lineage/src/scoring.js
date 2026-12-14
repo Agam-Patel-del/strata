@@ -328,8 +328,10 @@ export function scoreSymbolPair(oldSymbol, newSymbol, weights, options = {}) {
  * 7: a deleted symbol absorbed into a grown symbol need not be smaller than it,
  *    and the grown symbol's own edge is a merge unless it is a rename or move
  *    (in-file and cross-file).
+ * 8: an in-file merge source whose containment ties between targets (small
+ *    symbols saturate at 1.00) goes to the target with the higher pair score.
  */
-export const MATCHER_VERSION = 7;
+export const MATCHER_VERSION = 8;
 
 /**
  * Compute a deterministic hash of all configuration values that affect lineage output.

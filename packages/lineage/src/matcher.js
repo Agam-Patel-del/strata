@@ -1378,7 +1378,7 @@ export function matchCommit(
     }
 
     // 6b. In-file merges: 2+ old symbols -> one new symbol (or deleted old absorbed into grown new)
-    /** @type {Map<number, Array<{ ni: number, score: number, containment: number, jaccard: number }>>} */
+    /** @type {Map<number, Array<{ ni: number, score: number, pairScore: number, containment: number, jaccard: number }>>} */
     const mergeTargetsForOld = new Map();
     for (let oi = 0; oi < ctx.oldSymbols.length; oi += 1) {
       if (ctx.oldMatched[oi]) continue;
@@ -1436,6 +1436,7 @@ export function matchCommit(
         list.push({
           ni,
           score: Math.max(breakdown.score, containment),
+          pairScore: breakdown.score,
           containment,
           jaccard,
         });
@@ -1445,7 +1446,12 @@ export function matchCommit(
     /** @type {Map<number, Array<{ oi: number, score: number, containment: number, jaccard: number }>>} */
     const mergeSourcesByNew = new Map();
     for (const [oi, targets] of mergeTargetsForOld) {
-      targets.sort((a, b) => b.score - a.score || a.ni - b.ni);
+      // A small symbol's containment estimate saturates at 1.00 in every symbol
+      // around it, so a tie is broken by the pair score (body, signature,
+      // position, parent context) before the order of the targets.
+      targets.sort(
+        (a, b) => b.score - a.score || b.pairScore - a.pairScore || a.ni - b.ni,
+      );
       const best = targets[0];
       let list = mergeSourcesByNew.get(best.ni);
       if (!list) {
