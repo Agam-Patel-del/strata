@@ -143,7 +143,7 @@
         "path": "src/http/handler.js",
         "qualifiedName": "handleRequest"
       },
-      "type": "modified"
+      "type": "merged"
     },
     {
       "from": {

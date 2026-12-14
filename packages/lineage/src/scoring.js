@@ -325,8 +325,11 @@ export function scoreSymbolPair(oldSymbol, newSymbol, weights, options = {}) {
  *    renamed (`a.old = a.new = function`).
  * 6: commits skipped by the symbol pass load no cached blobs (identical results
  *    whether history is indexed in one run or several).
+ * 7: a deleted symbol absorbed into a grown symbol need not be smaller than it,
+ *    and the grown symbol's own edge is a merge unless it is a rename or move
+ *    (in-file and cross-file).
  */
-export const MATCHER_VERSION = 6;
+export const MATCHER_VERSION = 7;
 
 /**
  * Compute a deterministic hash of all configuration values that affect lineage output.

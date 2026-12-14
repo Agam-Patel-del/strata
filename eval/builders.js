@@ -938,7 +938,8 @@ export function buildMidAppRepo(repoPath) {
         path: "src/http/handler.js",
         qualifiedName: "handleRequest",
       },
-      type: "modified",
+      // Absorb merge: the caller is one of the merge's sources (LABELING.md).
+      type: "merged",
     },
     {
       from: {

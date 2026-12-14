@@ -1351,16 +1351,22 @@ export function matchCommit(
       for (let ni = 0; ni < ctx.newSymbols.length; ni += 1) {
         const newSym = ctx.newSymbols[ni];
         if (!kindsCompatibleForSplitMerge(oldSym.kind, newSym.kind)) continue;
-        if (newSym.tokenCount <= oldSym.tokenCount) continue;
 
         const existingPrimary = primaryByNew.get(ni);
         /** @type {ActiveSymbol|null} */
         let primaryOld = null;
         if (existingPrimary) {
+          // Absorb: the target must have grown past its predecessor, and the
+          // absorbed code must be new in it (contentMoved below). It need not
+          // outgrow the absorbed symbol: inlining drops the helper's signature
+          // and the call to it.
           primaryOld = ctx.oldSymbols[existingPrimary.match.oi];
           if (primaryOld.tokenCount >= newSym.tokenCount) continue;
           if (isNestedIn(oldSym, primaryOld)) continue;
-        } else if (ctx.newMatched[ni]) {
+        } else if (
+          ctx.newMatched[ni] ||
+          newSym.tokenCount <= oldSym.tokenCount
+        ) {
           continue;
         }
 
@@ -1469,7 +1475,12 @@ export function matchCommit(
           });
         }
       } else {
-        if (existingPrimary.match.tier === 3) {
+        // The target absorbed other symbols: its own edge is a merge too, unless
+        // it records a rename or move, which says more.
+        if (
+          existingPrimary.match.tier === 3 ||
+          existingPrimary.match.type === "modified"
+        ) {
           existingPrimary.match.type = "merged";
           existingPrimary.match.reason = `merged into ${newSym.qualifiedName}; ${existingPrimary.match.reason}`;
         }
@@ -2072,6 +2083,15 @@ export function matchCommit(
           });
         }
       } else {
+        // As for in-file absorbs: the grown target's own edge is a merge too,
+        // unless it records a rename or move.
+        const primary = fileContexts[newItem.fi].primaryMatches.find(
+          (m) => m.ni === newItem.ni,
+        );
+        if (primary && (primary.tier === 3 || primary.type === "modified")) {
+          primary.type = "merged";
+          primary.reason = `merged into ${newItem.sym.qualifiedName}; ${primary.reason}`;
+        }
         for (const extra of sources) {
           crossExtraEdges.push({
             oldFi: extra.fi,

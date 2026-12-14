@@ -2,12 +2,12 @@
   "labeledSymbols": 112,
   "scopes": 13,
   "overall": {
-    "tp": 117,
-    "fp": 5,
-    "fn": 6,
-    "precision": 0.9590163934426229,
-    "recall": 0.9512195121951219,
-    "f1": 0.9551020408163264
+    "tp": 120,
+    "fp": 3,
+    "fn": 3,
+    "precision": 0.975609756097561,
+    "recall": 0.975609756097561,
+    "f1": 0.975609756097561
   },
   "renameMove": {
     "tp": 28,
@@ -20,11 +20,11 @@
   "byType": {
     "modified": {
       "tp": 41,
-      "fp": 2,
+      "fp": 0,
       "fn": 3,
-      "precision": 0.9534883720930233,
+      "precision": 1,
       "recall": 0.9318181818181818,
-      "f1": 0.942528735632184
+      "f1": 0.9647058823529412
     },
     "renamed": {
       "tp": 11,
@@ -51,15 +51,15 @@
       "f1": 1
     },
     "merged": {
-      "tp": 47,
+      "tp": 50,
       "fp": 3,
-      "fn": 3,
-      "precision": 0.94,
-      "recall": 0.94,
-      "f1": 0.94
+      "fn": 0,
+      "precision": 0.9433962264150944,
+      "recall": 1,
+      "f1": 0.970873786407767
     }
   },
-  "typeMismatches": 3,
+  "typeMismatches": 1,
   "identityRecall": {
     "modified": {
       "n": 44,
@@ -87,7 +87,7 @@
     },
     "merged": {
       "n": 50,
-      "strata": 0.98,
+      "strata": 1,
       "gitLogL": 0.04,
       "gitFollow": 0.1
     }
@@ -96,24 +96,24 @@
     {
       "name": "express",
       "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
-      "tp": 30,
-      "fp": 4,
-      "fn": 4,
+      "tp": 31,
+      "fp": 3,
+      "fn": 3,
       "scopes": 6,
-      "precision": 0.8823529411764706,
-      "recall": 0.8823529411764706,
-      "f1": 0.8823529411764706
+      "precision": 0.9117647058823529,
+      "recall": 0.9117647058823529,
+      "f1": 0.9117647058823528
     },
     {
       "name": "ky",
       "sha": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
-      "tp": 40,
-      "fp": 1,
-      "fn": 2,
+      "tp": 42,
+      "fp": 0,
+      "fn": 0,
       "scopes": 5,
-      "precision": 0.975609756097561,
-      "recall": 0.9523809523809523,
-      "f1": 0.963855421686747
+      "precision": 1,
+      "recall": 1,
+      "f1": 1
     },
     {
       "name": "zod",

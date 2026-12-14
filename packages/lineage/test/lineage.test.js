@@ -698,6 +698,74 @@ describe("symbol identity and lineage matching", () => {
   });
 });
 
+describe("absorb merges", () => {
+  it("links a helper inlined into its caller even when the caller ends up smaller than the helper", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-inline-"));
+    const db = openDatabase(":memory:");
+    resources.push({ repo, db });
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write(
+      "merge.js",
+      [
+        "// The options are many, so the helper is larger than the caller it is inlined into.",
+        "function mergeObjects(first = {}, second = {}, { lower = true, keepUndefined = true, sort = false, trim = false, strict = false } = {}) {",
+        "  const result = new Map();",
+        "  for (const [key, value] of [...Object.entries(first), ...Object.entries(second)]) {",
+        "    result.set(key.toLowerCase(), value);",
+        "  }",
+        "  return Object.fromEntries(result);",
+        "}",
+        "",
+        "export function mergeContainers(a, b) {",
+        "  return mergeObjects(toObject(a), toObject(b));",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c1");
+    builder.write(
+      "merge.js",
+      [
+        "export function mergeContainers(a, b) {",
+        "  const first = toObject(a);",
+        "  const second = toObject(b);",
+        "  const result = new Map();",
+        "  for (const [key, value] of [...Object.entries(first), ...Object.entries(second)]) {",
+        "    result.set(key.toLowerCase(), value);",
+        "  }",
+        "  return Object.fromEntries(result);",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    builder.commit("c2 inline mergeObjects");
+
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+
+    const edges =
+      /** @type {Array<{ from_name: string, to_name: string, type: string }>} */ (
+        db
+          .prepare(
+            `
+          SELECT f.qualified_name AS from_name, t.qualified_name AS to_name, e.type
+          FROM lineage_edges e
+          JOIN symbol_versions f ON f.id = e.from_version
+          JOIN symbol_versions t ON t.id = e.to_version
+          WHERE t.commit_seq = 2
+          ORDER BY from_name
+        `,
+          )
+          .all()
+      );
+    expect(edges.map((e) => [e.from_name, e.to_name, e.type])).toEqual([
+      ["mergeContainers", "mergeContainers", "merged"],
+      ["mergeObjects", "mergeContainers", "merged"],
+    ]);
+  });
+});
+
 describe("blob symbol cache", () => {
   /** @param {string} tag */
   const entry = (tag) =>
