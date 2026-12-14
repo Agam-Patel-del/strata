@@ -3,7 +3,7 @@
   "kind": "mid-size JavaScript framework",
   "url": "https://github.com/expressjs/express.git",
   "sha": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
-  "measuredAt": "2026-12-13T17:34:00.627Z",
+  "measuredAt": "2026-12-14T14:34:11.982Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,16 +17,16 @@
   },
   "full": {
     "commits": 3816,
-    "ms": 25925.3,
-    "commitsPerSec": 147.2,
+    "ms": 23073.2,
+    "commitsPerSec": 165.4,
     "stagesMs": {
-      "historyAndSymbols": 17678.6,
-      "lineage": 2483.3,
-      "classify": 234,
-      "cochange": 718.8,
-      "imports": 319.4,
-      "szz": 4197.7,
-      "suspects": 291.7
+      "historyAndSymbols": 15385.3,
+      "lineage": 2393.5,
+      "classify": 251.7,
+      "cochange": 753.5,
+      "imports": 268.4,
+      "szz": 3735.7,
+      "suspects": 283.6
     },
     "blobs": {
       "parsed": 4892,
@@ -44,22 +44,22 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 699
+        "peakRssMb": 723.9
       }
     },
     "szzFixCommits": 577
   },
   "incremental100": {
     "commits": 100,
-    "ms": 1135.1,
+    "ms": 990.2,
     "stagesMs": {
-      "historyAndSymbols": 395.2,
-      "lineage": 110.8,
-      "classify": 57.3,
-      "cochange": 60.6,
-      "imports": 97.7,
-      "szz": 219.8,
-      "suspects": 191.6
+      "historyAndSymbols": 386.2,
+      "lineage": 147.3,
+      "classify": 9.4,
+      "cochange": 61.6,
+      "imports": 15.7,
+      "szz": 182.4,
+      "suspects": 185.5
     },
     "blobs": {
       "parsed": 51,
@@ -77,27 +77,27 @@
         "resizes": 1,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 347.4
+        "peakRssMb": 346.4
       }
     }
   },
-  "peakRssMb": 710.1,
+  "peakRssMb": 724.1,
   "peakRssMbByRun": {
-    "full": 710.1,
-    "incremental": 350.8
+    "full": 724.1,
+    "incremental": 362.7
   },
-  "dbSizeMb": 94.2,
+  "dbSizeMb": 96.4,
   "repoObjectsMb": 10.9,
-  "dbToRepoRatio": 8.67,
+  "dbToRepoRatio": 8.88,
   "counts": {
     "commits": 3916,
     "fileChanges": 9356,
     "blobsCached": 5355,
-    "symbols": 10719,
+    "symbols": 10683,
     "versions": 23701,
-    "lineageEdges": 14270,
+    "lineageEdges": 14301,
     "importEdges": 515,
-    "cochangePairs": 13202,
+    "cochangePairs": 13226,
     "szzLinks": 2998,
     "suspects": 20210,
     "issues": 439
@@ -122,33 +122,33 @@
   "queryMs": {
     "resolve": {
       "p50": 0.05,
-      "p95": 0.102,
-      "max": 0.343
+      "p95": 0.099,
+      "max": 0.26
     },
     "historyPage": {
-      "p50": 0.127,
-      "p95": 0.361,
-      "max": 0.904
+      "p50": 0.136,
+      "p95": 0.3,
+      "max": 0.741
     },
     "historyPageBusiest": {
-      "p50": 0.43,
-      "p95": 2.578,
-      "max": 9.995
+      "p50": 0.301,
+      "p95": 0.743,
+      "max": 1.024
     },
     "cochange": {
-      "p50": 0.112,
-      "p95": 0.196,
-      "max": 0.335
+      "p50": 0.115,
+      "p95": 0.231,
+      "max": 0.363
     },
     "suspects": {
-      "p50": 0.067,
-      "p95": 0.126,
-      "max": 0.337
+      "p50": 0.071,
+      "p95": 0.13,
+      "max": 0.339
     },
     "dependencies": {
       "p50": 0.077,
-      "p95": 0.137,
-      "max": 0.163
+      "p95": 0.151,
+      "max": 0.153
     }
   }
 }

@@ -3,7 +3,7 @@
   "kind": "TypeScript-heavy library",
   "url": "https://github.com/colinhacks/zod.git",
   "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
-  "measuredAt": "2026-12-13T17:34:59.026Z",
+  "measuredAt": "2026-12-14T14:35:11.180Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,16 +17,16 @@
   },
   "full": {
     "commits": 2233,
-    "ms": 52734.1,
-    "commitsPerSec": 42.3,
+    "ms": 53429.9,
+    "commitsPerSec": 41.8,
     "stagesMs": {
-      "historyAndSymbols": 33239.5,
-      "lineage": 6968.3,
-      "classify": 716.6,
-      "cochange": 1372.7,
-      "imports": 384.4,
-      "szz": 9405.8,
-      "suspects": 643.1
+      "historyAndSymbols": 34101.9,
+      "lineage": 7904.2,
+      "classify": 766.4,
+      "cochange": 1227.8,
+      "imports": 365.3,
+      "szz": 8402.5,
+      "suspects": 660.3
     },
     "blobs": {
       "parsed": 4590,
@@ -44,22 +44,22 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 981
+        "peakRssMb": 937.2
       }
     },
     "szzFixCommits": 726
   },
   "incremental100": {
     "commits": 100,
-    "ms": 4885.5,
+    "ms": 5143.1,
     "stagesMs": {
-      "historyAndSymbols": 3187.9,
-      "lineage": 596.3,
-      "classify": 13.4,
-      "cochange": 99.9,
-      "imports": 93.1,
-      "szz": 750.2,
-      "suspects": 142.4
+      "historyAndSymbols": 3372.5,
+      "lineage": 593.7,
+      "classify": 11.9,
+      "cochange": 140.5,
+      "imports": 158.5,
+      "szz": 724.7,
+      "suspects": 138.3
     },
     "blobs": {
       "parsed": 311,
@@ -77,29 +77,29 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 679
+        "peakRssMb": 643.7
       }
     }
   },
-  "peakRssMb": 1071,
+  "peakRssMb": 1106.1,
   "peakRssMbByRun": {
-    "full": 1071,
-    "incremental": 758.6
+    "full": 1106.1,
+    "incremental": 738.8
   },
-  "dbSizeMb": 299.7,
+  "dbSizeMb": 314.6,
   "repoObjectsMb": 27.9,
-  "dbToRepoRatio": 10.75,
+  "dbToRepoRatio": 11.29,
   "counts": {
     "commits": 2333,
     "fileChanges": 9936,
     "blobsCached": 5329,
-    "symbols": 17175,
-    "versions": 58806,
-    "lineageEdges": 43057,
+    "symbols": 17094,
+    "versions": 58808,
+    "lineageEdges": 43133,
     "importEdges": 2709,
-    "cochangePairs": 7469,
+    "cochangePairs": 7472,
     "szzLinks": 4058,
-    "suspects": 28611,
+    "suspects": 28608,
     "issues": 3443
   },
   "issuesByKind": [
@@ -136,34 +136,34 @@
   ],
   "queryMs": {
     "resolve": {
-      "p50": 0.061,
-      "p95": 0.128,
-      "max": 0.218
+      "p50": 0.057,
+      "p95": 0.117,
+      "max": 0.197
     },
     "historyPage": {
-      "p50": 0.205,
-      "p95": 0.318,
-      "max": 1.238
+      "p50": 0.201,
+      "p95": 0.271,
+      "max": 2.352
     },
     "historyPageBusiest": {
-      "p50": 0.426,
-      "p95": 1.062,
-      "max": 10.614
+      "p50": 0.323,
+      "p95": 0.627,
+      "max": 0.849
     },
     "cochange": {
-      "p50": 0.114,
-      "p95": 0.175,
-      "max": 0.293
+      "p50": 0.115,
+      "p95": 0.142,
+      "max": 0.305
     },
     "suspects": {
-      "p50": 0.091,
+      "p50": 0.088,
       "p95": 0.123,
-      "max": 0.238
+      "max": 0.223
     },
     "dependencies": {
-      "p50": 0.195,
-      "p95": 0.31,
-      "max": 3.396
+      "p50": 0.188,
+      "p95": 0.234,
+      "max": 0.416
     }
   }
 }
