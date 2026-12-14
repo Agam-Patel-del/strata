@@ -41,6 +41,46 @@ const LSH_BAND_SLOTS = 8;
  */
 
 /**
+ * The `lineage_state` columns of an active symbol: what a pending write batch
+ * keeps until it is flushed, rather than the whole snapshot (sketch array,
+ * identifier list, aliases).
+ * @typedef {object} StateRow
+ * @property {number} symbolId
+ * @property {number} versionId
+ * @property {string} path
+ * @property {string} qualifiedName
+ * @property {string} kind
+ * @property {number} startLine
+ * @property {number} endLine
+ * @property {string} signatureHash
+ * @property {string} bodyHash
+ * @property {string} normalizedHash
+ * @property {Buffer} encodedSketch
+ * @property {number} tokenCount
+ */
+
+/**
+ * @param {ActiveSymbol} sym
+ * @returns {StateRow}
+ */
+function stateRow(sym) {
+  return {
+    symbolId: sym.symbolId,
+    versionId: sym.versionId,
+    path: sym.path,
+    qualifiedName: sym.qualifiedName,
+    kind: sym.kind,
+    startLine: sym.startLine,
+    endLine: sym.endLine,
+    signatureHash: sym.signatureHash,
+    bodyHash: sym.bodyHash,
+    normalizedHash: sym.normalizedHash,
+    encodedSketch: encodeSketch(sym.sketch),
+    tokenCount: sym.tokenCount,
+  };
+}
+
+/**
  * @typedef {object} CommitInput
  * @property {string} oid
  * @property {number} seq
@@ -70,7 +110,7 @@ const LSH_BAND_SLOTS = 8;
  * @property {Array<{ symbolId: number, lastCommitSeq: number }>} closedSymbols
  * @property {Array<{ id: number, symbolId: number, commitOid: string, commitSeq: number, path: string, qualifiedName: string, kind: string, startLine: number, endLine: number, signatureHash: string, bodyHash: string, normalizedHash: string, bodyNormalizedHash: string|null, exactTokenHash: string|null, alphaHash: string|null }>} newVersions
  * @property {Array<{ fromVersion: number, toVersion: number, type: string, score: number, reason: string }>} newEdges
- * @property {Array<ActiveSymbol & { encodedSketch: Buffer }>} stateUpserts
+ * @property {StateRow[]} stateUpserts
  * @property {number[]} stateDeletes
  * @property {Array<{ commitOid: string, path: string, blobOid: string|null, kind: string, detail: string }>} issues
  */
@@ -793,10 +833,7 @@ export function matchCommit(
               preservedPaths.set(change.path, updatedOld);
               if (oldPath !== change.path) {
                 for (const sym of updatedOld) {
-                  mutations.stateUpserts.push({
-                    ...sym,
-                    encodedSketch: encodeSketch(sym.sketch),
-                  });
+                  mutations.stateUpserts.push(stateRow(sym));
                 }
               }
             }
@@ -2152,10 +2189,7 @@ export function matchCommit(
       nextPathStates.set(ctx.newPath, list);
     }
     list.push(active);
-    mutations.stateUpserts.push({
-      ...active,
-      encodedSketch: encodeSketch(active.sketch),
-    });
+    mutations.stateUpserts.push(stateRow(active));
   };
 
   // 4a. Per-file unchanged and primary matches
@@ -2183,10 +2217,7 @@ export function matchCommit(
         oldSym.startLine !== newSym.startLine ||
         oldSym.endLine !== newSym.endLine
       ) {
-        mutations.stateUpserts.push({
-          ...active,
-          encodedSketch: encodeSketch(active.sketch),
-        });
+        mutations.stateUpserts.push(stateRow(active));
       }
     }
 

@@ -9,7 +9,7 @@ import {
   getSymbolHistory,
   resolveSymbolAtLocation,
 } from "../src/index.js";
-import { BlobSymbolCache } from "../src/builder.js";
+import { BlobSymbolCache, estimateMutationBytes } from "../src/builder.js";
 import {
   FixtureRepoBuilder,
   buildDeleteAndReaddFixture,
@@ -809,6 +809,61 @@ describe("blob symbol cache", () => {
     expect(cache.get("a")).toBeUndefined();
     expect(cache.map.size).toBe(2);
     expect(cache.stats.evictions).toBe(1);
+  });
+
+  it("writes the same lineage whatever the write batch's byte cap, and reports its peak", async () => {
+    /** @type {Array<ReturnType<typeof dumpLineageTables>>} */
+    const dumps = [];
+    /** @type {Array<import("../src/builder.js").LineageResult>} */
+    const results = [];
+    // 1 byte: every commit is written in a batch of its own.
+    for (const writeBatchBytes of [undefined, 1]) {
+      const { repo, db } = setupFixture(
+        "strata-lineage-batch-",
+        buildRenamesAndMovesFixture,
+      );
+      const config = parseConfig({});
+      await indexRepository(db, repo, config);
+      results.push(
+        buildLineage(
+          db,
+          config,
+          writeBatchBytes === undefined ? {} : { writeBatchBytes },
+        ),
+      );
+      dumps.push(dumpLineageTables(db));
+    }
+    expect(dumps[0].versions.length).toBeGreaterThan(0);
+    expect(dumps[1]).toEqual(dumps[0]);
+    // All commits pending at once, versus one commit's rows at most.
+    expect(results[1].writeBatchPeakBytes).toBeGreaterThan(0);
+    expect(results[0].writeBatchPeakBytes).toBeGreaterThan(
+      /** @type {number} */ (results[1].writeBatchPeakBytes),
+    );
+  });
+
+  it("estimates a commit's pending bytes from its rows and strings", () => {
+    const empty = {
+      newSymbols: [],
+      closedSymbols: [],
+      newVersions: [],
+      newEdges: [],
+      stateUpserts: [],
+      stateDeletes: [],
+      issues: [],
+    };
+    expect(estimateMutationBytes(empty)).toBe(0);
+    const edge = { fromVersion: 1, toVersion: 2, type: "modified", score: 1 };
+    const short = estimateMutationBytes({
+      ...empty,
+      newEdges: [{ ...edge, reason: "{}" }],
+    });
+    const long = estimateMutationBytes({
+      ...empty,
+      newEdges: [{ ...edge, reason: "x".repeat(10_002) }],
+    });
+    expect(short).toBe(128 + 2 * ("modified".length + 2));
+    expect(long - short).toBe(2 * 10_000);
   });
 
   it("writes the same lineage with no cache as with the default cache, and reports its use", async () => {

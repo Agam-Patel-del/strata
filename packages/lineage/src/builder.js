@@ -13,6 +13,14 @@ import { computeLineageConfigHash, decodeSketch } from "./scoring.js";
 const COMMIT_CHUNK_SIZE = 500;
 const FILE_CHANGE_CHUNK_SIZE = 500;
 const MAX_BATCH_ROWS = 50_000;
+/**
+ * Estimated bytes of pending mutations before a batch is written, so a batch of
+ * many large rows (long paths and names, evidence JSON) is bounded too. See
+ * `estimateMutationBytes`.
+ */
+const MAX_BATCH_BYTES = 32 * 1_048_576;
+/** Fixed cost per pending row: the object, its numbers and small strings. */
+const ROW_OVERHEAD_BYTES = 128;
 const BLOB_CACHE_MAX_ENTRIES = 1_000;
 /**
  * Byte budget of the blob symbol cache, counted as decompressed symbol JSON. Parsed,
@@ -165,6 +173,51 @@ function loadCheckpointedState(db) {
 }
 
 /**
+ * Upper-bound estimate of the memory a commit's mutations hold until written:
+ * a fixed cost per row plus its variable strings and buffers (a string counted
+ * at two bytes a character; most are one-byte strings shared with the snapshot).
+ * @param {import("./matcher.js").CommitMutations} m
+ */
+export function estimateMutationBytes(m) {
+  let bytes =
+    ROW_OVERHEAD_BYTES *
+    (m.newSymbols.length +
+      m.closedSymbols.length +
+      m.newVersions.length +
+      m.newEdges.length +
+      m.stateUpserts.length +
+      m.stateDeletes.length +
+      m.issues.length);
+  let chars = 0;
+  for (const v of m.newVersions) {
+    chars +=
+      v.commitOid.length +
+      v.path.length +
+      v.qualifiedName.length +
+      v.signatureHash.length +
+      v.bodyHash.length +
+      v.normalizedHash.length +
+      (v.bodyNormalizedHash?.length ?? 0) +
+      (v.exactTokenHash?.length ?? 0) +
+      (v.alphaHash?.length ?? 0);
+  }
+  for (const e of m.newEdges) chars += e.type.length + e.reason.length;
+  for (const u of m.stateUpserts) {
+    chars +=
+      u.path.length +
+      u.qualifiedName.length +
+      u.signatureHash.length +
+      u.bodyHash.length +
+      u.normalizedHash.length;
+    bytes += u.encodedSketch.length;
+  }
+  for (const i of m.issues) {
+    chars += i.commitOid.length + i.path.length + i.detail.length;
+  }
+  return bytes + 2 * chars;
+}
+
+/**
  * Count active symbols across all paths in `currentState`.
  * @param {Map<string, import("./scoring.js").ActiveSymbol[]>} state
  * @returns {number}
@@ -187,14 +240,14 @@ function resetLineageTables(db) {
 }
 
 /**
- * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number, blobCache: BlobCacheStats|null }} LineageResult
+ * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number, blobCache: BlobCacheStats|null, writeBatchPeakBytes: number|null }} LineageResult
  */
 
 /**
  * Build or incrementally resume symbol identity and lineage edges across indexed commits.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number }} [options]
  * @returns {LineageResult}
  */
 export function buildLineage(db, config, options = {}) {
@@ -207,7 +260,7 @@ export function buildLineage(db, config, options = {}) {
  * is the checkpoint), emits heartbeats and checks memory.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
  * @returns {Promise<LineageResult & { interrupted: boolean }>}
  */
 export async function buildLineageAsync(db, config, options = {}) {
@@ -232,6 +285,7 @@ export async function buildLineageAsync(db, config, options = {}) {
       rebuilt: false,
       lastSeq,
       blobCache: null,
+      writeBatchPeakBytes: null,
       interrupted: true,
     };
   }
@@ -242,7 +296,7 @@ export async function buildLineageAsync(db, config, options = {}) {
  * The lineage pass as a generator that yields after each commit chunk.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number }} [options]
  * @returns {Generator<void, LineageResult, void>}
  */
 export function* buildLineageSteps(db, config, options = {}) {
@@ -449,12 +503,15 @@ export function* buildLineageSteps(db, config, options = {}) {
   /** @type {Array<{ seq: number, mutations: import("./matcher.js").CommitMutations }>} */
   let pendingBatch = [];
   let pendingRowCount = 0;
+  let pendingBytes = 0;
+  let peakPendingBytes = 0;
 
   const flushBatch = () => {
     if (pendingBatch.length === 0) return;
     const batch = pendingBatch;
     pendingBatch = [];
     pendingRowCount = 0;
+    pendingBytes = 0;
 
     db.transaction(() => {
       let maxSeqInBatch = lastProcessedSeq;
@@ -606,10 +663,13 @@ export function* buildLineageSteps(db, config, options = {}) {
         mutations.closedSymbols.length +
         mutations.stateUpserts.length +
         mutations.stateDeletes.length;
+      pendingBytes += estimateMutationBytes(mutations);
+      if (pendingBytes > peakPendingBytes) peakPendingBytes = pendingBytes;
 
       if (
         pendingBatch.length >= config.pipeline.batchCommits ||
-        pendingRowCount >= MAX_BATCH_ROWS
+        pendingRowCount >= MAX_BATCH_ROWS ||
+        pendingBytes >= (options.writeBatchBytes ?? MAX_BATCH_BYTES)
       ) {
         flushBatch();
       }
@@ -646,5 +706,7 @@ export function* buildLineageSteps(db, config, options = {}) {
     rebuilt: shouldRebuild,
     lastSeq: lastProcessedSeq,
     blobCache: { ...blobCache.stats },
+    // Estimated bytes (see estimateMutationBytes); MAX_BATCH_BYTES bounds it.
+    writeBatchPeakBytes: peakPendingBytes,
   };
 }
