@@ -709,9 +709,12 @@ export function matchCommit(
     issues: [],
   };
 
-  // Commits skipped by the symbol pass (e.g. over the file cap) go through the
-  // normal matcher: files whose blobs are cached from other commits get real
-  // lineage; the rest keep their prior state and are recorded as stale.
+  // Commits skipped by the symbol pass (e.g. over the file cap) load no blobs: their
+  // files keep their prior state, recorded as stale, and the change shows at each
+  // file's next parsed commit. Using whatever blob happens to be cached would make
+  // lineage depend on later commits (a blob is cached once a later diff parses it),
+  // so one full run and full-plus-incremental runs would disagree. Deletes and
+  // renames still apply.
   const skippedCommit = commit.skippedReason !== null;
 
   /**
@@ -765,7 +768,10 @@ export function matchCommit(
         languageForPath(change.path) !== null &&
         !isExcluded(change.path, config.exclude);
       if (supported) {
-        const blobResult = loadBlob(change.newBlob, change.path);
+        /** @type {BlobLoadResult} */
+        const blobResult = skippedCommit
+          ? { status: "missing", symbols: [], skipKind: null }
+          : loadBlob(change.newBlob, change.path);
         const shouldPreserve =
           blobResult.status === "failed" ||
           blobResult.status === "missing" ||

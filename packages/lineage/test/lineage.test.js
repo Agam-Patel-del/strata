@@ -533,11 +533,11 @@ describe("symbol identity and lineage matching", () => {
           )
           .all()
       );
-    // c2's a.js blob is cached (it is c3's old blob), so the change made in the
-    // skipped commit is matched normally instead of being credited to c3.
-    expect(versions.map((v) => v.commit_seq)).toEqual([1, 2, 3]);
+    // c2 was not parsed, so its change to a.js is credited to c3, the next parsed
+    // commit, even though c3's diff caches c2's blob.
+    expect(versions.map((v) => v.commit_seq)).toEqual([1, 3]);
     expect(new Set(versions.map((v) => v.symbol_id)).size).toBe(1);
-    // b.js and c.js were never parsed: recorded as stale, not silently empty.
+    // Every file of the skipped commit is recorded as stale, not silently empty.
     const stale = /** @type {Array<{ path: string }>} */ (
       db
         .prepare(
@@ -545,7 +545,49 @@ describe("symbol identity and lineage matching", () => {
         )
         .all()
     );
-    expect(stale.map((r) => r.path)).toEqual(["b.js", "c.js"]);
+    expect(stale.map((r) => r.path)).toEqual(["a.js", "b.js", "c.js"]);
+  });
+
+  it("writes the same lineage across a skipped commit in one run or two", async () => {
+    const config = parseConfig({ limits: { maxFilesPerCommitForSymbols: 2 } });
+    /** @param {FixtureRepoBuilder} builder */
+    const firstPart = (builder) => {
+      builder.write("a.js", "export function keepAlive() { return 1; }\n");
+      builder.commit("c1");
+      builder.write("a.js", "export function keepAlive() { return 2; }\n");
+      builder.write("b.js", "export function b() { return 1; }\n");
+      builder.write("c.js", "export function c() { return 1; }\n");
+      builder.commit("c2 mass commit");
+    };
+    /** @param {FixtureRepoBuilder} builder */
+    const secondPart = (builder) => {
+      // c3 changes every file again: its diff parses (caches) c2's blobs.
+      builder.write("a.js", "export function keepAlive() { return 3; }\n");
+      builder.write("b.js", "export function b() { return 2; }\n");
+      builder.commit("c3");
+      builder.write("c.js", "export function c() { return 2; }\n");
+      builder.commit("c4");
+    };
+
+    /** @type {Array<ReturnType<typeof dumpLineageTables>>} */
+    const dumps = [];
+    for (const split of [false, true]) {
+      const repo = mkdtempSync(join(tmpdir(), "strata-lineage-skip-split-"));
+      const db = openDatabase(":memory:");
+      resources.push({ repo, db });
+      const builder = new FixtureRepoBuilder(repo);
+      firstPart(builder);
+      if (split) {
+        await indexRepository(db, repo, config);
+        buildLineage(db, config);
+      }
+      secondPart(builder);
+      await indexRepository(db, repo, config);
+      buildLineage(db, config);
+      dumps.push(dumpLineageTables(db));
+    }
+    expect(dumps[0].versions.length).toBeGreaterThan(0);
+    expect(dumps[1]).toEqual(dumps[0]);
   });
 
   it("detects absorb merges and exercises LSH candidate bucketing on large files", async () => {

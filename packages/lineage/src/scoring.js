@@ -323,8 +323,10 @@ export function scoreSymbolPair(oldSymbol, newSymbol, weights, options = {}) {
  *    a cross-file merge of all of them.
  * 5: a new symbol whose aliases include an unmatched old name is that symbol
  *    renamed (`a.old = a.new = function`).
+ * 6: commits skipped by the symbol pass load no cached blobs (identical results
+ *    whether history is indexed in one run or several).
  */
-export const MATCHER_VERSION = 5;
+export const MATCHER_VERSION = 6;
 
 /**
  * Compute a deterministic hash of all configuration values that affect lineage output.
