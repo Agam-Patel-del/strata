@@ -583,6 +583,76 @@ describe("analysis pipeline integration", () => {
     }
   });
 
+  it("parses a commit over the blame limit but does not blame it", async () => {
+    const repoDir = makeTempRepo();
+    const t0 = 1_700_300_000;
+    const others = (/** @type {number} */ v) => ({
+      "src/b.js": `export const b = ${v};\n`,
+      "src/c.js": `export const c = ${v};\n`,
+      "src/d.js": `export const d = ${v};\n`,
+    });
+    commitFiles(
+      repoDir,
+      {
+        "src/a.js": "export function alpha(x) {\n  return x + 1;\n}\n",
+        ...others(1),
+      },
+      "initial",
+      t0,
+    );
+    // Four files: over a blame limit of 3, under the symbol limit.
+    commitFiles(
+      repoDir,
+      {
+        "src/a.js": "export function alpha(x) {\n  return x - 1;\n}\n",
+        ...others(2),
+      },
+      "codemod across the tree",
+      t0 + 100,
+    );
+    const codemodSeq = 2;
+    commitFiles(
+      repoDir,
+      { "src/a.js": "export function alpha(x) {\n  return x + 1;\n}\n" },
+      "fix: alpha regression",
+      t0 + 200,
+    );
+
+    /** @param {number} blameLimit */
+    const blamedAt = async (blameLimit) => {
+      const config = parseConfig({
+        limits: { maxFilesPerCommitForBlame: blameLimit },
+      });
+      const db = openDatabase(":memory:");
+      try {
+        await indexRepository(db, repoDir, config);
+        buildLineage(db, config);
+        await analyzeRepository(db, repoDir, config);
+        const parsedVersions = /** @type {{ n: number }} */ (
+          db
+            .prepare(
+              "SELECT COUNT(*) AS n FROM symbol_versions WHERE commit_seq = ?",
+            )
+            .get(codemodSeq)
+        ).n;
+        const suspects = /** @type {Array<{ s: number }>} */ (
+          db
+            .prepare("SELECT DISTINCT suspect_commit_seq AS s FROM szz_links")
+            .all()
+        ).map((r) => r.s);
+        return { parsedVersions, suspects };
+      } finally {
+        db.close();
+      }
+    };
+
+    const limited = await blamedAt(3);
+    expect(limited.parsedVersions).toBeGreaterThan(0);
+    expect(limited.suspects).not.toContain(codemodSeq);
+    const unlimited = await blamedAt(10);
+    expect(unlimited.suspects).toContain(codemodSeq);
+  });
+
   it("blames several hunks of one file in one call and links each to its own suspect", async () => {
     const repoDir = makeTempRepo();
     const baseTime = 1_700_200_000;

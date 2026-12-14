@@ -71,6 +71,8 @@ function symbolCheckpointKey(config) {
     maxBlobBytes: config.limits.maxBlobBytes,
     parseTimeoutMs: config.limits.parseTimeoutMs,
     parseWorkerHeapMb: config.limits.parseWorkerHeapMb,
+    // Which commits are parsed: a new cap rescans history (cached blobs are reused).
+    maxFilesPerCommitForSymbols: config.limits.maxFilesPerCommitForSymbols,
   });
 }
 

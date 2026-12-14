@@ -412,8 +412,49 @@ export function historyConfigFingerprint(config) {
     mode: config.history.mode,
     since: config.history.since,
     renameThreshold: config.history.renameThreshold,
-    maxFilesPerCommitForSymbols: config.limits.maxFilesPerCommitForSymbols,
   };
+}
+
+/**
+ * Mark commits over `limits.maxFilesPerCommitForSymbols` as skipped, and only
+ * those. Whether a commit is skipped follows from its stored file count, so a
+ * changed cap is applied in place instead of requiring `--reindex`: the symbol
+ * pass then rescans (the cap is part of its checkpoint key; parsed blobs are
+ * cached) and lineage rebuilds (part of its config hash). One transaction of
+ * set-based updates over `commits`; a no-op when the cap is unchanged.
+ * @param {import("better-sqlite3").Database} db
+ * @param {import("../config/index.js").StrataConfig} config
+ */
+function applySymbolFileCap(db, config) {
+  const cap = config.limits.maxFilesPerCommitForSymbols;
+  const stored = /** @type {{ value: string }|undefined} */ (
+    db.prepare("SELECT value FROM meta WHERE key = 'symbols_file_cap'").get()
+  );
+  if (stored && Number(stored.value) === cap) return;
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE commits SET skipped_reason = NULL
+       WHERE skipped_reason = 'too_many_files' AND file_count <= ?`,
+    ).run(cap);
+    db.prepare(
+      `UPDATE commits SET skipped_reason = 'too_many_files'
+       WHERE skipped_reason IS NULL AND file_count > ?`,
+    ).run(cap);
+    db.prepare(
+      "DELETE FROM index_issues WHERE stage = 'git-history' AND kind = 'too_many_files'",
+    ).run();
+    db.prepare(
+      `INSERT INTO index_issues (commit_oid, stage, kind, detail)
+       SELECT oid, 'git-history', 'too_many_files',
+              'Skipped symbol indexing: ' || file_count || ' files exceeds configured limit ' || ?
+       FROM commits WHERE skipped_reason = 'too_many_files'`,
+      // As text: a bound JS number is a REAL, which would read "300.0".
+    ).run(String(cap));
+    db.prepare(
+      `INSERT INTO meta (key, value) VALUES ('symbols_file_cap', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(String(cap));
+  })();
 }
 
 /**
@@ -499,6 +540,7 @@ export async function indexRepository(db, repoPath, config, options = {}) {
 
   if (options.reindex) resetHistoryIndex(db);
   checkHistoryConfig(db, config);
+  applySymbolFileCap(db, config);
 
   const lastRow = /** @type {{ value: string | null }|undefined} */ (
     db.prepare("SELECT value FROM meta WHERE key = 'last_indexed_oid'").get()

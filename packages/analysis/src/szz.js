@@ -30,6 +30,7 @@ function computeSzzConfigHash(config) {
         //    as a refactor.
         blameVersion: 5,
         historyMode: config.history.mode,
+        maxFilesPerCommitForBlame: config.limits.maxFilesPerCommitForBlame,
       }),
     )
     .digest("hex");
@@ -417,7 +418,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
   const firstParentOnly = config.history.mode === "first-parent";
 
   const selectCommits = db.prepare(`
-    SELECT oid, seq, message, skipped_reason
+    SELECT oid, seq, message, file_count, skipped_reason
     FROM commits
     WHERE seq > ? AND (? IS NULL OR seq <= ?)
     ORDER BY seq ASC
@@ -782,7 +783,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
               }
               if (
                 suspectCommit.file_count >
-                config.limits.maxFilesPerCommitForSymbols
+                config.limits.maxFilesPerCommitForBlame
               ) {
                 dropped.over_file_cap = (dropped.over_file_cap ?? 0) + 1;
                 continue;
@@ -1038,7 +1039,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
    * @param {number} afterSeq
    */
   const startChunk = (afterSeq) => {
-    /** @type {Array<{ oid: string, seq: number, message: string|null, skipped_reason: string|null }>} */
+    /** @type {Array<{ oid: string, seq: number, message: string|null, file_count: number, skipped_reason: string|null }>} */
     const chunk = [];
     /** @type {Map<string, ReturnType<typeof analyzeFix>>} */
     const scheduled = new Map();
@@ -1063,6 +1064,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
       chunk.push(commit);
       if (
         commit.skipped_reason === null &&
+        commit.file_count <= config.limits.maxFilesPerCommitForBlame &&
         isBugFixCommit(commit.message, config.analysis.bugFixKeywords)
       ) {
         fixCommitsScanned += 1;

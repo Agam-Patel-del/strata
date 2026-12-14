@@ -140,6 +140,70 @@ describe("Git history extraction", () => {
     expect(issue).toMatchObject({ kind: "too_many_files" });
   });
 
+  it("applies a changed file limit in place, without reindexing", async () => {
+    const repo = createRepo();
+    const db = openDatabase(":memory:");
+    openResources.push({ repo, db });
+
+    for (let index = 0; index < 4; index += 1) {
+      writeFileSync(
+        join(repo, `file-${index}.js`),
+        `export function f${index}() { return ${index}; }\n`,
+      );
+    }
+    commitAll(repo, "many files");
+
+    /** @param {number} cap */
+    const indexWithCap = (cap) =>
+      indexRepository(
+        db,
+        repo,
+        parseConfig({ limits: { maxFilesPerCommitForSymbols: cap } }),
+      );
+    const state = () => ({
+      commit: db.prepare("SELECT skipped_reason FROM commits").get(),
+      issues: db
+        .prepare(
+          "SELECT detail FROM index_issues WHERE stage = 'git-history' AND kind = 'too_many_files'",
+        )
+        .all(),
+      parsed: /** @type {{ n: number }} */ (
+        db.prepare("SELECT COUNT(*) AS n FROM blob_symbols").get()
+      ).n,
+    });
+
+    await indexWithCap(2);
+    expect(state()).toEqual({
+      commit: { skipped_reason: "too_many_files" },
+      issues: [
+        {
+          detail: "Skipped symbol indexing: 4 files exceeds configured limit 2",
+        },
+      ],
+      parsed: 0,
+    });
+
+    // Raising the limit parses the commit; no --reindex is needed.
+    await indexWithCap(10);
+    expect(state()).toEqual({
+      commit: { skipped_reason: null },
+      issues: [],
+      parsed: 4,
+    });
+
+    // Lowering it again skips the commit again (its parsed blobs stay cached).
+    await indexWithCap(3);
+    expect(state()).toEqual({
+      commit: { skipped_reason: "too_many_files" },
+      issues: [
+        {
+          detail: "Skipped symbol indexing: 4 files exceeds configured limit 3",
+        },
+      ],
+      parsed: 4,
+    });
+  });
+
   it("requires reindexing when history is rewritten", async () => {
     const repo = createRepo();
     const db = openDatabase(":memory:");

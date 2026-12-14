@@ -16,7 +16,14 @@ export const configSchema = z
     limits: z
       .object({
         maxBlobBytes: positiveInteger.default(1_048_576),
-        maxFilesPerCommitForSymbols: positiveInteger.default(300),
+        // Commits over this many files are not parsed (`too_many_files`): their
+        // files keep their prior symbols until next changed. It guards against
+        // vendoring-scale commits; the parse pass streams, so large codemods and
+        // imports below it are parsed like any commit.
+        maxFilesPerCommitForSymbols: positiveInteger.default(5_000),
+        // SZZ neither blames nor scans as a fix a commit over this many files:
+        // codemods and mass reformatting are not plausible bug introducers.
+        maxFilesPerCommitForBlame: positiveInteger.default(300),
         maxFilesPerCommitForCochange: positiveInteger.default(30),
         parseTimeoutMs: positiveInteger.default(5_000),
         // V8 heap cap per parse worker. A blob that exceeds it kills only that worker
