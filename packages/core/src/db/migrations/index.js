@@ -9,6 +9,7 @@ import { up as importGraph } from "./006-import-graph.js";
 import { up as issueIndexes } from "./007-issue-indexes.js";
 import { up as bodyNormalizedHash } from "./008-body-normalized-hash.js";
 import { up as identifierHashes } from "./009-identifier-hashes.js";
+import { up as symbolsClosedIndex } from "./010-symbols-closed-index.js";
 
 /**
  * @typedef {{ version: number, name: string, up: (db: import("better-sqlite3").Database) => void }} Migration
@@ -25,4 +26,5 @@ export const migrations = [
   { version: 7, name: "issue-indexes", up: issueIndexes },
   { version: 8, name: "body-normalized-hash", up: bodyNormalizedHash },
   { version: 9, name: "identifier-hashes", up: identifierHashes },
+  { version: 10, name: "symbols-closed-index", up: symbolsClosedIndex },
 ];

@@ -42,6 +42,7 @@ describe("foundation", () => {
         { version: 7, name: "issue-indexes" },
         { version: 8, name: "body-normalized-hash" },
         { version: 9, name: "identifier-hashes" },
+        { version: 10, name: "symbols-closed-index" },
       ]);
       expect(tables).toContain("commits");
       expect(tables).toContain("symbol_versions");
@@ -55,7 +56,7 @@ describe("foundation", () => {
       const migrationCount = /** @type {{ count: number }} */ (
         db.prepare("SELECT COUNT(*) AS count FROM schema_migrations").get()
       ).count;
-      expect(migrationCount).toBe(9);
+      expect(migrationCount).toBe(10);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     } finally {
       db.close();

@@ -3,6 +3,8 @@
 import { posix } from "node:path";
 import { gunzipSync } from "node:zlib";
 import {
+  collectWithBudget,
+  createQueryBudget,
   EXTRACTOR_VERSION,
   isExcluded,
   languageForPath,
@@ -274,14 +276,16 @@ export function* buildImportGraphSteps(db, config, options = {}) {
  * `(from_path, to_path)`.
  * @param {import("better-sqlite3").Database} db
  * @param {number} seq
- * @param {{ after?: { from: string, to: string }|null, limit?: number, includeUnresolved?: boolean }} [options]
+ * @param {{ after?: { from: string, to: string }|null, limit?: number, includeUnresolved?: boolean, budget?: ReturnType<typeof createQueryBudget> }} [options]
+ *   stops at the budget (`budget.exceeded` is then true) with the rows read so far;
+ *   the scan follows the primary key, so each step is short
  */
 export function importEdgesAtSeq(db, seq, options = {}) {
   const limit = Math.max(1, Math.min(options.limit ?? 100, 1000));
   const after = options.after ?? null;
-  return /** @type {Array<{ from_path: string, to_path: string, resolved: number, added_seq: number }>} */ (
-    db
-      .prepare(
+  return /** @type {{ rows: Array<{ from_path: string, to_path: string, resolved: number, added_seq: number }>, partial: boolean }} */ (
+    collectWithBudget(
+      db.prepare(
         `
         SELECT from_path, to_path, resolved, added_seq
         FROM import_edges
@@ -291,14 +295,16 @@ export function importEdgesAtSeq(db, seq, options = {}) {
         ORDER BY from_path ASC, to_path ASC
         LIMIT ?
       `,
-      )
-      .all(
+      ),
+      [
         seq,
         seq,
         options.includeUnresolved ? 1 : 0,
         after?.from ?? "",
         after?.to ?? "",
         limit,
-      )
-  );
+      ],
+      { maxRows: limit, budget: options.budget ?? createQueryBudget(Infinity) },
+    )
+  ).rows;
 }

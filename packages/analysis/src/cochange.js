@@ -1,7 +1,11 @@
 // @ts-check
 
 import { createHash } from "node:crypto";
-import { runStepsSync } from "@strata/core";
+import {
+  collectWithBudget,
+  createQueryBudget,
+  runStepsSync,
+} from "@strata/core";
 
 const COMMIT_CHUNK_SIZE = 500;
 const MAX_PAIR_BUFFER = 20_000;
@@ -488,15 +492,16 @@ function log2Add(x, y) {
  * Query co-change partners for a symbol with confidence and weight.
  * @param {import("better-sqlite3").Database} db
  * @param {number} symbolId
- * @param {{ limit?: number }} [options]
+ * @param {{ limit?: number, budget?: ReturnType<typeof createQueryBudget> }} [options] stops at
+ *   the budget (`budget.exceeded` is then true) with the rows read so far
  * @returns {Array<{ symbolId: number, path: string|null, qualifiedName: string|null, kind: string|null, support: number, confidence: number, reverseConfidence: number, weight: number }>}
  */
 export function getCochangeForSymbol(db, symbolId, options = {}) {
   const limit = Math.min(options.limit ?? 50, 200);
   const rows =
-    /** @type {Array<{ partner_id: number, support: number, confidence: number, reverse_confidence: number, weight: number, path: string|null, qualified_name: string|null, kind: string|null }>} */ (
-      db
-        .prepare(
+    /** @type {{ rows: Array<{ partner_id: number, support: number, confidence: number, reverse_confidence: number, weight: number, path: string|null, qualified_name: string|null, kind: string|null }>, partial: boolean }} */ (
+      collectWithBudget(
+        db.prepare(
           `
           SELECT partner_id, support, confidence, reverse_confidence, weight,
                  COALESCE(ls.path, latest.path) AS path,
@@ -521,9 +526,14 @@ export function getCochangeForSymbol(db, symbolId, options = {}) {
           ORDER BY weight DESC, support DESC, partner_id ASC
           LIMIT ?
         `,
-        )
-        .all(symbolId, symbolId, limit)
-    );
+        ),
+        [symbolId, symbolId, limit],
+        {
+          maxRows: limit,
+          budget: options.budget ?? createQueryBudget(Infinity),
+        },
+      )
+    ).rows;
 
   return rows.map((row) => ({
     symbolId: row.partner_id,

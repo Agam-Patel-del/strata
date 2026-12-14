@@ -188,48 +188,39 @@ function readSymbolSliceFromGit(
 }
 
 /**
- * Send a JSON response enforcing a hard byte cap; trims `listKey` if needed and sets `partial: true`.
+ * Send a JSON response enforcing a hard byte cap: when the payload is too large,
+ * keeps the longest prefix of `listKey` that fits (found by binary search, so
+ * O(log n) serializations) and sets `partial: true, truncated: true`.
  * @param {import("express").Response} res
  * @param {Record<string, unknown>} payload
  * @param {string|null} listKey
  * @param {number} maxBytes
  */
 function sendBoundedJson(res, payload, listKey, maxBytes) {
-  let json = JSON.stringify(payload);
-  if (Buffer.byteLength(json, "utf8") <= maxBytes || !listKey) {
+  const json = JSON.stringify(payload);
+  const arr = listKey ? payload[listKey] : null;
+  if (Buffer.byteLength(json, "utf8") <= maxBytes || !Array.isArray(arr)) {
     res.type("application/json").send(json);
     return;
   }
 
-  const arr = payload[listKey];
-  if (!Array.isArray(arr)) {
-    res.type("application/json").send(json);
-    return;
+  /** @param {number} n */
+  const withPrefix = (n) =>
+    JSON.stringify({
+      ...payload,
+      [/** @type {string} */ (listKey)]: arr.slice(0, n),
+      partial: true,
+      truncated: true,
+    });
+  // Largest n in [0, arr.length) whose response fits; 0 if none does.
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (Buffer.byteLength(withPrefix(mid), "utf8") <= maxBytes) lo = mid;
+    else hi = mid - 1;
   }
-
-  const trimmed = [...arr];
-  while (
-    trimmed.length > 0 &&
-    Buffer.byteLength(
-      JSON.stringify({
-        ...payload,
-        [listKey]: trimmed,
-        partial: true,
-        truncated: true,
-      }),
-      "utf8",
-    ) > maxBytes
-  ) {
-    trimmed.pop();
-  }
-
-  json = JSON.stringify({
-    ...payload,
-    [listKey]: trimmed,
-    partial: true,
-    truncated: true,
-  });
-  res.type("application/json").send(json);
+  res.type("application/json").send(withPrefix(lo));
 }
 
 /**
@@ -248,7 +239,6 @@ export function createApp(options) {
 
   // GET /api/status
   app.get("/api/status", (_req, res) => {
-    const start = Date.now();
     const status = getIndexStatus(db);
     const issuesByStage = db
       .prepare(
@@ -262,7 +252,7 @@ export function createApp(options) {
       )
       .all();
 
-    const partial = Date.now() - start > queryBudgetMs || status.issueCount > 0;
+    const partial = status.issueCount > 0;
     sendBoundedJson(
       res,
       {
@@ -277,7 +267,6 @@ export function createApp(options) {
 
   // GET /api/symbols?q=&cursor=&limit=
   app.get("/api/symbols", (req, res) => {
-    const start = Date.now();
     const parsed = symbolsListQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       res.status(400).json({
@@ -343,7 +332,7 @@ export function createApp(options) {
         ? encodeKeysetCursor([last.path, last.startLine, last.symbolId])
         : (cursor ?? "0")
       : null;
-    const partial = scan.partial || Date.now() - start > queryBudgetMs;
+    const partial = scan.partial;
 
     sendBoundedJson(
       res,
@@ -361,7 +350,6 @@ export function createApp(options) {
 
   // GET /api/files?q=&cursor=&limit=
   app.get("/api/files", (req, res) => {
-    const start = Date.now();
     const parsed = symbolsListQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       res.status(400).json({
@@ -412,7 +400,7 @@ export function createApp(options) {
         ? encodeKeysetCursor([lastFile.path])
         : (cursor ?? "0")
       : null;
-    const partial = scan.partial || Date.now() - start > queryBudgetMs;
+    const partial = scan.partial;
 
     sendBoundedJson(
       res,
@@ -446,6 +434,7 @@ export function createApp(options) {
       ? await readSymbolSliceFromGit(repoPath, targetOid, filePath, 1, 50_000)
       : null;
 
+    const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
     // At an explicit commit, ranges must match that commit's file content, not HEAD.
     const atCommit = commit ? getSymbolsAtCommit(db, filePath, commit) : null;
     if (commit && !atCommit) {
@@ -461,18 +450,20 @@ export function createApp(options) {
           endLine: sym.endLine,
           positionSource: sym.positionSource,
         }))
-      : /** @type {Array<{ symbol_id: number, qualified_name: string, kind: string, start_line: number, end_line: number }>} */ (
-          db
-            .prepare(
+      : /** @type {{ rows: Array<{ symbol_id: number, qualified_name: string, kind: string, start_line: number, end_line: number }>, partial: boolean }} */ (
+          collectWithBudget(
+            db.prepare(
               `
             SELECT symbol_id, qualified_name, kind, start_line, end_line
             FROM lineage_state
             WHERE path = ?
             ORDER BY start_line ASC, symbol_id ASC
           `,
-            )
-            .all(filePath)
-        ).map((r) => ({
+            ),
+            [filePath],
+            { maxRows: Number.MAX_SAFE_INTEGER, budget },
+          )
+        ).rows.map((r) => ({
           symbolId: r.symbol_id,
           qualifiedName: r.qualified_name,
           kind: r.kind,
@@ -481,12 +472,13 @@ export function createApp(options) {
           positionSource: "state",
         }));
 
-    if (content === null && symbols.length === 0) {
+    // An empty answer is "not found" only if the lookup was not cut short.
+    if (content === null && symbols.length === 0 && !budget.exceeded) {
       res.status(404).json({ error: `File ${filePath} not found in index` });
       return;
     }
 
-    const partial = Date.now() - start > queryBudgetMs;
+    const partial = budget.exceeded;
     sendBoundedJson(
       res,
       {
@@ -496,14 +488,13 @@ export function createApp(options) {
         symbols,
         partial,
       },
-      null,
+      "symbols",
       maxResponseBytes,
     );
   });
 
   // GET /api/symbol?path=&line=&commit=
   app.get("/api/symbol", (req, res) => {
-    const start = Date.now();
     const parsed = resolveSymbolQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       res.status(400).json({
@@ -523,7 +514,8 @@ export function createApp(options) {
       return;
     }
 
-    const partial = Date.now() - start > queryBudgetMs;
+    // One indexed lookup: the answer is complete.
+    const partial = false;
     sendBoundedJson(
       res,
       {
@@ -538,7 +530,6 @@ export function createApp(options) {
 
   // GET /api/symbol/:id/history?cursor=&limit=
   app.get("/api/symbol/:id/history", (req, res) => {
-    const start = Date.now();
     const idParsed = symbolIdSchema.safeParse(req.params.id);
     const pageParsed = historyQuerySchema.safeParse(req.query);
     if (!idParsed.success || !pageParsed.success) {
@@ -569,8 +560,7 @@ export function createApp(options) {
     const issueCount = issues.count;
 
     const refactors = getRefactorAttribution(db, symbolId, { limit: 10 });
-    const partial =
-      page.partial || Date.now() - start > queryBudgetMs || issueCount > 0;
+    const partial = page.partial || issueCount > 0;
 
     sendBoundedJson(
       res,
@@ -619,13 +609,16 @@ export function createApp(options) {
     }
 
     const { cursor, limit } = pageParsed.data;
+    const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
     const allPartners = getCochangeForSymbol(db, symbolId, {
       limit: MAX_LIMIT,
+      budget,
     });
     const slice = allPartners.slice(cursor, cursor + limit);
     const hasMore = cursor + slice.length < allPartners.length;
     const nextCursor = hasMore ? String(cursor + slice.length) : null;
-    const partial = Date.now() - start > queryBudgetMs;
+    // True only when the budget stopped the scan: the list may then be incomplete.
+    const partial = budget.exceeded;
 
     sendBoundedJson(
       res,
@@ -669,14 +662,16 @@ export function createApp(options) {
     }
 
     const { cursor, limit, since } = queryParsed.data;
+    const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
     const result = getSuspectsForSymbol(db, symbolId, {
       sinceOid: since,
       limit: 100,
+      budget,
     });
     const slice = result.suspects.slice(cursor, cursor + limit);
     const hasMore = cursor + slice.length < result.suspects.length;
     const nextCursor = hasMore ? String(cursor + slice.length) : null;
-    const partial = Date.now() - start > queryBudgetMs;
+    const partial = budget.exceeded;
 
     sendBoundedJson(
       res,
@@ -723,8 +718,9 @@ export function createApp(options) {
       return;
     }
 
-    const fileChanges = db
-      .prepare(
+    const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
+    const fileChanges = collectWithBudget(
+      db.prepare(
         `
         SELECT path, old_path, status, similarity
         FROM file_changes
@@ -732,16 +728,23 @@ export function createApp(options) {
         ORDER BY path ASC
         LIMIT ?
       `,
-      )
-      .all(oid, MAX_LIMIT);
-    const summary = getCommitChangeSummary(db, oid);
-    const partial = Date.now() - start > queryBudgetMs;
+      ),
+      [oid, MAX_LIMIT],
+      { maxRows: MAX_LIMIT, budget },
+    ).rows;
+    // Lists are capped (`changeSummary.truncated`, `fileChangesTruncated`);
+    // `partial` means the time budget cut them.
+    const summary = getCommitChangeSummary(db, oid, { budget });
+    const partial = budget.exceeded;
 
     sendBoundedJson(
       res,
       {
         commit,
         fileChanges,
+        fileChangesTruncated:
+          fileChanges.length <
+          /** @type {{ file_count: number }} */ (commit).file_count,
         changeSummary: summary,
         partial,
       },
@@ -803,26 +806,30 @@ export function createApp(options) {
       targetSeq = row.seq;
     }
 
+    const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
     const rows = importEdgesAtSeq(db, targetSeq, {
       after,
       limit: limit + 1,
       includeUnresolved: unresolved === "1",
+      budget,
     });
-    const hasMore = rows.length > limit;
-    const pageEdges = hasMore ? rows.slice(0, limit) : rows;
+    const hasMore = rows.length > limit || budget.exceeded;
+    const pageEdges = rows.length > limit ? rows.slice(0, limit) : rows;
     const last = pageEdges[pageEdges.length - 1];
-    const nextCursor =
-      hasMore && last
+    // A budget stop may return no rows; continue from where the scan got to.
+    const nextCursor = hasMore
+      ? last
         ? Buffer.from(JSON.stringify([last.from_path, last.to_path])).toString(
             "base64url",
           )
-        : null;
+        : cursor
+      : null;
 
     const nodes = Array.from(
       new Set(pageEdges.flatMap((e) => [e.from_path, e.to_path])),
     ).sort();
     // The graph only covers commits the import pass has reached.
-    const partial = Date.now() - start > queryBudgetMs || targetSeq > graphSeq;
+    const partial = budget.exceeded || targetSeq > graphSeq;
 
     sendBoundedJson(
       res,
@@ -859,10 +866,11 @@ export function createApp(options) {
     }
 
     const { cursor, limit } = parsed.data;
+    const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
     const rows =
-      /** @type {Array<{ oid: string, seq: number, author_name: string|null, authored_at: number, message: string|null, file_count: number, skipped_reason: string|null }>} */ (
-        db
-          .prepare(
+      /** @type {{ rows: Array<{ oid: string, seq: number, author_name: string|null, authored_at: number, message: string|null, file_count: number, skipped_reason: string|null }>, partial: boolean }} */ (
+        collectWithBudget(
+          db.prepare(
             `
             SELECT oid, seq, author_name, authored_at, message, file_count, skipped_reason
             FROM commits
@@ -870,15 +878,20 @@ export function createApp(options) {
             ORDER BY seq ASC
             LIMIT ?
           `,
-          )
-          .all(cursor, limit + 1)
-      );
+          ),
+          [cursor, limit + 1],
+          { maxRows: limit + 1, budget },
+        )
+      ).rows;
 
-    const hasMore = rows.length > limit;
-    const items = hasMore ? rows.slice(0, limit) : rows;
-    // Keyset on seq: the cursor is the last returned commit's seq.
-    const nextCursor = hasMore ? String(items[items.length - 1].seq) : null;
-    const partial = Date.now() - start > queryBudgetMs;
+    const hasMore = rows.length > limit || budget.exceeded;
+    const items = rows.length > limit ? rows.slice(0, limit) : rows;
+    // Keyset on seq: the cursor is the last returned commit's seq (or the same
+    // cursor when the budget stopped before any row).
+    const nextCursor = hasMore
+      ? String(items.length > 0 ? items[items.length - 1].seq : cursor)
+      : null;
+    const partial = budget.exceeded;
 
     sendBoundedJson(
       res,
@@ -896,7 +909,6 @@ export function createApp(options) {
 
   // GET /api/symbol/:id/diff?fromVersion=&toVersion=
   app.get("/api/symbol/:id/diff", async (req, res) => {
-    const start = Date.now();
     const idParsed = symbolIdSchema.safeParse(req.params.id);
     const queryParsed = diffQuerySchema.safeParse(req.query);
     if (!idParsed.success || !queryParsed.success) {
@@ -975,7 +987,10 @@ export function createApp(options) {
       }
     }
 
-    const partial = Date.now() - start > queryBudgetMs;
+    // Source text is missing when git could not read a blob in time.
+    const partial =
+      Boolean(repoPath) &&
+      (afterSource === null || (fromRow !== null && beforeSource === null));
     sendBoundedJson(
       res,
       {

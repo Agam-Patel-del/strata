@@ -1,6 +1,10 @@
 // @ts-check
 
-import { runStepsSync } from "@strata/core";
+import {
+  collectWithBudget,
+  createQueryBudget,
+  runStepsSync,
+} from "@strata/core";
 
 const COMMIT_CHUNK_SIZE = 500;
 const MAX_BATCH_ROWS = 50_000;
@@ -304,60 +308,106 @@ export function* classifyChangesSteps(db, config, options = {}) {
   return { versionsClassified, countsByClass, lastSeq };
 }
 
+/** Most versions and deleted symbols a commit summary lists. */
+export const COMMIT_SUMMARY_MAX_ITEMS = 1_000;
+
 /**
- * Summarize symbol changes (including deletions) for a specific commit.
+ * Summarize symbol changes (including deletions) for a specific commit. `byClass`
+ * counts every change; the two lists hold at most `maxItems` entries each and stop
+ * at `budget`. `truncated` is true when either list is incomplete; the totals give
+ * the full counts.
  * @param {import("better-sqlite3").Database} db
  * @param {string} commitOid
+ * @param {{ maxItems?: number, budget?: ReturnType<typeof createQueryBudget> }} [options]
  */
-export function getCommitChangeSummary(db, commitOid) {
+export function getCommitChangeSummary(db, commitOid, options = {}) {
   const commit = /** @type {{ oid: string, seq: number }|undefined} */ (
     db.prepare("SELECT oid, seq FROM commits WHERE oid = ?").get(commitOid)
   );
   if (!commit) return null;
+  const maxItems = Math.max(
+    0,
+    Math.min(
+      options.maxItems ?? COMMIT_SUMMARY_MAX_ITEMS,
+      COMMIT_SUMMARY_MAX_ITEMS,
+    ),
+  );
+  const budget = options.budget ?? createQueryBudget(Infinity);
 
-  const versions =
-    /** @type {Array<{ id: number, symbol_id: number, path: string, qualified_name: string, kind: string, change_class: string|null }>} */ (
+  // Counts over the commit's index range (idx_sv_commit, idx_symbols_last_commit).
+  const classRows =
+    /** @type {Array<{ change_class: string|null, n: number }>} */ (
       db
         .prepare(
+          `
+          SELECT change_class, COUNT(*) AS n
+          FROM symbol_versions
+          WHERE commit_seq = ?
+          GROUP BY change_class
+        `,
+        )
+        .all(commit.seq)
+    );
+  const deletedTotal = /** @type {{ n: number }} */ (
+    db
+      .prepare("SELECT COUNT(*) AS n FROM symbols WHERE last_commit_seq = ?")
+      .get(commit.seq)
+  ).n;
+
+  /** @type {Record<string, number>} */
+  const byClass = {};
+  let versionsTotal = 0;
+  for (const row of classRows) {
+    const cls = row.change_class ?? "unknown";
+    byClass[cls] = (byClass[cls] ?? 0) + row.n;
+    versionsTotal += row.n;
+  }
+  if (deletedTotal > 0) {
+    byClass.delete = deletedTotal;
+  }
+
+  const versions =
+    /** @type {{ rows: Array<{ id: number, symbol_id: number, path: string, qualified_name: string, kind: string, change_class: string|null }>, partial: boolean }} */ (
+      collectWithBudget(
+        db.prepare(
           `
           SELECT id, symbol_id, path, qualified_name, kind, change_class
           FROM symbol_versions
           WHERE commit_seq = ?
           ORDER BY path ASC, start_line ASC, id ASC
+          LIMIT ?
         `,
-        )
-        .all(commit.seq)
-    );
+        ),
+        [commit.seq, maxItems],
+        { maxRows: maxItems, budget },
+      )
+    ).rows;
 
   const deleted =
-    /** @type {Array<{ id: number, kind: string, first_commit_seq: number, last_commit_seq: number }>} */ (
-      db
-        .prepare(
+    /** @type {{ rows: Array<{ id: number, kind: string, first_commit_seq: number, last_commit_seq: number }>, partial: boolean }} */ (
+      collectWithBudget(
+        db.prepare(
           `
           SELECT id, kind, first_commit_seq, last_commit_seq
           FROM symbols
           WHERE last_commit_seq = ?
           ORDER BY id ASC
+          LIMIT ?
         `,
-        )
-        .all(commit.seq)
-    );
-
-  /** @type {Record<string, number>} */
-  const byClass = {};
-  for (const v of versions) {
-    const cls = v.change_class ?? "unknown";
-    byClass[cls] = (byClass[cls] ?? 0) + 1;
-  }
-  if (deleted.length > 0) {
-    byClass.delete = deleted.length;
-  }
+        ),
+        [commit.seq, maxItems],
+        { maxRows: maxItems, budget },
+      )
+    ).rows;
 
   return {
     commitOid: commit.oid,
     commitSeq: commit.seq,
     byClass,
     versions,
+    versionsTotal,
+    deletedTotal,
+    truncated: versions.length < versionsTotal || deleted.length < deletedTotal,
     deletedSymbols: deleted.map((d) => ({
       symbolId: d.id,
       kind: d.kind,

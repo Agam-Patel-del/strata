@@ -1,5 +1,6 @@
 // @ts-check
 
+import { collectWithBudget, createQueryBudget } from "@strata/core";
 import { CLASSIFIER_VERSION } from "./classify.js";
 
 const SYMBOL_CHUNK_SIZE = 500;
@@ -520,7 +521,8 @@ export function computeSuspects(db, _config, options = {}) {
  * Retrieve ranked regression suspects for a symbol, each with its evidence and "suspect" label.
  * @param {import("better-sqlite3").Database} db
  * @param {number} symbolId
- * @param {{ sinceOid?: string, sinceSeq?: number, limit?: number }} [options]
+ * @param {{ sinceOid?: string, sinceSeq?: number, limit?: number, budget?: ReturnType<typeof createQueryBudget> }} [options]
+ *   stops at the budget (`budget.exceeded` is then true) with the rows read so far
  * @returns {{ symbolId: number, label: 'suspect', suspects: SuspectEntry[] }}
  */
 export function getSuspectsForSymbol(db, symbolId, options = {}) {
@@ -537,9 +539,9 @@ export function getSuspectsForSymbol(db, symbolId, options = {}) {
   }
 
   const rows =
-    /** @type {Array<{ symbol_id: number, commit_oid: string, commit_seq: number, score: number, rank: number, label: string, evidence_json: string, author_name: string|null, author_email: string|null, authored_at: number, message: string|null, change_class: string|null }>} */ (
-      db
-        .prepare(
+    /** @type {{ rows: Array<{ symbol_id: number, commit_oid: string, commit_seq: number, score: number, rank: number, label: string, evidence_json: string, author_name: string|null, author_email: string|null, authored_at: number, message: string|null, change_class: string|null }>, partial: boolean }} */ (
+      collectWithBudget(
+        db.prepare(
           `
           SELECT s.symbol_id, s.commit_oid, s.commit_seq, s.score, s.rank, s.label, s.evidence_json,
                  c.author_name, c.author_email, c.authored_at, c.message,
@@ -551,9 +553,14 @@ export function getSuspectsForSymbol(db, symbolId, options = {}) {
           ORDER BY s.rank ASC, s.commit_seq DESC
           LIMIT ?
         `,
-        )
-        .all(symbolId, sinceSeq, limit)
-    );
+        ),
+        [symbolId, sinceSeq, limit],
+        {
+          maxRows: limit,
+          budget: options.budget ?? createQueryBudget(Infinity),
+        },
+      )
+    ).rows;
 
   return {
     symbolId,

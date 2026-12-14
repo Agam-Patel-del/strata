@@ -325,9 +325,99 @@ describe("HTTP query API server", () => {
         );
         const body = await res.json();
         expect(body.partial).toBe(true);
+
+        // An expired budget stops every list query before its first row: the
+        // answer says so and its cursor resumes where it stopped.
+        const headOid = /** @type {{ oid: string }} */ (
+          roDb
+            .prepare("SELECT oid FROM commits ORDER BY seq DESC LIMIT 1")
+            .get()
+        ).oid;
+        for (const path of [
+          `/api/symbol/${symId}/cochange`,
+          `/api/symbol/${symId}/suspects`,
+          `/api/commit/${headOid}`,
+          "/api/graph/dependencies?cursor=0",
+          "/api/commits?cursor=0&limit=5",
+          `/api/file?path=src/a.js`,
+        ]) {
+          const r = await fetch(`http://127.0.0.1:${port}${path}`);
+          expect(r.status, path).toBe(200);
+          expect((await r.json()).partial, path).toBe(true);
+        }
+        const commitsPage = await fetch(
+          `http://127.0.0.1:${port}/api/commits?cursor=0&limit=5`,
+        ).then((r) => r.json());
+        expect(commitsPage.commits).toEqual([]);
+        expect(commitsPage.hasMore).toBe(true);
+        expect(commitsPage.nextCursor).toBe("0");
       } finally {
         await /** @type {Promise<void>} */ (
           new Promise((res) => srv.close(() => res()))
+        );
+      }
+
+      // With time to spare, complete answers are not labeled partial, and a
+      // response over the byte cap keeps the longest list prefix that fits.
+      const roomy = createApp({ db: roDb, queryBudgetMs: 60_000 });
+      const capped = createApp({
+        db: roDb,
+        queryBudgetMs: 60_000,
+        maxResponseBytes: 400,
+      });
+      /** @type {import("node:http").Server[]} */
+      const servers = await Promise.all(
+        [roomy, capped].map(
+          (a) =>
+            new Promise((res) => {
+              const s = a.listen(0, "127.0.0.1", () => res(s));
+            }),
+        ),
+      );
+      try {
+        const [roomyPort, cappedPort] = servers.map(
+          (s) =>
+            /** @type {import("node:net").AddressInfo} */ (s.address()).port,
+        );
+        for (const path of [
+          `/api/symbol/${symId}/cochange`,
+          `/api/symbol/${symId}/suspects`,
+          "/api/graph/dependencies?cursor=0",
+          "/api/commits?cursor=0&limit=5",
+          `/api/file?path=src/a.js`,
+        ]) {
+          const r = await fetch(`http://127.0.0.1:${roomyPort}${path}`);
+          expect((await r.json()).partial, path).toBe(false);
+        }
+        const full = await fetch(
+          `http://127.0.0.1:${roomyPort}/api/commits?cursor=0&limit=50`,
+        ).then((r) => r.json());
+        const cappedRes = await fetch(
+          `http://127.0.0.1:${cappedPort}/api/commits?cursor=0&limit=50`,
+        );
+        const cappedText = await cappedRes.text();
+        const cappedBody = JSON.parse(cappedText);
+        expect(Buffer.byteLength(cappedText, "utf8")).toBeLessThanOrEqual(400);
+        expect(cappedBody.truncated).toBe(true);
+        expect(cappedBody.partial).toBe(true);
+        const kept = cappedBody.commits.length;
+        expect(kept).toBeGreaterThan(0);
+        expect(kept).toBeLessThan(full.commits.length);
+        expect(cappedBody.commits).toEqual(full.commits.slice(0, kept));
+        // One more commit would not have fit.
+        const oneMore = JSON.stringify({
+          ...cappedBody,
+          commits: full.commits.slice(0, kept + 1),
+        });
+        expect(Buffer.byteLength(oneMore, "utf8")).toBeGreaterThan(400);
+      } finally {
+        await Promise.all(
+          servers.map(
+            (s) =>
+              /** @type {Promise<void>} */ (
+                new Promise((res) => s.close(() => res()))
+              ),
+          ),
         );
       }
     } finally {

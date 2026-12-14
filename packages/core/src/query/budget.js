@@ -5,6 +5,7 @@
  * @param {number} budgetMs
  */
 export function createQueryBudget(budgetMs) {
+  // Infinity: no deadline (callers outside the server).
   const deadline = Date.now() + Math.max(0, budgetMs);
   // A non-positive budget allows no work at all.
   let exceeded = budgetMs <= 0;

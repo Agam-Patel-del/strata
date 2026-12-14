@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  createQueryBudget,
   indexRepository,
   indexSymbols,
   openDatabase,
@@ -18,6 +19,7 @@ import {
   getCommitChangeSummary,
   getRefactorAttribution,
   getSuspectsForSymbol,
+  importEdgesAtSeq,
   isBugFixCommit,
   isTrivialDiffLine,
   parseDiffDeletedRanges,
@@ -514,6 +516,68 @@ describe("analysis pipeline integration", () => {
       expect(fixSummary?.byClass.behavior).toBe(1);
       const deleteSummary = getCommitChangeSummary(db, deleteOid);
       expect(deleteSummary?.byClass.delete).toBe(1);
+      expect(deleteSummary?.deletedTotal).toBe(1);
+      expect(deleteSummary?.truncated).toBe(false);
+
+      // Lists are capped and stop at a budget; counts stay complete.
+      const firstOid = /** @type {{ oid: string }} */ (
+        db
+          .prepare(
+            "SELECT commit_oid AS oid FROM symbol_versions GROUP BY commit_oid ORDER BY COUNT(*) DESC, commit_oid LIMIT 1",
+          )
+          .get()
+      ).oid;
+      const firstSummary = getCommitChangeSummary(db, firstOid);
+      const added = firstSummary?.versionsTotal ?? 0;
+      expect(added).toBeGreaterThan(0);
+      expect(firstSummary?.versions).toHaveLength(added);
+      expect(firstSummary?.truncated).toBe(false);
+      const capped = getCommitChangeSummary(db, firstOid, {
+        maxItems: added - 1,
+      });
+      expect(capped?.versions).toEqual(
+        firstSummary?.versions.slice(0, added - 1),
+      );
+      expect(capped?.versionsTotal).toBe(added);
+      expect(capped?.byClass).toEqual(firstSummary?.byClass);
+      expect(capped?.truncated).toBe(true);
+      const expired = createQueryBudget(0);
+      const stopped = getCommitChangeSummary(db, firstOid, { budget: expired });
+      expect(stopped?.versions).toEqual([]);
+      expect(stopped?.truncated).toBe(true);
+      expect(expired.exceeded).toBe(true);
+
+      // Each list query stops at an expired budget and says so on the budget.
+      for (const run of [
+        /** @param {ReturnType<typeof createQueryBudget>} budget */
+        (budget) => getSuspectsForSymbol(db, symbolId, { budget }).suspects,
+        /** @param {ReturnType<typeof createQueryBudget>} budget */
+        (budget) => getCochangeForSymbol(db, symbolId, { budget }),
+        /** @param {ReturnType<typeof createQueryBudget>} budget */
+        (budget) => importEdgesAtSeq(db, 1_000_000, { budget }),
+      ]) {
+        const budget = createQueryBudget(0);
+        expect(run(budget)).toEqual([]);
+        expect(budget.exceeded).toBe(true);
+        const roomy = createQueryBudget(60_000);
+        run(roomy);
+        expect(roomy.exceeded).toBe(false);
+      }
+      expect(
+        getSuspectsForSymbol(db, symbolId, {
+          budget: createQueryBudget(60_000),
+        }).suspects,
+      ).toEqual(suspectResult.suspects);
+
+      // A commit's deleted symbols are found through an index, not a table scan.
+      const plan = db
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM symbols WHERE last_commit_seq = ?",
+        )
+        .all(1)
+        .map((r) => /** @type {{ detail: string }} */ (r).detail)
+        .join(" ");
+      expect(plan).toContain("idx_symbols_last_commit");
     } finally {
       db.close();
     }
