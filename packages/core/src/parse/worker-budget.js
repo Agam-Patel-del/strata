@@ -16,6 +16,12 @@ export const PARSE_WORKER_ESTIMATE_MB = 200;
 const GROWTH_HEADROOM = 0.1;
 
 /**
+ * After a drop, RSS must rise by this fraction of the budget above its level at
+ * the drop before another worker is dropped.
+ */
+const DROP_RISE_FRACTION = 0.05;
+
+/**
  * Sizes the parse worker pool to a process RSS budget.
  *
  * Memory a worker used is mostly not returned to the OS when the worker exits
@@ -29,8 +35,13 @@ const GROWTH_HEADROOM = 0.1;
  * doubles, so each step is measured before the next. The cost per worker is
  * raised to the RSS growth observed per added worker. If RSS goes over the
  * budget anyway, the pool drops one worker (never below one) and stops growing
- * for the rest of the run; it drops another only if RSS is still over the budget
- * a full window later, since retained memory keeps RSS up after a drop.
+ * for the rest of the run. It drops another only if, a full window later, RSS is
+ * over the budget and has risen by `DROP_RISE_FRACTION` of the budget since the
+ * last drop. RSS that merely stays up is memory the dropped worker left retained,
+ * which further drops would not recover: on React, dropping while RSS stayed
+ * over the budget shrank the pool to one worker and slowed the pass from 340 s
+ * to 517 s. Runaway growth is still met by a drop per window, and by the heap
+ * guard of the symbol pass.
  *
  * `afterTask()` is called after each finished parse; when it returns true the
  * caller drains the pool and recreates it with `workers()` threads.
@@ -61,6 +72,10 @@ export function createWorkerBudget(options) {
   let frozen = false;
   /** Samples to wait after a drop before RSS can cause another. */
   let settleRemaining = 0;
+  /** RSS when the last worker was dropped; null before the first drop. */
+  let rssAtLastDrop = /** @type {number|null} */ (null);
+  const dropRiseBytes = budgetBytes * DROP_RISE_FRACTION;
+  let dropsHeld = 0;
   let resizes = 0;
   let overBudgetSamples = 0;
 
@@ -79,12 +94,20 @@ export function createWorkerBudget(options) {
       overBudgetSamples += 1;
       frozen = true;
       if (workers > 1 && settleRemaining === 0) {
-        workers -= 1;
-        resizes += 1;
-        settleRemaining = windowTasks;
-        windowPeakBytes = 0;
-        windowCount = 0;
-        return true;
+        if (rssAtLastDrop !== null && rss <= rssAtLastDrop + dropRiseBytes) {
+          // Not rising since the last drop: retained memory. Look again a
+          // window later.
+          dropsHeld += 1;
+          settleRemaining = windowTasks;
+        } else {
+          workers -= 1;
+          resizes += 1;
+          rssAtLastDrop = rss;
+          settleRemaining = windowTasks;
+          windowPeakBytes = 0;
+          windowCount = 0;
+          return true;
+        }
       }
     }
     if (windowCount < windowTasks) return false;
@@ -122,6 +145,7 @@ export function createWorkerBudget(options) {
       finalWorkers: workers,
       resizes,
       overBudgetSamples,
+      dropsHeld,
       workerCostMb: Number((workerCostBytes / MIB).toFixed(1)),
       peakRssMb: Number((peakRssBytes / MIB).toFixed(1)),
     };

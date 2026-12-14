@@ -106,19 +106,36 @@ describe("parse worker memory budget", () => {
     });
   });
 
-  it("waits a window after a drop before dropping again", () => {
+  it("keeps its workers while RSS stays over the budget without rising", () => {
     const { budget, state, run } = fakeBudget({
       maxWorkers: 8,
       budgetMb: 1000,
     });
     expect(budget.workers()).toBe(4);
     state.rssMb = 1100;
-    // Retained memory keeps RSS over budget: one drop per window, not per sample.
-    expect(run(20)).toEqual([3, 2]);
+    // Retained memory keeps RSS over budget after the drop; further drops would
+    // not recover it, so the pool stays at three.
+    expect(run(100)).toEqual([3]);
     expect(budget.stats()).toMatchObject({
-      finalWorkers: 2,
-      overBudgetSamples: 20,
+      finalWorkers: 3,
+      overBudgetSamples: 100,
+      dropsHeld: 9,
     });
+  });
+
+  it("drops again, one per window, while RSS over the budget keeps rising", () => {
+    const { budget, state, run } = fakeBudget({
+      maxWorkers: 8,
+      budgetMb: 1000,
+    });
+    state.rssMb = 1100;
+    // Rising 10 MB per parse: 100 MB per window, over the 50 MB rise required.
+    expect(run(25, () => (state.rssMb += 10))).toEqual([3, 2, 1]);
+    // A rise under 5% of the budget (50 MB) since the last drop holds.
+    const slow = fakeBudget({ maxWorkers: 8, budgetMb: 1000 });
+    slow.state.rssMb = 1100;
+    expect(slow.run(40, () => (slow.state.rssMb += 1))).toEqual([3]);
+    expect(budget.stats().finalWorkers).toBe(1);
   });
 
   it("keeps one worker when the process alone is over the budget", () => {
