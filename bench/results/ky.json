@@ -3,7 +3,7 @@
   "kind": "small TypeScript library",
   "url": "https://github.com/sindresorhus/ky.git",
   "sha": "1feef4d0774c3704a5bf1e36f3c9f4e10367b72a",
-  "measuredAt": "2026-12-14T14:33:47.515Z",
+  "measuredAt": "2026-12-14T17:33:45.439Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,16 +17,16 @@
   },
   "full": {
     "commits": 496,
-    "ms": 6123.2,
-    "commitsPerSec": 81,
+    "ms": 6947.1,
+    "commitsPerSec": 71.4,
     "stagesMs": {
-      "historyAndSymbols": 3833.1,
-      "lineage": 652.8,
-      "classify": 31.7,
-      "cochange": 183.8,
-      "imports": 52.4,
-      "szz": 1277,
-      "suspects": 91.1
+      "historyAndSymbols": 4413.9,
+      "lineage": 651.8,
+      "classify": 30.5,
+      "cochange": 200.6,
+      "imports": 62,
+      "szz": 1503.2,
+      "suspects": 83.9
     },
     "blobs": {
       "parsed": 969,
@@ -44,22 +44,31 @@
         "resizes": 3,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 688.6
+        "peakRssMb": 629.2
       }
     },
-    "szzFixCommits": 171
+    "szzFixCommits": 171,
+    "lineageBlobCache": {
+      "maxBytes": 67108864,
+      "maxEntries": 1000,
+      "peakBytes": 55295870,
+      "peakEntries": 969,
+      "hits": 67,
+      "misses": 969,
+      "evictions": 0
+    }
   },
   "incremental100": {
     "commits": 100,
-    "ms": 6517.3,
+    "ms": 6945.7,
     "stagesMs": {
-      "historyAndSymbols": 4876.8,
-      "lineage": 969.8,
-      "classify": 53.8,
-      "cochange": 153.2,
-      "imports": 39.2,
-      "szz": 319.6,
-      "suspects": 102.2
+      "historyAndSymbols": 4984.1,
+      "lineage": 1148.5,
+      "classify": 32.7,
+      "cochange": 263.8,
+      "imports": 45.6,
+      "szz": 322.1,
+      "suspects": 146.6
     },
     "blobs": {
       "parsed": 511,
@@ -77,14 +86,14 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 658
+        "peakRssMb": 623.6
       }
     }
   },
-  "peakRssMb": 690.8,
+  "peakRssMb": 662.3,
   "peakRssMbByRun": {
-    "full": 690.8,
-    "incremental": 685
+    "full": 662.3,
+    "incremental": 640.5
   },
   "dbSizeMb": 62.7,
   "repoObjectsMb": 2,
@@ -93,9 +102,9 @@
     "commits": 596,
     "fileChanges": 1950,
     "blobsCached": 1480,
-    "symbols": 4794,
+    "symbols": 4795,
     "versions": 8624,
-    "lineageEdges": 4108,
+    "lineageEdges": 4112,
     "importEdges": 223,
     "cochangePairs": 2030,
     "szzLinks": 712,
@@ -111,34 +120,34 @@
   ],
   "queryMs": {
     "resolve": {
-      "p50": 0.092,
-      "p95": 0.151,
-      "max": 0.288
+      "p50": 0.096,
+      "p95": 0.187,
+      "max": 0.277
     },
     "historyPage": {
-      "p50": 0.118,
-      "p95": 0.222,
-      "max": 0.553
+      "p50": 0.116,
+      "p95": 0.206,
+      "max": 0.507
     },
     "historyPageBusiest": {
-      "p50": 0.188,
-      "p95": 0.548,
-      "max": 1.609
+      "p50": 0.196,
+      "p95": 0.602,
+      "max": 1.685
     },
     "cochange": {
-      "p50": 0.11,
-      "p95": 0.168,
-      "max": 0.275
+      "p50": 0.114,
+      "p95": 0.179,
+      "max": 0.302
     },
     "suspects": {
-      "p50": 0.065,
-      "p95": 0.111,
-      "max": 0.254
+      "p50": 0.07,
+      "p95": 0.127,
+      "max": 0.231
     },
     "dependencies": {
-      "p50": 0.062,
-      "p95": 0.105,
-      "max": 0.132
+      "p50": 0.103,
+      "p95": 0.179,
+      "max": 0.196
     }
   }
 }

@@ -3,7 +3,7 @@
   "kind": "TypeScript-heavy library",
   "url": "https://github.com/colinhacks/zod.git",
   "sha": "9758cb66f47e82328f80ca59974dad0707f9ed48",
-  "measuredAt": "2026-12-14T14:35:11.180Z",
+  "measuredAt": "2026-12-14T17:35:10.852Z",
   "machine": {
     "cpus": 20,
     "cpuModel": "13th Gen Intel(R) Core(TM) i7-13650HX",
@@ -17,19 +17,19 @@
   },
   "full": {
     "commits": 2233,
-    "ms": 53429.9,
-    "commitsPerSec": 41.8,
+    "ms": 53111.2,
+    "commitsPerSec": 42,
     "stagesMs": {
-      "historyAndSymbols": 34101.9,
-      "lineage": 7904.2,
-      "classify": 766.4,
-      "cochange": 1227.8,
-      "imports": 365.3,
-      "szz": 8402.5,
-      "suspects": 660.3
+      "historyAndSymbols": 33701.8,
+      "lineage": 7716.7,
+      "classify": 638.2,
+      "cochange": 1052.1,
+      "imports": 389.7,
+      "szz": 8956.5,
+      "suspects": 654.6
     },
     "blobs": {
-      "parsed": 4590,
+      "parsed": 4623,
       "skipped": 0,
       "failed": 0,
       "partial": 391,
@@ -40,26 +40,35 @@
         "maxWorkers": 8,
         "initialWorkers": 4,
         "workersReached": 8,
-        "finalWorkers": 8,
-        "resizes": 2,
-        "overBudgetSamples": 0,
+        "finalWorkers": 7,
+        "resizes": 3,
+        "overBudgetSamples": 9,
         "workerCostMb": 200,
-        "peakRssMb": 937.2
+        "peakRssMb": 1035
       }
     },
-    "szzFixCommits": 726
+    "szzFixCommits": 726,
+    "lineageBlobCache": {
+      "maxBytes": 67108864,
+      "maxEntries": 1000,
+      "peakBytes": 67108842,
+      "peakEntries": 1000,
+      "hits": 1835,
+      "misses": 5322,
+      "evictions": 4922
+    }
   },
   "incremental100": {
     "commits": 100,
-    "ms": 5143.1,
+    "ms": 4934.4,
     "stagesMs": {
-      "historyAndSymbols": 3372.5,
-      "lineage": 593.7,
-      "classify": 11.9,
-      "cochange": 140.5,
-      "imports": 158.5,
-      "szz": 724.7,
-      "suspects": 138.3
+      "historyAndSymbols": 3118.7,
+      "lineage": 631,
+      "classify": 19.7,
+      "cochange": 162.3,
+      "imports": 134,
+      "szz": 723.8,
+      "suspects": 141.8
     },
     "blobs": {
       "parsed": 311,
@@ -77,30 +86,30 @@
         "resizes": 2,
         "overBudgetSamples": 0,
         "workerCostMb": 200,
-        "peakRssMb": 643.7
+        "peakRssMb": 654.7
       }
     }
   },
-  "peakRssMb": 1106.1,
+  "peakRssMb": 1101.7,
   "peakRssMbByRun": {
-    "full": 1106.1,
-    "incremental": 738.8
+    "full": 1101.7,
+    "incremental": 724.2
   },
-  "dbSizeMb": 314.6,
+  "dbSizeMb": 315,
   "repoObjectsMb": 27.9,
-  "dbToRepoRatio": 11.29,
+  "dbToRepoRatio": 11.3,
   "counts": {
     "commits": 2333,
     "fileChanges": 9936,
-    "blobsCached": 5329,
-    "symbols": 17094,
-    "versions": 58808,
-    "lineageEdges": 43133,
-    "importEdges": 2709,
+    "blobsCached": 5362,
+    "symbols": 17199,
+    "versions": 58926,
+    "lineageEdges": 43157,
+    "importEdges": 2740,
     "cochangePairs": 7472,
     "szzLinks": 4058,
-    "suspects": 28608,
-    "issues": 3443
+    "suspects": 28713,
+    "issues": 3409
   },
   "issuesByKind": [
     {
@@ -114,19 +123,9 @@
       "n": 428
     },
     {
-      "stage": "lineage",
-      "kind": "skipped_commit_stale_state",
-      "n": 33
-    },
-    {
       "stage": "analysis",
       "kind": "too_many_symbols_for_cochange",
       "n": 31
-    },
-    {
-      "stage": "git-history",
-      "kind": "too_many_files",
-      "n": 1
     },
     {
       "stage": "lineage",
@@ -136,34 +135,34 @@
   ],
   "queryMs": {
     "resolve": {
-      "p50": 0.057,
-      "p95": 0.117,
-      "max": 0.197
+      "p50": 0.091,
+      "p95": 0.213,
+      "max": 0.328
     },
     "historyPage": {
-      "p50": 0.201,
-      "p95": 0.271,
-      "max": 2.352
+      "p50": 0.259,
+      "p95": 0.582,
+      "max": 0.984
     },
     "historyPageBusiest": {
-      "p50": 0.323,
-      "p95": 0.627,
-      "max": 0.849
+      "p50": 0.568,
+      "p95": 0.686,
+      "max": 0.84
     },
     "cochange": {
-      "p50": 0.115,
-      "p95": 0.142,
-      "max": 0.305
+      "p50": 0.156,
+      "p95": 0.361,
+      "max": 0.635
     },
     "suspects": {
-      "p50": 0.088,
-      "p95": 0.123,
-      "max": 0.223
+      "p50": 0.124,
+      "p95": 0.231,
+      "max": 0.653
     },
     "dependencies": {
-      "p50": 0.188,
-      "p95": 0.234,
-      "max": 0.416
+      "p50": 0.303,
+      "p95": 0.509,
+      "max": 3.792
     }
   }
 }
