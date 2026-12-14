@@ -110,7 +110,7 @@ Added since: property tests for indexing determinism and resume (random historie
 
 Re-measured (2026-12-14) after the lineage name-evidence tier (extractor version 10, symbols store their identifiers): full index ky 6.1 s, express 23.1 s, zod 53.4 s, React 822 s (18.2 commits/s); incremental +100 ky 6.5 s, express 1.0 s, zod 5.1 s, React 13.8 s. No stage regressed by more than 15% (largest: zod full lineage 7.0 to 7.9 s). Peak RSS (full / incremental): ky 691 / 685 MB, express 724 / 363 MB, zod 1,106 / 739 MB, React 1,524 / 713 MB. React's peak rose from 1,061 MB; its symbol pass peaked at 1,067 MB, so the rest comes from a later stage. Databases grew 3-5% (React 1,860 to 1,955 MB); symbols fell 0.3-0.7% and lineage edges rose 0.2-0.5%.
 
-Open risks to revisit before claiming "any repository size": no repository near 100k commits has been benchmarked, and only the symbol pass is bounded by `limits.memoryBudgetMb` (React's peak now comes from a later stage, likely lineage).
+Open risks to revisit before claiming "any repository size": no repository near 100k commits has been benchmarked, and only the symbol pass is bounded by `limits.memoryBudgetMb`. React's later-stage peak is lineage (909 MB alone in a fresh process; classify 451 MB, every other stage under 220 MB). Lineage's blob cache is now capped at 64 MiB of symbol JSON as well as 1,000 entries (React lineage 943 to 882 MB, zod 922 to 741 MB, output identical); its live heap is under 200 MB on React, and the rest is GC headroom and native memory.
 
 ## Stage 9 — Stretch capabilities (M8)
 
