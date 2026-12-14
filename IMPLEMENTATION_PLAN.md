@@ -108,6 +108,8 @@ Added since: property tests for indexing determinism and resume (random historie
 - 100k commits in 15 min: React runs at 17.9 commits/s (about 111 needed). Needs the same redesign.
 - M1's 500 MB on React: 1,061 MB. One in-process parse worker alone needs 350-600 MB; needs parse workers in child processes.
 
+Re-measured (2026-12-14) after the lineage name-evidence tier (extractor version 10, symbols store their identifiers): full index ky 6.1 s, express 23.1 s, zod 53.4 s, React 822 s (18.2 commits/s); incremental +100 ky 6.5 s, express 1.0 s, zod 5.1 s, React 13.8 s. No stage regressed by more than 15% (largest: zod full lineage 7.0 to 7.9 s). Peak RSS (full / incremental): ky 691 / 685 MB, express 724 / 363 MB, zod 1,106 / 739 MB, React 1,524 / 713 MB. React's peak rose from 1,061 MB; its symbol pass peaked at 1,067 MB, so the rest comes from a later stage. Databases grew 3-5% (React 1,860 to 1,955 MB); symbols fell 0.3-0.7% and lineage edges rose 0.2-0.5%.
+
 Open risks to revisit before claiming "any repository size": no repository near 100k commits has been benchmarked, and only the symbol pass is bounded by `limits.memoryBudgetMb` (React's peak now comes from a later stage, likely lineage).
 
 ## Stage 9 — Stretch capabilities (M8)
