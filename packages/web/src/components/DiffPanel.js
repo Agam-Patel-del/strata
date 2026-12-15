@@ -46,6 +46,7 @@ export function CodeText({ text }) {
  *   onChangeCompare: (fromId: number|null, toId: number) => void,
  *   diffData: any,
  *   loading?: boolean,
+ *   animate?: boolean,
  * }} props
  */
 export function DiffPanel({
@@ -55,6 +56,7 @@ export function DiffPanel({
   onChangeCompare,
   diffData,
   loading = false,
+  animate = false,
 }) {
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
   const [unfolded, setUnfolded] = useState(
@@ -250,7 +252,9 @@ export function DiffPanel({
     h(
       "div",
       {
-        className: `diff-body${loading ? " is-loading" : ""}`,
+        // Remounted per version, so changed lines play their entrance again.
+        key: diffData?.toVersion?.id ?? "none",
+        className: `diff-body${loading ? " is-loading" : ""}${animate ? " is-replay" : ""}`,
         "aria-busy": loading ? "true" : "false",
       },
       !diffData && !loading

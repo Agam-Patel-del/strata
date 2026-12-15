@@ -91,6 +91,10 @@ function SedimentChart({ months }) {
                 width: Math.max(colW - (colW > 4 ? 0.6 : 0), 0.5),
                 height: segH,
                 className: `sed cls-${cls}`,
+                // Columns settle left to right, oldest month first.
+                style: {
+                  animationDelay: `${Math.round((i / Math.max(1, months.length)) * 700)}ms`,
+                },
               });
             }),
             h("rect", {

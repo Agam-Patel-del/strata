@@ -20,6 +20,7 @@ import { CoreSample, LAYER_HEIGHT } from "../src/components/CoreSample.js";
 import { DependencyExplorerPanel } from "../src/components/DependencyExplorerPanel.js";
 import { Overview } from "../src/components/Overview.js";
 import { PanelStrip } from "../src/components/PanelStrip.js";
+import { ShortcutSheet } from "../src/components/ShortcutSheet.js";
 import { RepoSwitcher } from "../src/components/RepoSwitcher.js";
 import { StatusBadge } from "../src/components/StatusBadge.js";
 import { FileRail } from "../src/components/FileRail.js";
@@ -307,6 +308,50 @@ describe("web UI virtualization, graph caps, and diff", () => {
       }),
     );
     expect(rail).toContain('aria-label="Hide files"');
+  });
+
+  it("offers replay with speeds once a history has two versions, and lists every shortcut", () => {
+    /** @param {number} n @param {boolean} replaying */
+    const render = (n, replaying) =>
+      renderToStaticMarkup(
+        React.createElement(CoreSample, {
+          versions: Array.from({ length: n }, (_, i) => ({
+            id: i + 1,
+            commit_oid: String(i).padStart(40, "0"),
+            commit_seq: i + 1,
+            path: "a.js",
+            qualified_name: "f",
+            start_line: 1,
+            end_line: 3,
+            change_class: i === 0 ? "add" : "behavior",
+          })),
+          selectedVersionId: 1,
+          onSelectVersion: () => {},
+          replaying,
+          replaySpeed: 2,
+          onToggleReplay: () => {},
+          onReplaySpeed: () => {},
+        }),
+      );
+    expect(render(1, false)).not.toContain("replay-btn");
+    const idle = render(3, false);
+    expect(idle).toContain(">Replay<");
+    expect(idle).toContain('aria-pressed="true">2×<');
+    const playing = render(3, true);
+    expect(playing).toContain(">Pause<");
+    expect(playing).toContain("replay is-playing");
+
+    const sheet = renderToStaticMarkup(
+      React.createElement(ShortcutSheet, { onClose: () => {} }),
+    );
+    for (const text of [
+      "Ctrl",
+      "Replay the symbol",
+      "Show or hide the files",
+      "Esc",
+    ]) {
+      expect(sheet).toContain(text);
+    }
   });
 
   it("shows the current repository and lists unavailable ones as such", () => {

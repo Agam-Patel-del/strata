@@ -31,6 +31,10 @@ const DEFAULT_VIEWPORT = 560;
  *   edgesByTo?: Map<number, { type: string, score: number, reason: string }>,
  *   selectedVersionId: number|null,
  *   onSelectVersion: (id: number) => void,
+ *   replaying?: boolean,
+ *   replaySpeed?: number,
+ *   onToggleReplay?: () => void,
+ *   onReplaySpeed?: (speed: number) => void,
  * }} props
  */
 export function CoreSample({
@@ -43,6 +47,10 @@ export function CoreSample({
   edgesByTo = new Map(),
   selectedVersionId,
   onSelectVersion,
+  replaying = false,
+  replaySpeed = 1,
+  onToggleReplay,
+  onReplaySpeed,
 }) {
   const [hiddenClasses, setHiddenClasses] = useState(
     /** @type {Set<string>} */ (new Set()),
@@ -112,9 +120,13 @@ export function CoreSample({
     const el = scrollRef.current;
     if (!el || selectedIndex < 0) return;
     const top = selectedIndex * LAYER_HEIGHT;
-    if (top < el.scrollTop) el.scrollTop = top;
-    else if (top + LAYER_HEIGHT > el.scrollTop + el.clientHeight) {
-      el.scrollTop = top + LAYER_HEIGHT - el.clientHeight;
+    // Out of view: bring it to the middle, which stays on screen even while
+    // the page header still pushes the bottom of this panel below the window.
+    if (
+      top < el.scrollTop ||
+      top + LAYER_HEIGHT > el.scrollTop + el.clientHeight
+    ) {
+      el.scrollTop = Math.max(0, top - el.clientHeight / 2 + LAYER_HEIGHT / 2);
     }
   }, [selectedIndex]);
 
@@ -175,6 +187,73 @@ export function CoreSample({
           { className: "visually-hidden" },
           `Symbol Timeline (${total})`,
         ),
+        onToggleReplay && versions.length > 1
+          ? h(
+              "div",
+              { className: `replay${replaying ? " is-playing" : ""}` },
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "replay-btn",
+                  onClick: onToggleReplay,
+                  title: replaying
+                    ? "Pause (p)"
+                    : "Replay this symbol's history from its birth (p)",
+                },
+                h(
+                  "svg",
+                  {
+                    width: 10,
+                    height: 10,
+                    viewBox: "0 0 10 10",
+                    "aria-hidden": "true",
+                  },
+                  replaying
+                    ? [
+                        h("rect", {
+                          key: "a",
+                          x: 1.5,
+                          y: 1,
+                          width: 2.4,
+                          height: 8,
+                          fill: "currentColor",
+                        }),
+                        h("rect", {
+                          key: "b",
+                          x: 6.1,
+                          y: 1,
+                          width: 2.4,
+                          height: 8,
+                          fill: "currentColor",
+                        }),
+                      ]
+                    : h("path", { d: "M2 1 9 5 2 9Z", fill: "currentColor" }),
+                ),
+                replaying ? "Pause" : "Replay",
+              ),
+              h(
+                "span",
+                {
+                  className: "replay-speed",
+                  role: "group",
+                  "aria-label": "Replay speed",
+                },
+                [0.5, 1, 2, 4].map((s) =>
+                  h(
+                    "button",
+                    {
+                      key: s,
+                      type: "button",
+                      "aria-pressed": replaySpeed === s ? "true" : "false",
+                      onClick: () => onReplaySpeed?.(s),
+                    },
+                    s === 0.5 ? "½×" : `${s}×`,
+                  ),
+                ),
+              ),
+            )
+          : null,
       ),
       h(
         "div",

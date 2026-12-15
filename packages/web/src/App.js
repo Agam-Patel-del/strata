@@ -31,6 +31,8 @@ import { FileRail } from "./components/FileRail.js";
 import { FileViewerPanel } from "./components/FileViewerPanel.js";
 import { LayerDetail } from "./components/LayerDetail.js";
 import { PanelStrip } from "./components/PanelStrip.js";
+import { ShortcutSheet } from "./components/ShortcutSheet.js";
+import { formatMonth } from "./format.js";
 import { Overview } from "./components/Overview.js";
 import { RepoSwitcher } from "./components/RepoSwitcher.js";
 import { StatusBadge } from "./components/StatusBadge.js";
@@ -216,6 +218,10 @@ export function App(props) {
     });
   }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  // Replay: step through the versions from the oldest loaded to the newest.
+  const [replay, setReplay] = useState({ playing: false, speed: 1 });
+  const replayToggleRef = useRef(() => {});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toast, setToast] = useState(
     /** @type {{ kind: 'error'|'info', text: string }|null} */ (null),
@@ -254,8 +260,9 @@ export function App(props) {
         setPaletteOpen((v) => !v);
       } else if (e.key === "Escape") {
         setDrawerOpen(false);
+        setSheetOpen(false);
       } else if (
-        (e.key === "[" || e.key === "]") &&
+        ["[", "]", "p", "?"].includes(e.key) &&
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey
@@ -269,7 +276,9 @@ export function App(props) {
         )
           return;
         e.preventDefault();
-        togglePanel(e.key === "[" ? "rail" : "side");
+        if (e.key === "p") replayToggleRef.current();
+        else if (e.key === "?") setSheetOpen((v) => !v);
+        else togglePanel(e.key === "[" ? "rail" : "side");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -574,6 +583,50 @@ export function App(props) {
     void showDiff(symbol.symbolId, id, idx > 0 ? versions[idx - 1].id : 0);
   };
 
+  const replayIndex = versions.findIndex((v) => v.id === selectedVersionId);
+  const toggleReplay = () => {
+    if (!symbol || versions.length < 2) return;
+    if (replay.playing) {
+      setReplay((r) => ({ ...r, playing: false }));
+      return;
+    }
+    setView("history");
+    // Focus: scroll the symbol header away so the core and the diff fill the window.
+    if (typeof document !== "undefined") {
+      const head = /** @type {HTMLElement|null} */ (
+        document.querySelector(".sym-head")
+      );
+      document
+        .getElementById("stage")
+        ?.scrollTo({ top: head?.offsetHeight ?? 0, behavior: "smooth" });
+    }
+    // From the newest version, start again at the oldest.
+    if (replayIndex < 0 || replayIndex === versions.length - 1) {
+      selectVersion(versions[0].id);
+    }
+    setReplay((r) => ({ ...r, playing: true }));
+  };
+  replayToggleRef.current = toggleReplay;
+
+  // One step per beat; stops at the newest version.
+  useEffect(() => {
+    if (!replay.playing || !symbol) return undefined;
+    const t = setTimeout(() => {
+      const next = replayIndex + 1;
+      if (next >= versions.length) {
+        setReplay((r) => ({ ...r, playing: false }));
+        return;
+      }
+      selectVersion(versions[next].id);
+    }, 1500 / replay.speed);
+    return () => clearTimeout(t);
+  }, [replay.playing, replay.speed, selectedVersionId, versions, symbol]);
+
+  // A different symbol, view or repository stops the replay.
+  useEffect(() => {
+    setReplay((r) => (r.playing ? { ...r, playing: false } : r));
+  }, [symbol?.symbolId, repoId]);
+
   /** Select the layer a commit made, loading older pages until it is found. */
   const selectCommit = async (/** @type {string} */ oid) => {
     setView("history");
@@ -725,11 +778,44 @@ export function App(props) {
           suspectRanks,
           edgesByTo,
           selectedVersionId,
-          onSelectVersion: selectVersion,
+          onSelectVersion: (id) => {
+            setReplay((r) => (r.playing ? { ...r, playing: false } : r));
+            selectVersion(id);
+          },
+          replaying: replay.playing,
+          replaySpeed: replay.speed,
+          onToggleReplay: toggleReplay,
+          onReplaySpeed: (speed) => setReplay((r) => ({ ...r, speed })),
         }),
         h(
           "div",
           { className: "history-detail" },
+          replay.playing && selectedVersion
+            ? h(
+                "div",
+                { className: "replay-hud", role: "status" },
+                h(
+                  "span",
+                  { className: "replay-hud-date" },
+                  formatMonth(selectedVersion.authored_at),
+                ),
+                h(
+                  "span",
+                  { className: "replay-hud-step mono" },
+                  `version ${replayIndex + 1} of ${versions.length}`,
+                ),
+                h(
+                  "span",
+                  { className: "replay-hud-track", "aria-hidden": "true" },
+                  h("span", {
+                    className: "replay-hud-fill",
+                    style: {
+                      width: `${((replayIndex + 1) / versions.length) * 100}%`,
+                    },
+                  }),
+                ),
+              )
+            : null,
           h(LayerDetail, {
             version: selectedVersion,
             edges: history?.edges ?? [],
@@ -747,6 +833,7 @@ export function App(props) {
               void showDiff(symbol.symbolId, toId, fromId),
             diffData,
             loading: diffLoading,
+            animate: replay.playing,
           }),
         ),
       );
@@ -830,6 +917,17 @@ export function App(props) {
       ),
       h("div", { className: "bar-spacer" }),
       h("div", { className: "bar-progress", "aria-hidden": "true" }),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "bar-help",
+          onClick: () => setSheetOpen(true),
+          title: "Keyboard shortcuts (?)",
+          "aria-label": "Keyboard shortcuts",
+        },
+        "?",
+      ),
       h(StatusBadge, {
         partial: Boolean(
           (symbolScope ? history?.partial : status?.partial) ||
@@ -931,6 +1029,7 @@ export function App(props) {
             })
           : null,
     ),
+    sheetOpen ? h(ShortcutSheet, { onClose: () => setSheetOpen(false) }) : null,
     h(CommandPalette, {
       open: paletteOpen,
       onClose: () => setPaletteOpen(false),

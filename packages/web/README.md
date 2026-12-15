@@ -40,6 +40,12 @@ Both side panels collapse (the chevron in their header, or `[` for the files
 and `]` for the suspects) to a slim strip that names the panel and reopens it;
 the choice is remembered, and on a narrow window the suspects start collapsed.
 
+**Replay** (the button in the core sample, or `p`) plays the symbol's history
+from its oldest loaded version to the newest at ½× to 4×: the selection climbs
+the core, the diff animates each step, and a header shows the date and
+progress; it scrolls the symbol header away while it plays. `?` lists every
+shortcut. The overview's sediment record settles in when a repository opens.
+
 A symbol scrolls as one page: its header (name, path, vital statistics)
 scrolls away, the tab bar stays pinned and shows a compact name once the
 header is gone, and the core sample stays pinned beside the diff.

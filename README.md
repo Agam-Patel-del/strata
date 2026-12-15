@@ -198,6 +198,9 @@ Open `http://127.0.0.1:3141` after `strata serve`:
   Suspects are marked in red; renames, moves, splits and merges are tagged.
   Pick a layer (or use arrow keys / j and k) to see its commit, why Strata
   linked it to the previous version, and a diff between any two versions.
+- **Replay**: press the Replay button in the core sample (or `p`) to watch
+  the function evolve from its birth to today, one version at a time, at ½× to
+  4× speed. Press `?` for every keyboard shortcut.
 - **Source**, **Co-change** (what changes with it) and **Imports** (its file's
   importers and imports, as of the selected layer's commit).
 - **Suspects** (right column): ranked commits, each with the evidence behind
