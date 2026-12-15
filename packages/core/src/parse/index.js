@@ -208,6 +208,12 @@ export async function indexSymbols(db, repoPath, config, options = {}) {
       filename: fileURLToPath(new URL("./worker.js", import.meta.url)),
       minThreads: 1,
       maxThreads: workerBudget.workers(),
+      // Piscina's default (0) ends a worker above minThreads as soon as it is
+      // idle. Blobs are read from Git one at a time, so workers idle between jobs
+      // and were respawned, each reloading the tree-sitter WASM: 84 thread starts
+      // for 454 blobs on React's incremental run. The pool is closed explicitly on
+      // a resize and at the end, and the memory budget already counts every worker.
+      idleTimeout: 30_000,
       maxQueue: maxInFlight,
       resourceLimits: {
         maxOldGenerationSizeMb: config.limits.parseWorkerHeapMb,
