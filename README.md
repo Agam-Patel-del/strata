@@ -1,20 +1,305 @@
 # Strata
 
-Strata reconstructs how a codebase's symbols and architecture evolved over Git
-history. [STRATA.md](./STRATA.md) is the product and engineering source of
-truth.
+Strata reconstructs how a codebase came to be what it is. Git tells you what
+changed in a file; Strata follows each **function, method and class** through
+its history: when it was born, every change to it (and what kind of change),
+renames and moves across files, splits and merges, what tends to change with
+it, and which commits are the likely **suspects** for a regression.
 
-## Development setup
+[STRATA.md](./STRATA.md) is the product and engineering source of truth.
+
+## Status
+
+Strata is usable today on **JavaScript and TypeScript** repositories
+(`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`). Indexing,
+incremental re-indexing, every CLI command, the HTTP API and the web UI work
+end to end. Measured on real repositories (8-core laptop):
+
+| Repository | Commits indexed | First index | +100 new commits | Peak memory |
+| ---------- | --------------: | ----------: | ---------------: | ----------: |
+| ky         |             596 |       6.9 s |            6.9 s |      662 MB |
+| express    |           3,916 |        25 s |            0.8 s |      819 MB |
+| zod        |           2,333 |        53 s |            4.9 s |    1,102 MB |
+| React      |          15,095 |     9.6 min |           10.6 s |    1,381 MB |
+
+Queries (symbol history, co-change, suspects) answer in under 3 ms on React.
+Known limits are listed [below](#known-limits).
+
+## Requirements
 
 - Node.js 20 or newer
-- pnpm 10 (the repository pins its expected version in `package.json`)
+- pnpm 10
+- Git 2.31 or newer on `PATH`
+- Disk for the index: roughly 1-30x the size of the repository's `.git/objects`
+  (React: 2 GB index for a 1.2 GB object store; small repositories have higher
+  ratios)
+
+## Install
+
+```sh
+git clone <this repository> strata
+cd strata
+pnpm install
+pnpm build          # builds the web UI; needed only for `strata serve`
+```
+
+The CLI is `packages/cli/src/bin.js`. There is no global `strata` command after
+install; add an alias (or a shell function) so the commands below work as
+written:
+
+```sh
+alias strata="node /path/to/strata/packages/cli/src/bin.js"
+```
+
+## Quick start
+
+```sh
+# 1. Index a repository (first run reads all history; later runs add only new commits)
+strata index ~/code/my-app
+
+# 2. Pick any line inside a function and see that function's history
+strata history ~/code/my-app src/server/routes.ts:42
+
+# 3. What usually changes together with it
+strata cochange ~/code/my-app src/server/routes.ts:42
+
+# 4. Which commits are the likely suspects if it is broken now
+strata suspects ~/code/my-app src/server/routes.ts:42
+
+# 5. Browse everything in the web UI
+strata serve ~/code/my-app      # then open http://127.0.0.1:3141
+```
+
+The index is written to `<repo>/.strata/index.db`. Git will show `.strata/` as
+untracked; ignore it locally with:
+
+```sh
+echo ".strata/" >> ~/code/my-app/.git/info/exclude
+```
+
+or keep the index elsewhere with `--db <path>` (pass the same `--db` to every
+command).
+
+## Commands
+
+Every command accepts `--json` (machine-readable output on stdout). Progress
+and messages go to stderr. Exit codes: `0` ok, `1` error, `2` invalid
+arguments, `3` not found.
+
+A `<path>:<line>` target is any line inside the symbol you mean, as of the
+indexed HEAD. The path may be relative to the repository root
+(`src/a.ts`, `./src/a.ts`) or absolute inside the repository.
+
+### `strata index <repo>`
+
+Builds or updates the index: history, symbols, lineage, then analysis
+(change classes, co-change, imports, SZZ, suspects).
+
+| Option                         | Meaning                                                              |
+| ------------------------------ | -------------------------------------------------------------------- |
+| `--db <path>`                  | Index file (default `<repo>/.strata/index.db`)                       |
+| `--since <rev>`                | Start history after this revision (skip older history)               |
+| `--history first-parent\|full` | Follow first-parent history (default) or every commit                |
+| `--workers <n>`                | Parse worker count (default: automatic, sized to the memory budget)  |
+| `--reindex`                    | Drop history, lineage and analysis and rebuild (parse cache is kept) |
+| `--log-level <level>`          | JSON logs on stderr; `info` adds progress heartbeats every 5 s       |
+
+- **Run it again after you pull or commit.** Only new commits are processed
+  (express: 2 new commits in 0.3 s).
+- **Interrupting is safe.** Ctrl-C stops at the next checkpoint; the next run
+  continues from there. A killed process loses only the batch in progress.
+- **History rewritten** (rebase, force-push)? Strata detects it and asks for
+  `--reindex`.
+- The run ends with a summary of issues it recorded (files it could not parse
+  fully, skipped commits, and so on). They are expected on real repositories;
+  see `strata status`.
+
+### `strata status <repo>`
+
+Indexed HEAD versus repository HEAD, stages not yet caught up, and recorded
+issues by kind.
+
+### `strata history <repo> <path>:<line>`
+
+The symbol's versions, newest first, each with its change class and location.
+`--limit <n>` (default 50), `--oldest-first`, and `--cursor <c>` to continue
+from the `More: --cursor …` line a page prints.
+
+```text
+History for res.send (#7968, function), 2 of 36 versions, newest first:
+  [behavior] af2961f4 lib/response.js:126-223 (res.send)
+  [behavior] 9a34acf0 lib/response.js:126-222 (res.send)
+  More: --cursor 3900:23539
+```
+
+### `strata cochange <repo> <path>:<line>`
+
+Symbols that changed in the same commits, ranked by a recency-weighted score.
+`support` is how many commits changed both; `conf` is the share of this
+symbol's commits that also changed the partner. `--limit <n>` (default 25).
+
+### `strata suspects <repo> <path>:<line>`
+
+Commits ranked as likely sources of a regression in this symbol, each with the
+evidence behind its score (recent behavior change, SZZ links from later bug
+fixes, author churn, co-change activity). `--since <rev>` keeps suspects at or
+after a commit; `--limit <n>` (default 20).
+
+Suspects are **correlations, not proof**: use them to decide where to look
+first, then confirm with `strata bisect`.
+
+### `strata bisect <repo> --good <rev> --bad <rev> --cmd "<command>"`
+
+Runs `git bisect run` in a temporary worktree (your working tree is never
+touched) and reports the first commit where `<command>` exits non-zero.
+`--timeout <ms>` per step (default 30000). This is the only command that says
+a commit _introduced_ a failure.
+
+```sh
+strata bisect ~/code/my-app --good v2.3.0 --bad HEAD --cmd "npm test -- parser"
+```
+
+### `strata serve <repo>`
+
+Starts the HTTP API and the web UI (when built with `pnpm build`; otherwise the
+API only, with a warning). `--port <n>` (default 3141), `--host <addr>`
+(default 127.0.0.1). The server opens the index read-only, so you can keep it
+running and re-run `strata index` in another terminal.
+
+### `strata eval`
+
+Runs the evaluation harness on the synthetic corpus (for development).
+
+## Web UI
+
+Open `http://127.0.0.1:3141` after `strata serve`:
+
+- **File rail**: indexed files, filtered by path; open a file and click a line
+  to select the symbol around it (or press Ctrl-K to search symbols by name).
+- **Timeline**: every version of the symbol, colored by change class,
+  filterable by class and author. Suspects are ringed.
+- **Diff**: symbol-only diff between any two versions.
+- **Evidence**: why each lineage link was made (reason and score) and the
+  ranked suspects with their evidence.
+- **Co-change graph** and **dependency explorer** (import graph over time).
+- **Data issues badge**: shown when the symbol's history touches skipped or
+  partially parsed data.
+
+The HTTP endpoints are listed in [packages/server/README.md](./packages/server/README.md).
+
+## Reading the results
+
+**Change classes** (one per version):
+
+| Class       | Meaning                                                     |
+| ----------- | ----------------------------------------------------------- |
+| `add`       | The symbol first appears                                    |
+| `behavior`  | The code changed in a way that can change behavior          |
+| `signature` | Only the parameters or return type changed                  |
+| `format`    | Whitespace, comments or formatting only                     |
+| `refactor`  | Restructured: split, merged, or locals renamed consistently |
+| `rename`    | Same code under a new name                                  |
+| `move`      | Same code in a different file                               |
+| `delete`    | The symbol was removed                                      |
+
+**Lineage links** carry a type (`modified`, `renamed`, `moved`, `split`,
+`merged`), a score, and a human-readable reason, shown in the UI's evidence
+panel and in `--json` output. On hand-labeled commits from express, ky and zod,
+links are 100% precise and find 97.6% of the true transitions.
+
+Symbols without a declared name get stable synthetic names: functions assigned
+to a path use the path (`app.listen`, `Foo.prototype.bar`), test callbacks use
+the call and string (`describe("parse").it("rejects empty input")`), and other
+anonymous functions are numbered within their parent (`<anon@parent:1>`).
+
+## Configuration
+
+Optional `<repo>/strata.config.json`; every value has a default. Common ones:
+
+```json
+{
+  "history": { "mode": "first-parent", "since": null },
+  "limits": {
+    "maxBlobBytes": 1048576,
+    "maxFilesPerCommitForSymbols": 5000,
+    "memoryBudgetMb": 1024
+  },
+  "analysis": {
+    "bugFixKeywords": [
+      "fix",
+      "fixes",
+      "fixed",
+      "bug",
+      "regression",
+      "hotfix",
+      "patch",
+      "defect",
+      "crash"
+    ]
+  },
+  "exclude": [
+    "node_modules/**",
+    "dist/**",
+    "build/**",
+    "**/*.min.js",
+    "**/package-lock.json",
+    "**/pnpm-lock.yaml",
+    "**/yarn.lock",
+    "**/bun.lockb"
+  ]
+}
+```
+
+The values above are the defaults. Every setting, with its default and allowed
+range, is in [packages/core/src/config/index.js](./packages/core/src/config/index.js).
+Changing a lineage setting rebuilds lineage on the next `strata index` (no
+re-parsing); changing history settings asks for `--reindex`.
+
+## Known limits
+
+- **Languages:** JavaScript and TypeScript only.
+- **Large histories:** React (15k commits) takes about 10 minutes to index the
+  first time. A repository with 100k commits has not been benchmarked; expect
+  over an hour at the measured rate (about 26 commits/s).
+- **Memory:** peak about 1.4 GB on React, under the 2 GB design limit. Lower
+  `limits.memoryBudgetMb` or `--workers` on small machines.
+- **Skipped input:** files over 1 MiB, binary, minified and vendored files,
+  and commits touching over 5,000 files are not parsed. They are recorded as
+  issues (`strata status`) and flagged in the UI, never silently dropped.
+- **Unparseable or heavily rewritten code:** lineage keeps the last good
+  version and shows a score; heavily rewritten functions may start a new
+  history instead of linking to the old one.
+- **Suspects** rank evidence; they do not prove a cause. Only `strata bisect`
+  does that.
+- **Branches:** history follows first parents by default (merged branches
+  appear as their merge commit).
+
+## Troubleshooting
+
+- **`index` says history was rewritten:** run `strata index <repo> --reindex`.
+- **`history` finds no symbol at a line:** the line is outside any function or
+  class at the indexed HEAD; run `strata index` first if you have new commits.
+- **`serve` warns that the UI is not built:** run `pnpm build` in the Strata
+  checkout.
+- **Many `parse_partial` issues:** files with syntax the grammar cannot fully
+  parse; their other symbols are still indexed.
+- **`szz_git_error` issues:** usually old submodule paths that `git blame`
+  cannot read; harmless.
+- **Slow or memory-heavy run:** use `--log-level info` to watch progress and
+  memory per stage; reduce `--workers` or `limits.memoryBudgetMb`.
+
+## Development
 
 ```sh
 pnpm install
-pnpm check
+pnpm check          # typecheck, lint, format check, all tests
+pnpm eval:check     # synthetic lineage and analysis evaluation vs baselines
+pnpm eval:real      # real-repository lineage and SZZ evaluations
+node bench/real.js react --write   # real-repository benchmark (10-15 min)
 ```
 
-The workspace is split into `core`, `lineage`, `analysis`, `server`, `cli`, and
-`web` packages. Core owns shared configuration, structured logging, and the
-SQLite schema/migration runner; package dependencies follow the direction
-documented in [STRATA.md](./STRATA.md).
+The workspace has `core`, `lineage`, `analysis`, `server`, `cli` and `web`
+packages, with dependencies in one direction:
+`web -> server -> analysis -> lineage -> core`. Plain JavaScript (ESM) with
+JSDoc types; no build step except the web UI. Read AGENTS.md and STRATA.md
+before changing anything.
