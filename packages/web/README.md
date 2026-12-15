@@ -36,6 +36,10 @@ Plain-ESM React + Vite UI for Strata, served by `strata serve`. Build it with
   "Ranked by evidence. Not proof of cause."; below, structural events
   (renames, moves, splits, merges) from refactor attribution.
 
+Both side panels collapse (the chevron in their header, or `[` for the files
+and `]` for the suspects) to a slim strip that names the panel and reopens it;
+the choice is remembered, and on a narrow window the suspects start collapsed.
+
 The URL carries the repository, symbol and view (`?repo=&symbol=&view=`), so
 links and the browser's back button work.
 

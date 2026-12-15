@@ -337,13 +337,109 @@ kbd {
    Body: rail | stage | side
    ============================================================ */
 
+/* Three columns always (rail, stage, side); a collapsed panel keeps a slim
+   strip, and the stage takes the room. */
 .body {
+  --rail-col: var(--rail-w);
+  --side-col: 0px;
   display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-columns: var(--rail-col) minmax(0, 1fr) var(--side-col);
   min-height: 0;
+  transition: grid-template-columns 0.26s var(--ease-out);
+}
+.body.rail-closed {
+  --rail-col: var(--strip-w);
 }
 .body.has-side {
-  grid-template-columns: var(--rail-w) minmax(0, 1fr) var(--side-w);
+  --side-col: var(--side-w);
+}
+.body.has-side.side-closed {
+  --side-col: var(--strip-w);
+}
+
+/* ---------- collapsed panel strips ---------- */
+
+.strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  min-height: 0;
+  padding: 14px 0 12px;
+  color: var(--ink-3);
+  background: var(--bg);
+  position: relative;
+  transition:
+    color 0.15s,
+    background 0.15s;
+  animation: fade 0.2s ease;
+}
+.strip-left {
+  border-right: 1px solid var(--line);
+}
+.strip-right {
+  border-left: 1px solid var(--line);
+}
+.strip:hover {
+  color: var(--ink);
+  background: var(--bg-raised);
+}
+.strip:hover .strip-chevron {
+  color: var(--accent);
+}
+.strip-text {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  writing-mode: vertical-rl;
+  min-height: 0;
+  overflow: hidden;
+}
+.strip-left .strip-text {
+  transform: rotate(180deg);
+}
+.strip-label {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+.strip-detail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-3);
+  max-height: 50vh;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.strip-alert {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 22%, transparent);
+}
+.strip-key {
+  margin-top: auto;
+}
+
+.collapse {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-s);
+  color: var(--ink-3);
+}
+.collapse:hover {
+  color: var(--ink);
+  background: var(--bg-hover);
+}
+.side-head .collapse {
+  margin-left: auto;
+  align-self: center;
 }
 
 .stage {
@@ -362,7 +458,14 @@ kbd {
   background: var(--bg);
 }
 .rail-head {
-  padding: 12px 12px 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 8px 8px 12px;
+}
+.rail-head .rail-filter {
+  flex: 1;
+  min-width: 0;
 }
 .rail-filter {
   display: flex;
@@ -505,7 +608,8 @@ kbd {
 
 .overview {
   padding: 44px 48px 64px;
-  max-width: 1240px;
+  max-width: 1320px;
+  margin: 0 auto;
   animation: rise 0.45s var(--ease-out);
 }
 @keyframes rise {
@@ -2395,12 +2499,6 @@ kbd {
   }
 }
 @media (max-width: 1050px) {
-  .body.has-side {
-    grid-template-columns: var(--rail-w) minmax(0, 1fr);
-  }
-  .body.has-side .side {
-    display: none;
-  }
   .history {
     grid-template-columns: 1fr;
   }

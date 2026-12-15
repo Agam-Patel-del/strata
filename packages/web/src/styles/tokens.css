@@ -11,6 +11,7 @@
 
   --rail-w: 276px;
   --side-w: 372px;
+  --strip-w: 40px;
   --bar-h: 52px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);

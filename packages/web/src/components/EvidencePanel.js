@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { EVIDENCE_LABELS, classInfo } from "../classes.js";
 import { formatDate, shortOid, subjectOf } from "../format.js";
+import { CollapseButton } from "./PanelStrip.js";
 
 const h = React.createElement;
 
@@ -20,6 +21,7 @@ const h = React.createElement;
  *   edges?: unknown[],
  *   selectedOid?: string|null,
  *   onSelectCommit?: (oid: string) => void,
+ *   onCollapse?: () => void,
  * }} props
  */
 export function EvidencePanel({
@@ -27,6 +29,7 @@ export function EvidencePanel({
   refactors = [],
   selectedOid = null,
   onSelectCommit,
+  onCollapse,
 }) {
   const [expanded, setExpanded] = useState(/** @type {string|null} */ (null));
   const [showAll, setShowAll] = useState(false);
@@ -44,6 +47,14 @@ export function EvidencePanel({
         { className: "side-head" },
         h("h2", null, "Suspects"),
         h("span", { className: "side-count mono" }, String(suspects.length)),
+        onCollapse
+          ? h(CollapseButton, {
+              side: "right",
+              label: "suspects",
+              shortcut: "]",
+              onClick: onCollapse,
+            })
+          : null,
       ),
       h(
         "p",

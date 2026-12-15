@@ -2,6 +2,7 @@
 
 import React from "react";
 import { leafName, splitPath } from "../format.js";
+import { CollapseButton } from "./PanelStrip.js";
 
 const h = React.createElement;
 
@@ -37,6 +38,7 @@ const KIND_GLYPH = /** @type {Record<string, string>} */ ({
  *   onOpenFile: (path: string) => void,
  *   onSelectSymbol: (path: string, line: number) => void,
  *   onLoadMore: () => void,
+ *   onCollapse?: () => void,
  * }} props
  */
 export function FileRail({
@@ -51,6 +53,7 @@ export function FileRail({
   onOpenFile,
   onSelectSymbol,
   onLoadMore,
+  onCollapse,
 }) {
   return h(
     "nav",
@@ -98,6 +101,14 @@ export function FileRail({
           onChange: (/** @type {any} */ e) => onFilterChange(e.target.value),
         }),
       ),
+      onCollapse
+        ? h(CollapseButton, {
+            side: "left",
+            label: "files",
+            shortcut: "[",
+            onClick: onCollapse,
+          })
+        : null,
     ),
     h(
       "div",

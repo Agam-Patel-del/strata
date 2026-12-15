@@ -19,6 +19,7 @@ import { FileViewerPanel } from "../src/components/FileViewerPanel.js";
 import { CoreSample, LAYER_HEIGHT } from "../src/components/CoreSample.js";
 import { DependencyExplorerPanel } from "../src/components/DependencyExplorerPanel.js";
 import { Overview } from "../src/components/Overview.js";
+import { PanelStrip } from "../src/components/PanelStrip.js";
 import { RepoSwitcher } from "../src/components/RepoSwitcher.js";
 import { StatusBadge } from "../src/components/StatusBadge.js";
 import { FileRail } from "../src/components/FileRail.js";
@@ -270,6 +271,42 @@ describe("web UI virtualization, graph caps, and diff", () => {
         React.createElement(StatusBadge, { partial: false, scope: "symbol" }),
       ),
     ).toContain("Complete history");
+  });
+
+  it("collapses side panels to strips that name the panel and its shortcut", () => {
+    const strip = renderToStaticMarkup(
+      React.createElement(PanelStrip, {
+        side: "right",
+        label: "Suspects",
+        detail: "12",
+        alert: true,
+        shortcut: "]",
+        onOpen: () => {},
+      }),
+    );
+    expect(strip).toContain("Suspects");
+    expect(strip).toContain("12");
+    expect(strip).toContain("strip-alert");
+    expect(strip).toContain('aria-label="Show suspects"');
+    expect(strip).toContain("]</kbd>");
+
+    const rail = renderToStaticMarkup(
+      React.createElement(FileRail, {
+        files: [],
+        hasMore: false,
+        loadingMore: false,
+        filter: "",
+        openPath: null,
+        openSymbols: [],
+        selectedSymbolId: null,
+        onFilterChange: () => {},
+        onOpenFile: () => {},
+        onSelectSymbol: () => {},
+        onLoadMore: () => {},
+        onCollapse: () => {},
+      }),
+    );
+    expect(rail).toContain('aria-label="Hide files"');
   });
 
   it("shows the current repository and lists unavailable ones as such", () => {

@@ -30,6 +30,7 @@ import { EvidencePanel } from "./components/EvidencePanel.js";
 import { FileRail } from "./components/FileRail.js";
 import { FileViewerPanel } from "./components/FileViewerPanel.js";
 import { LayerDetail } from "./components/LayerDetail.js";
+import { PanelStrip } from "./components/PanelStrip.js";
 import { Overview } from "./components/Overview.js";
 import { RepoSwitcher } from "./components/RepoSwitcher.js";
 import { StatusBadge } from "./components/StatusBadge.js";
@@ -52,6 +53,31 @@ const HISTORY_PAGE = 200;
 
 /** @typedef {import("./components/SymbolHeader.js").SymbolView} SymbolView */
 /** @typedef {{ symbolId: number, qualifiedName: string, kind: string, path: string, startLine: number, endLine: number }} OpenSymbol */
+
+const PANELS_KEY = "strata.panels";
+
+/**
+ * Which side panels are open: the stored choice, or by default both on a wide
+ * window and only the files on a narrow one.
+ * @returns {{ rail: boolean, side: boolean }}
+ */
+function readPanels() {
+  const wide = typeof window === "undefined" || window.innerWidth >= 1100;
+  try {
+    const stored = JSON.parse(
+      window.localStorage.getItem(PANELS_KEY) ?? "null",
+    );
+    if (
+      stored &&
+      typeof stored.rail === "boolean" &&
+      typeof stored.side === "boolean"
+    )
+      return stored;
+  } catch {
+    // storage unavailable or malformed
+  }
+  return { rail: true, side: wide };
+}
 
 /** @returns {{ repo: string|null, symbol: number|null, view: SymbolView }} */
 function readUrl() {
@@ -177,6 +203,18 @@ export function App(props) {
   const [deps, setDeps] = useState(initialData?.deps ?? null);
   const [depsLoading, setDepsLoading] = useState(false);
 
+  const [panels, setPanels] = useState(() => readPanels());
+  const togglePanel = useCallback((/** @type {'rail'|'side'} */ which) => {
+    setPanels((prev) => {
+      const next = { ...prev, [which]: !prev[which] };
+      try {
+        window.localStorage.setItem(PANELS_KEY, JSON.stringify(next));
+      } catch {
+        // storage unavailable
+      }
+      return next;
+    });
+  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toast, setToast] = useState(
@@ -216,6 +254,22 @@ export function App(props) {
         setPaletteOpen((v) => !v);
       } else if (e.key === "Escape") {
         setDrawerOpen(false);
+      } else if (
+        (e.key === "[" || e.key === "]") &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        // Not while typing in a field.
+        const t = /** @type {HTMLElement|null} */ (e.target);
+        if (
+          t &&
+          (t.isContentEditable ||
+            ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))
+        )
+          return;
+        e.preventDefault();
+        togglePanel(e.key === "[" ? "rail" : "side");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -805,45 +859,70 @@ export function App(props) {
     ),
     h(
       "div",
-      { className: `body${symbol ? " has-side" : ""}` },
-      h(FileRail, {
-        // The open file stays reachable even when it is not on the loaded page.
-        files:
-          fileData && !railFiles.items.some((f) => f.path === fileData.path)
-            ? [
-                {
-                  path: fileData.path,
-                  symbolCount: fileData.symbols?.length ?? 0,
-                },
-                ...railFiles.items,
-              ]
-            : railFiles.items,
-        hasMore: Boolean(railFiles.nextCursor),
-        loadingMore: railLoadingMore,
-        filter: railFilter,
-        openPath: fileData?.path ?? null,
-        openSymbols: fileData?.symbols ?? [],
-        selectedSymbolId: symbol?.symbolId ?? null,
-        onFilterChange: setRailFilter,
-        onOpenFile: (path) => {
-          if (fileData?.path === path) {
-            setFileData(null);
-            return;
-          }
-          void loadFile(path);
-        },
-        onSelectSymbol: (path, line) => void openSymbolAt(path, line),
-        onLoadMore: () => void loadMoreFiles(),
-      }),
-      h("main", { id: "stage", className: "stage" }, stage),
-      symbol
-        ? h(EvidencePanel, {
-            suspects,
-            refactors: history?.refactors ?? [],
-            selectedOid: selectedVersion?.commit_oid ?? null,
-            onSelectCommit: (oid) => void selectCommit(oid),
+      {
+        className: [
+          "body",
+          panels.rail ? "rail-open" : "rail-closed",
+          symbol ? `has-side ${panels.side ? "side-open" : "side-closed"}` : "",
+        ].join(" "),
+      },
+      !panels.rail
+        ? h(PanelStrip, {
+            side: "left",
+            label: "Files",
+            detail: fileData?.path ? fileData.path.split("/").pop() : null,
+            shortcut: "[",
+            onOpen: () => togglePanel("rail"),
           })
-        : null,
+        : h(FileRail, {
+            onCollapse: () => togglePanel("rail"),
+            // The open file stays reachable even when it is not on the loaded page.
+            files:
+              fileData && !railFiles.items.some((f) => f.path === fileData.path)
+                ? [
+                    {
+                      path: fileData.path,
+                      symbolCount: fileData.symbols?.length ?? 0,
+                    },
+                    ...railFiles.items,
+                  ]
+                : railFiles.items,
+            hasMore: Boolean(railFiles.nextCursor),
+            loadingMore: railLoadingMore,
+            filter: railFilter,
+            openPath: fileData?.path ?? null,
+            openSymbols: fileData?.symbols ?? [],
+            selectedSymbolId: symbol?.symbolId ?? null,
+            onFilterChange: setRailFilter,
+            onOpenFile: (path) => {
+              if (fileData?.path === path) {
+                setFileData(null);
+                return;
+              }
+              void loadFile(path);
+            },
+            onSelectSymbol: (path, line) => void openSymbolAt(path, line),
+            onLoadMore: () => void loadMoreFiles(),
+          }),
+      h("main", { id: "stage", className: "stage" }, stage),
+      symbol && !panels.side
+        ? h(PanelStrip, {
+            side: "right",
+            label: "Suspects",
+            detail: String(suspects.length),
+            alert: suspects.length > 0,
+            shortcut: "]",
+            onOpen: () => togglePanel("side"),
+          })
+        : symbol
+          ? h(EvidencePanel, {
+              onCollapse: () => togglePanel("side"),
+              suspects,
+              refactors: history?.refactors ?? [],
+              selectedOid: selectedVersion?.commit_oid ?? null,
+              onSelectCommit: (oid) => void selectCommit(oid),
+            })
+          : null,
     ),
     h(CommandPalette, {
       open: paletteOpen,

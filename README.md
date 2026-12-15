@@ -202,6 +202,8 @@ Open `http://127.0.0.1:3141` after `strata serve`:
   importers and imports, as of the selected layer's commit).
 - **Suspects** (right column): ranked commits, each with the evidence behind
   its score.
+- **More room**: hide the files panel with `[` and the suspects with `]` (or
+  the arrow in each panel's header); a slim strip brings each one back.
 - **Data badge** (top right): says when what you are looking at is partial and
   why; click it for the index's health.
 
