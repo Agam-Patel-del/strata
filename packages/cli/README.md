@@ -8,7 +8,8 @@ Commander-based CLI for Strata (`strata`):
 - `strata cochange <repo> <path>:<line> [--db path] [--limit N]`
 - `strata suspects <repo> <path>:<line> [--db path] [--since rev] [--limit N]`
 - `strata bisect <repo> --good <rev> --bad <rev> --cmd "<test command>"`
-- `strata serve <repo> [--db path] [--port N] [--host addr]`: serves the web UI when it is built (`pnpm build`), otherwise the API only, with a warning
+- `strata serve [repo] [--db path] [--port N] [--host addr]`: serves every repository in the registry (plus `<repo>`, which the UI opens on), with the web UI when it is built (`pnpm build`), otherwise the API only, with a warning; exits with an error when the port is in use
+- `strata repos [--json]` / `strata repos remove <repo>`: the registry of indexed repositories (`$STRATA_HOME/repos.json`, default `~/.strata`), written by every successful `strata index`
 - `strata eval [--write-result]`
 
 All commands support `--json`, write progress to `stderr`, results to `stdout`, and return meaningful exit codes (`0` ok, `1` error, `2` invalid arguments, `3` not found).

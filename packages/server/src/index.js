@@ -1,6 +1,9 @@
 // @ts-check
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import http from "node:http";
+import { basename, dirname, resolve } from "node:path";
 import express from "express";
 import { z } from "zod";
 import {
@@ -8,6 +11,7 @@ import {
   createQueryBudget,
   getIndexStatus,
   openReadOnlyDatabase,
+  repoIdForPath,
 } from "@strata/core";
 import {
   getSymbolHistoryPage,
@@ -1029,15 +1033,199 @@ export function createApp(options) {
 }
 
 /**
- * Start the Strata HTTP query API server backed by a read-only SQLite connection.
- * @param {{ dbPath: string, repoPath?: string, port?: number, host?: string, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
+ * A repository the server can answer for.
+ * @typedef {{ id: string, name: string, path: string, dbPath: string, indexedAt?: string|null }} ServedRepo
+ */
+
+/**
+ * Express app serving several indexed repositories, each with its own read-only
+ * database opened on first use:
+ *
+ * - `GET /api/repos`: the repositories, with the default one marked
+ * - `/api/r/:repoId/...`: the single-repository API (`createApp`) for that repository
+ * - `/api/...`: the same API for the default repository
+ * - everything else: the web UI, when `staticDir` is set
+ *
+ * @param {{ repos: ServedRepo[], defaultRepoId?: string|null, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
+ * @returns {{ app: import("express").Express, close: () => void }}
+ */
+export function createMultiRepoApp(options) {
+  const repos = options.repos;
+  const defaultRepoId = options.defaultRepoId ?? repos[0]?.id ?? null;
+  /** @type {Map<string, { db: import("better-sqlite3").Database, app: import("express").Express }>} */
+  const opened = new Map();
+
+  /** @param {ServedRepo} repo */
+  const openRepo = (repo) => {
+    let entry = opened.get(repo.id);
+    if (!entry) {
+      const db = openReadOnlyDatabase(repo.dbPath);
+      entry = {
+        db,
+        app: createApp({
+          db,
+          repoPath: repo.path,
+          queryBudgetMs: options.queryBudgetMs,
+          maxResponseBytes: options.maxResponseBytes,
+        }),
+      };
+      opened.set(repo.id, entry);
+    }
+    return entry;
+  };
+
+  /**
+   * Summary of one repository for the picker. An index that cannot be opened is
+   * listed as unavailable with the reason, not hidden.
+   * @param {ServedRepo} repo
+   */
+  const describeRepo = (repo) => {
+    const base = {
+      id: repo.id,
+      name: repo.name,
+      path: repo.path,
+      indexedAt: repo.indexedAt ?? null,
+      isDefault: repo.id === defaultRepoId,
+    };
+    if (!existsSync(repo.dbPath)) {
+      return { ...base, available: false, error: "Index file not found" };
+    }
+    try {
+      const { db } = openRepo(repo);
+      const commits = /** @type {{ n: number, last: number|null }} */ (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS n, MAX(committed_at) AS last FROM commits",
+          )
+          .get()
+      );
+      const symbols = /** @type {{ n: number }} */ (
+        db
+          .prepare(
+            "SELECT COUNT(*) AS n FROM symbols WHERE last_commit_seq IS NULL",
+          )
+          .get()
+      );
+      return {
+        ...base,
+        available: true,
+        commitCount: commits.n,
+        lastCommitAt: commits.last,
+        liveSymbols: symbols.n,
+      };
+    } catch (err) {
+      return {
+        ...base,
+        available: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  };
+
+  /**
+   * Hand a request to a repository's app, which routes on `/api/...`.
+   * @param {ServedRepo|undefined} repo
+   * @param {import("express").Request} req
+   * @param {import("express").Response} res
+   * @param {import("express").NextFunction} next
+   */
+  const forward = (repo, req, res, next) => {
+    if (!repo) {
+      res.status(404).json({ error: "Unknown repository" });
+      return;
+    }
+    if (!existsSync(repo.dbPath)) {
+      res
+        .status(404)
+        .json({ error: `Index not found for ${repo.name}: ${repo.dbPath}` });
+      return;
+    }
+    let entry;
+    try {
+      entry = openRepo(repo);
+    } catch (err) {
+      res.status(500).json({
+        error: `Could not open the index for ${repo.name}`,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    req.url = `/api${req.url}`;
+    entry.app(req, res, next);
+  };
+
+  const app = express();
+  app.disable("x-powered-by");
+
+  app.get("/api/repos", (_req, res) => {
+    res.json({ defaultRepoId, repos: repos.map(describeRepo) });
+  });
+  app.use("/api/r/:repoId", (req, res, next) => {
+    forward(
+      repos.find((r) => r.id === req.params.repoId),
+      req,
+      res,
+      next,
+    );
+  });
+  app.use("/api", (req, res, next) => {
+    forward(
+      repos.find((r) => r.id === defaultRepoId),
+      req,
+      res,
+      next,
+    );
+  });
+  if (options.staticDir) {
+    app.use(express.static(options.staticDir));
+  }
+
+  return {
+    app,
+    close: () => {
+      for (const { db } of opened.values()) {
+        try {
+          db.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+      opened.clear();
+    },
+  };
+}
+
+/**
+ * Start the Strata HTTP server: one repository (`dbPath`, `repoPath`) or several
+ * (`repos`, `defaultRepoId`), each index opened read-only. Rejects when the port
+ * cannot be bound (for example, another server already uses it).
+ * @param {{ dbPath?: string, repoPath?: string, repos?: ServedRepo[], defaultRepoId?: string|null, port?: number, host?: string, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
  * @returns {Promise<{ server: import("node:http").Server, port: number, close: () => Promise<void> }>}
  */
 export async function startServer(options) {
-  const db = openReadOnlyDatabase(options.dbPath);
-  const app = createApp({
-    db,
-    repoPath: options.repoPath,
+  /** @type {ServedRepo[]} */
+  let repos;
+  if (options.repos) {
+    repos = options.repos;
+  } else if (options.dbPath) {
+    const path = resolve(options.repoPath ?? dirname(options.dbPath));
+    repos = [
+      {
+        id: repoIdForPath(path),
+        name: basename(path) || path,
+        path,
+        dbPath: resolve(options.dbPath),
+      },
+    ];
+    // Fail now, as a single-repository server always has: an index that cannot
+    // be opened is an error, not an empty listing.
+    openReadOnlyDatabase(repos[0].dbPath).close();
+  } else {
+    throw new Error("startServer needs dbPath or repos");
+  }
+  const multi = createMultiRepoApp({
+    repos,
+    defaultRepoId: options.defaultRepoId ?? repos[0]?.id ?? null,
     queryBudgetMs: options.queryBudgetMs,
     maxResponseBytes: options.maxResponseBytes,
     staticDir: options.staticDir,
@@ -1046,35 +1234,38 @@ export async function startServer(options) {
   const port = options.port ?? 3141;
   const host = options.host ?? "127.0.0.1";
 
-  return new Promise((resolve, reject) => {
-    const server = app.listen(port, host, () => {
+  return new Promise((resolvePromise, reject) => {
+    const server = http.createServer(multi.app);
+    server.once("error", (err) => {
+      multi.close();
+      /** @type {NodeJS.ErrnoException} */
+      const e = err;
+      reject(
+        e.code === "EADDRINUSE"
+          ? Object.assign(
+              new Error(
+                `Port ${port} on ${host} is already in use (is another \`strata serve\` running?). Stop it, or pass --port.`,
+              ),
+              { code: "EADDRINUSE" },
+            )
+          : err,
+      );
+    });
+    server.listen(port, host, () => {
       const addr = server.address();
-      const boundPort =
-        addr && typeof addr === "object" ? addr.port : (options.port ?? 3141);
-      resolve({
+      const boundPort = addr && typeof addr === "object" ? addr.port : port;
+      resolvePromise({
         server,
         port: boundPort,
         close: () =>
           new Promise((resClose, rejClose) => {
             server.close((err) => {
-              try {
-                db.close();
-              } catch {
-                // ignore close errors
-              }
+              multi.close();
               if (err) rejClose(err);
               else resClose();
             });
           }),
       });
-    });
-    server.on("error", (err) => {
-      try {
-        db.close();
-      } catch {
-        // ignore
-      }
-      reject(err);
     });
   });
 }

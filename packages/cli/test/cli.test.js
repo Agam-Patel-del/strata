@@ -374,4 +374,52 @@ describe("CLI paths, history order and status (Phase E)", () => {
     expect(statusText).toContain("Stages       : all caught up");
     expect(statusText).toMatch(/symbol-index\/parse_partial/);
   });
+
+  it("records indexed repositories, lists and forgets them, and serve needs one", async () => {
+    const previous = process.env.STRATA_HOME;
+    process.env.STRATA_HOME = makeTempDir("strata-cli-home-");
+    try {
+      const empty = await runCli(["serve", "--port", "0", "--json"]);
+      expect(empty.exitCode).toBe(EXIT_CODES.NOT_FOUND);
+      expect(empty.stdout + empty.stderr).toMatch(/No indexed repositories/);
+
+      const repoDir = makeTempDir("strata-cli-reg-");
+      execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "CLI Test"], {
+        cwd: repoDir,
+      });
+      execFileSync("git", ["config", "user.email", "cli@example.com"], {
+        cwd: repoDir,
+      });
+      commitFiles(
+        repoDir,
+        { "a.js": "export function a() {\n  return 1;\n}\n" },
+        "init",
+        1_730_000_000,
+      );
+      const dbPath = join(makeTempDir("strata-cli-reg-db-"), "index.db");
+      const idx = await runCli(["index", repoDir, "--db", dbPath, "--json"]);
+      expect(idx.exitCode).toBe(EXIT_CODES.OK);
+
+      const listed = JSON.parse((await runCli(["repos", "--json"])).stdout);
+      expect(
+        listed.repos.map((/** @type {any} */ r) => [
+          r.path,
+          r.dbPath,
+          r.indexExists,
+        ]),
+      ).toEqual([[repoDir, dbPath, true]]);
+
+      const removed = await runCli(["repos", "remove", repoDir, "--json"]);
+      expect(removed.exitCode).toBe(EXIT_CODES.OK);
+      expect(
+        JSON.parse((await runCli(["repos", "--json"])).stdout).repos,
+      ).toEqual([]);
+      const again = await runCli(["repos", "remove", repoDir, "--json"]);
+      expect(again.exitCode).toBe(EXIT_CODES.NOT_FOUND);
+    } finally {
+      if (previous === undefined) delete process.env.STRATA_HOME;
+      else process.env.STRATA_HOME = previous;
+    }
+  });
 });

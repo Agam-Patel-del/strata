@@ -26,3 +26,11 @@ export {
 } from "./parse/index.js";
 
 export { collectWithBudget, createQueryBudget } from "./query/budget.js";
+export {
+  listRegisteredRepos,
+  registerRepo,
+  registryPath,
+  repoIdForPath,
+  strataHome,
+  unregisterRepo,
+} from "./registry.js";

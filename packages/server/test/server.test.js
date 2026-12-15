@@ -425,3 +425,123 @@ describe("HTTP query API server", () => {
     }
   });
 });
+
+describe("several repositories in one server", () => {
+  /**
+   * An indexed one-commit repository.
+   * @param {string} prefix
+   * @param {string} source
+   */
+  async function indexedRepo(prefix, source) {
+    const repoDir = makeTempDir(prefix);
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Multi Test"], {
+      cwd: repoDir,
+    });
+    execFileSync("git", ["config", "user.email", "multi@example.com"], {
+      cwd: repoDir,
+    });
+    const head = commitFiles(
+      repoDir,
+      { "src/a.js": source },
+      "init",
+      1_720_000_000,
+    );
+    const dbPath = join(makeTempDir(`${prefix}db-`), "index.db");
+    const db = openDatabase(dbPath);
+    try {
+      const config = parseConfig({});
+      await indexRepository(db, repoDir, config);
+      buildLineage(db, config);
+      await analyzeRepository(db, repoDir, config);
+    } finally {
+      db.close();
+    }
+    return { repoDir, dbPath, head };
+  }
+
+  it("lists the repositories, routes each one's API by ID, and answers /api for the default", async () => {
+    const one = await indexedRepo(
+      "strata-multi-one-",
+      "export function one() {\n  return 1;\n}\n",
+    );
+    const two = await indexedRepo(
+      "strata-multi-two-",
+      "export function two() {\n  return 2;\n}\nexport function more() {\n  return 3;\n}\n",
+    );
+    const repos = [
+      { id: "r1", name: "one", path: one.repoDir, dbPath: one.dbPath },
+      { id: "r2", name: "two", path: two.repoDir, dbPath: two.dbPath },
+      {
+        id: "gone",
+        name: "gone",
+        path: "/nowhere",
+        dbPath: join(makeTempDir("strata-multi-gone-"), "index.db"),
+      },
+    ];
+    const handle = await startServer({ repos, defaultRepoId: "r2", port: 0 });
+    const base = `http://127.0.0.1:${handle.port}`;
+    try {
+      const list = await (await fetch(`${base}/api/repos`)).json();
+      expect(list.defaultRepoId).toBe("r2");
+      expect(
+        list.repos.map((/** @type {any} */ r) => [
+          r.id,
+          r.available,
+          r.isDefault,
+        ]),
+      ).toEqual([
+        ["r1", true, false],
+        ["r2", true, true],
+        ["gone", false, false],
+      ]);
+      expect(list.repos[0].commitCount).toBe(1);
+      expect(list.repos[1].liveSymbols).toBe(2);
+
+      const s1 = await (await fetch(`${base}/api/r/r1/status`)).json();
+      const s2 = await (await fetch(`${base}/api/r/r2/status`)).json();
+      expect(s1.headOid).toBe(one.head);
+      expect(s2.headOid).toBe(two.head);
+      const sDefault = await (await fetch(`${base}/api/status`)).json();
+      expect(sDefault.headOid).toBe(two.head);
+
+      const sym = await (
+        await fetch(`${base}/api/r/r1/symbol?path=src/a.js&line=2`)
+      ).json();
+      expect(sym.symbol.qualifiedName).toBe("one");
+
+      const unknown = await fetch(`${base}/api/r/nope/status`);
+      expect(unknown.status).toBe(404);
+      const missing = await fetch(`${base}/api/r/gone/status`);
+      expect(missing.status).toBe(404);
+      expect((await missing.json()).error).toMatch(/Index not found/);
+      const badRoute = await fetch(`${base}/api/r/r1/nothing-here`);
+      expect(badRoute.status).toBe(404);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("rejects with a clear error when the port is already in use", async () => {
+    const one = await indexedRepo(
+      "strata-multi-port-",
+      "export function one() {\n  return 1;\n}\n",
+    );
+    const first = await startServer({
+      dbPath: one.dbPath,
+      repoPath: one.repoDir,
+      port: 0,
+    });
+    try {
+      await expect(
+        startServer({
+          dbPath: one.dbPath,
+          repoPath: one.repoDir,
+          port: first.port,
+        }),
+      ).rejects.toThrow(/already in use/);
+    } finally {
+      await first.close();
+    }
+  });
+});

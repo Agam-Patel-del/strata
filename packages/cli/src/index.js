@@ -2,7 +2,15 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  resolve,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import {
@@ -11,8 +19,13 @@ import {
   getIndexStatus,
   indexRepository,
   openDatabase,
+  listRegisteredRepos,
   openReadOnlyDatabase,
   parseConfig,
+  registerRepo,
+  registryPath,
+  repoIdForPath,
+  unregisterRepo,
 } from "@strata/core";
 import {
   buildLineageAsync,
@@ -322,6 +335,16 @@ export function createCli(io = {}) {
           logger.warn(
             { event: "issues", count: newIssueCount, byKind: newIssues },
             `${newIssueCount} issue(s) recorded`,
+          );
+        }
+
+        // Remember the repository so `strata serve` can offer it. A registry
+        // that cannot be written costs only the listing, never the index.
+        try {
+          registerRepo({ repoPath, dbPath });
+        } catch (err) {
+          writeErr(
+            `Warning: could not record ${repoPath} in ${registryPath()}: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
 
@@ -744,11 +767,13 @@ export function createCli(io = {}) {
       }
     });
 
-  // strata serve <repo>
+  // strata serve [repo]
   program
-    .command("serve <repo>")
-    .description("Start the Strata HTTP query API server")
-    .option("--db <path>", "SQLite index database path")
+    .command("serve [repo]")
+    .description(
+      "Start the web UI and HTTP API for every indexed repository (opens on <repo> when given)",
+    )
+    .option("--db <path>", "SQLite index database path for <repo>")
     .option("--port <n>", "HTTP port", "3141")
     .option("--host <host>", "HTTP host", "127.0.0.1")
     .option("--json", "Emit JSON startup info")
@@ -762,11 +787,58 @@ export function createCli(io = {}) {
         );
         return;
       }
-      const dbPath = resolveDbPath(repo, opts.db);
-      if (!existsSync(dbPath)) {
-        fail(opts.json, EXIT_CODES.NOT_FOUND, `Index not found at ${dbPath}`);
+      if (opts.db && !repo) {
+        fail(
+          opts.json,
+          EXIT_CODES.INVALID_ARGS,
+          "--db needs a <repo> to go with it",
+        );
         return;
       }
+
+      // Every registered repository whose index still exists, plus <repo>.
+      /** @type {Array<{ id: string, name: string, path: string, dbPath: string, indexedAt: string|null }>} */
+      const repos = listRegisteredRepos()
+        .filter((r) => existsSync(r.dbPath))
+        .map((r) => ({ ...r }));
+      /** @type {string|null} */
+      let defaultRepoId = null;
+      if (repo) {
+        const dbPath = resolveDbPath(repo, opts.db);
+        if (!existsSync(dbPath)) {
+          fail(
+            opts.json,
+            EXIT_CODES.NOT_FOUND,
+            `Index not found at ${dbPath}. Run \`strata index ${repo}\` first.`,
+          );
+          return;
+        }
+        const repoPath = resolve(repo);
+        defaultRepoId = repoIdForPath(repoPath);
+        const entry = {
+          id: defaultRepoId,
+          name: basename(repoPath) || repoPath,
+          path: repoPath,
+          dbPath,
+          indexedAt:
+            repos.find((r) => r.id === defaultRepoId)?.indexedAt ?? null,
+        };
+        const at = repos.findIndex((r) => r.id === defaultRepoId);
+        if (at >= 0) repos[at] = entry;
+        else repos.push(entry);
+      }
+      if (repos.length === 0) {
+        fail(
+          opts.json,
+          EXIT_CODES.NOT_FOUND,
+          "No indexed repositories yet. Run `strata index <repo>` first.",
+        );
+        return;
+      }
+      repos.sort(
+        (a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path),
+      );
+
       try {
         const webDistDir = resolve(
           dirname(fileURLToPath(import.meta.url)),
@@ -779,20 +851,35 @@ export function createCli(io = {}) {
           );
         }
         const handle = await startServer({
-          dbPath,
-          repoPath: resolve(repo),
+          repos,
+          defaultRepoId: defaultRepoId ?? repos[0].id,
           port,
           host: opts.host,
           staticDir,
         });
+        const url = `http://${opts.host}:${handle.port}`;
+        const opening =
+          repos.find((r) => r.id === (defaultRepoId ?? repos[0].id)) ??
+          repos[0];
         emitResult(
           opts.json,
           {
-            url: `http://${opts.host}:${handle.port}`,
+            url,
             port: handle.port,
-            dbPath,
+            defaultRepoId: opening.id,
+            repos: repos.map((r) => ({
+              id: r.id,
+              name: r.name,
+              path: r.path,
+              dbPath: r.dbPath,
+            })),
           },
-          `Strata API listening on http://${opts.host}:${handle.port} (db: ${dbPath})`,
+          [
+            `Strata is running at ${url}`,
+            `  Opens on : ${opening.name} (${opening.path})`,
+            `  Repos    : ${repos.length} (switch in the UI; \`strata repos\` lists them)`,
+            `  Stop     : Ctrl-C`,
+          ].join("\n"),
         );
       } catch (err) {
         fail(
@@ -801,6 +888,49 @@ export function createCli(io = {}) {
           err instanceof Error ? err.message : String(err),
         );
       }
+    });
+
+  // strata repos
+  const reposCommand = program
+    .command("repos")
+    .description("List the repositories `strata index` has recorded")
+    .option("--json", "Emit JSON output")
+    .action((opts) => {
+      const repos = listRegisteredRepos().map((r) => ({
+        ...r,
+        indexExists: existsSync(r.dbPath),
+      }));
+      emitResult(
+        opts.json,
+        { registry: registryPath(), repos },
+        repos.length === 0
+          ? "No indexed repositories yet. Run `strata index <repo>`."
+          : [
+              `Indexed repositories (${registryPath()}):`,
+              ...repos.map(
+                (r) =>
+                  `  ${r.name.padEnd(24)} ${r.path}  indexed ${r.indexedAt.slice(0, 16).replace("T", " ")}${r.indexExists ? "" : "  [index missing]"}`,
+              ),
+            ].join("\n"),
+      );
+    });
+  reposCommand
+    .command("remove <repo>")
+    .description(
+      "Forget a repository (path or ID); its index file is not deleted",
+    )
+    .option("--json", "Emit JSON output")
+    .action((repo, opts) => {
+      const removed = unregisterRepo(repo);
+      if (!removed) {
+        fail(opts.json, EXIT_CODES.NOT_FOUND, `Not in the registry: ${repo}`);
+        return;
+      }
+      emitResult(
+        opts.json,
+        { removed },
+        `Removed ${removed.name} (${removed.path}); its index is still at ${removed.dbPath}`,
+      );
     });
 
   // strata eval

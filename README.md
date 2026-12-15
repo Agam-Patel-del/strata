@@ -66,8 +66,8 @@ strata cochange ~/code/my-app src/server/routes.ts:42
 # 4. Which commits are the likely suspects if it is broken now
 strata suspects ~/code/my-app src/server/routes.ts:42
 
-# 5. Browse everything in the web UI
-strata serve ~/code/my-app      # then open http://127.0.0.1:3141
+# 5. Browse every indexed repository in the web UI
+strata serve                    # then open http://127.0.0.1:3141
 ```
 
 The index is written to `<repo>/.strata/index.db`. Git will show `.strata/` as
@@ -159,12 +159,23 @@ a commit _introduced_ a failure.
 strata bisect ~/code/my-app --good v2.3.0 --bad HEAD --cmd "npm test -- parser"
 ```
 
-### `strata serve <repo>`
+### `strata serve [repo]`
 
-Starts the HTTP API and the web UI (when built with `pnpm build`; otherwise the
-API only, with a warning). `--port <n>` (default 3141), `--host <addr>`
-(default 127.0.0.1). The server opens the index read-only, so you can keep it
-running and re-run `strata index` in another terminal.
+Starts the web UI and HTTP API for **every repository you have indexed**;
+switch between them in the UI. With `<repo>`, the UI opens on that one.
+`--port <n>` (default 3141), `--host <addr>` (default 127.0.0.1). Indexes are
+opened read-only, so you can keep the server running and re-run
+`strata index` in another terminal. If the port is taken (another
+`strata serve` is still running), it says so and exits; stop the other one or
+pass `--port`.
+
+The UI needs `pnpm build` once; without it, only the API is served.
+
+### `strata repos`
+
+Lists the repositories `strata index` has recorded (in `~/.strata/repos.json`,
+or `$STRATA_HOME/repos.json`). `strata repos remove <path>` forgets one; its
+index file is left in place.
 
 ### `strata eval`
 
@@ -281,6 +292,10 @@ re-parsing); changing history settings asks for `--reindex`.
   class at the indexed HEAD; run `strata index` first if you have new commits.
 - **`serve` warns that the UI is not built:** run `pnpm build` in the Strata
   checkout.
+- **`serve` says the port is already in use:** another `strata serve` is still
+  running. Stop it (Ctrl-C in its terminal) or use `--port`.
+- **A repository is missing from the UI's repo list:** run `strata index` on it
+  once (repositories indexed before the list existed are not in it yet).
 - **Many `parse_partial` issues:** files with syntax the grammar cannot fully
   parse; their other symbols are still indexed.
 - **`szz_git_error` issues:** usually old submodule paths that `git blame`
