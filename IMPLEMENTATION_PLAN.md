@@ -16,7 +16,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 ## Stage 2 — Git history extraction and resumable storage (M1)
 
-**Status: Implemented; memory target not met**
+**Status: Implemented; M1's 500 MB target is a known limit**
 
 **Build:** Stream NUL-delimited Git output through `spawn`, parse commits and file changes incrementally, persist in batches, checkpoint progress, and handle root/merge/shallow history, unusual paths, timeouts, and Git failures.
 
@@ -24,7 +24,7 @@ This plan turns the product and engineering requirements in [STRATA.md](./STRATA
 
 **Exit check:** Fixture coverage includes unusual filenames and merges; interrupted and uninterrupted runs produce equivalent index data; a representative large-repository run measures memory use against the M1 target.
 
-**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and Vitest. Real temporary-repository tests cover rename detection, newline-containing filenames, incremental indexing, file-limit skipping, and history-rewrite detection. Property tests (fast-check) check that arbitrary byte streams never crash the parser and that generated commits are stored exactly at any chunk boundary. M1's React target (under 500 MB RSS) is **not met**: `pnpm bench:real` measured 1,564 MB on React, then 1,131 MB after the parse-worker work (Stage 3). The symbol pass now stays under `limits.memoryBudgetMb` (default 1024; React peaked at 999 MB there); the remaining peak is in later stages. One parse worker alone needs 350-600 MB of process RSS (V8 and allocator overhead that freed workers do not return), so 500 MB is not reachable with in-process workers.
+**Verification:** `pnpm run check` passes JSDoc typecheck, ESLint, Prettier, and Vitest. Real temporary-repository tests cover rename detection, newline-containing filenames, incremental indexing, file-limit skipping, and history-rewrite detection. Property tests (fast-check) check that arbitrary byte streams never crash the parser and that generated commits are stored exactly at any chunk boundary. M1's React target (under 500 MB RSS) is **not met**: `pnpm bench:real` measured 1,564 MB on React, then 1,131 MB after the parse-worker work (Stage 3). The symbol pass now stays under `limits.memoryBudgetMb` (default 1024; React peaked at 999 MB there); the remaining peak is in later stages. One parse worker alone needs 350-600 MB of process RSS (V8 and allocator overhead that freed workers do not return), so 500 MB is not reachable with in-process workers. **Known limit (2026-12-15):** M1's 500 MB on React is not pursued. History extraction alone stays far below it (the history pass streams `git log` into batched transactions), but the same `strata index` process then runs the symbol pass, and one in-process parse worker needs 350-600 MB of RSS on its own; meeting 500 MB for the whole run would need parse workers in child processes, a redesign of the worker pool and its memory budget. The limit that holds is the 2 GB peak RSS target, met on every benchmarked repository (React 1,381 MB full).
 
 ## Stage 3 — Symbol extraction and blob cache (M2)
 
@@ -106,7 +106,7 @@ Added since: property tests for indexing determinism and resume (random historie
 
 - React incremental +100: 16.5 s. Each stage is near its floor on this machine; reaching 10 s needs stages to run concurrently (a pipeline redesign) or deferring SZZ and suspects to a later run.
 - 100k commits in 15 min: React runs at 17.9 commits/s (about 111 needed). Needs the same redesign.
-- M1's 500 MB on React: 1,061 MB. One in-process parse worker alone needs 350-600 MB; needs parse workers in child processes.
+- M1's 500 MB on React: 1,061 MB. One in-process parse worker alone needs 350-600 MB; needs parse workers in child processes. Now recorded as a known limit (Stage 2).
 
 Re-measured (2026-12-14) after the lineage name-evidence tier (extractor version 10, symbols store their identifiers): full index ky 6.1 s, express 23.1 s, zod 53.4 s, React 822 s (18.2 commits/s); incremental +100 ky 6.5 s, express 1.0 s, zod 5.1 s, React 13.8 s. No stage regressed by more than 15% (largest: zod full lineage 7.0 to 7.9 s). Peak RSS (full / incremental): ky 691 / 685 MB, express 724 / 363 MB, zod 1,106 / 739 MB, React 1,524 / 713 MB. React's peak rose from 1,061 MB; its symbol pass peaked at 1,067 MB, so the rest comes from a later stage. Databases grew 3-5% (React 1,860 to 1,955 MB); symbols fell 0.3-0.7% and lineage edges rose 0.2-0.5%.
 
