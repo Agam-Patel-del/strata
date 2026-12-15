@@ -6,8 +6,8 @@ import {
   runStepsSync,
 } from "@strata/core";
 
-const COMMIT_CHUNK_SIZE = 500;
-const MAX_BATCH_ROWS = 50_000;
+/** Most symbol versions classified per page (and per transaction). */
+const PAGE_ROWS = 5_000;
 
 /**
  * @typedef {'add'|'format'|'signature'|'behavior'|'rename'|'move'|'refactor'|'delete'} ChangeClass
@@ -154,7 +154,7 @@ export function classifySymbolVersion(version, incomingEdges, priorVersions) {
  * Classify symbol_versions in seq order with checkpointed batches.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, pageRows?: number }} [options]
  * @returns {{ versionsClassified: number, countsByClass: Record<string, number>, lastSeq: number }}
  */
 export function classifyChanges(db, config, options = {}) {
@@ -165,7 +165,7 @@ export function classifyChanges(db, config, options = {}) {
  * `classifyChanges` as a generator that yields after each committed chunk.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, pageRows?: number }} [options]
  * @returns {Generator<void, { versionsClassified: number, countsByClass: Record<string, number>, lastSeq: number }, void>}
  */
 export function* classifyChangesSteps(db, config, options = {}) {
@@ -195,39 +195,40 @@ export function* classifyChangesSteps(db, config, options = {}) {
   );
   let lastSeq = lastSeqRow ? Number.parseInt(lastSeqRow.value, 10) : 0;
   const stopAfterSeq = options.stopAfterSeq ?? null;
+  const pageRows = options.pageRows ?? PAGE_ROWS;
 
-  const selectCommits = db.prepare(`
-    SELECT seq FROM commits
-    WHERE seq > ? AND (? IS NULL OR seq <= ?)
-    ORDER BY seq ASC
-    LIMIT ?
-  `);
-  const selectVersionsInRange = db.prepare(`
+  // The last commit this run covers; versions are read up to it.
+  const targetSeq = /** @type {{ seq: number|null }} */ (
+    db
+      .prepare(
+        "SELECT MAX(seq) AS seq FROM commits WHERE ? IS NULL OR seq <= ?",
+      )
+      .get(stopAfterSeq, stopAfterSeq)
+  ).seq;
+
+  // Versions are read in pages of at most `pageRows`, keyed by (commit_seq, id),
+  // so one commit with many changed symbols does not load an unbounded chunk.
+  const selectVersionPage = db.prepare(`
     SELECT id, symbol_id, commit_oid, commit_seq, path, qualified_name, kind,
            start_line, end_line, signature_hash, body_hash, normalized_hash,
            body_normalized_hash, exact_token_hash, alpha_hash, change_class
     FROM symbol_versions
-    WHERE commit_seq > ? AND commit_seq <= ?
+    WHERE (commit_seq, id) > (?, ?) AND commit_seq <= ?
     ORDER BY commit_seq ASC, id ASC
+    LIMIT ?
   `);
-  const selectIncomingEdgesForRange = db.prepare(`
+  const selectIncomingEdges = db.prepare(`
     SELECT e.from_version, e.to_version, e.type, e.score
-    FROM lineage_edges e
-    JOIN symbol_versions sv ON sv.id = e.to_version
-    WHERE sv.commit_seq > ? AND sv.commit_seq <= ?
+    FROM json_each(?) AS j
+    JOIN lineage_edges e ON e.to_version = j.value
     ORDER BY e.to_version ASC, e.from_version ASC, e.type ASC
   `);
-  const selectPriorVersionsForRange = db.prepare(`
+  const selectVersionsById = db.prepare(`
     SELECT p.id, p.symbol_id, p.commit_oid, p.commit_seq, p.path, p.qualified_name, p.kind,
            p.start_line, p.end_line, p.signature_hash, p.body_hash, p.normalized_hash,
            p.body_normalized_hash, p.exact_token_hash, p.alpha_hash, p.change_class
-    FROM symbol_versions p
-    WHERE p.id IN (
-      SELECT DISTINCT e.from_version
-      FROM lineage_edges e
-      JOIN symbol_versions sv ON sv.id = e.to_version
-      WHERE sv.commit_seq > ? AND sv.commit_seq <= ? AND e.from_version IS NOT NULL
-    )
+    FROM json_each(?) AS j
+    JOIN symbol_versions p ON p.id = j.value
   `);
   const updateClass = db.prepare(
     "UPDATE symbol_versions SET change_class = ? WHERE id = ?",
@@ -237,35 +238,22 @@ export function* classifyChangesSteps(db, config, options = {}) {
   /** @type {Record<string, number>} */
   const countsByClass = {};
   let cursorSeq = lastSeq;
-  const batchSize = config.pipeline.batchCommits;
+  let cursorId = Number.MAX_SAFE_INTEGER;
 
-  while (true) {
-    const commitRows = /** @type {Array<{ seq: number }>} */ (
-      selectCommits.all(
-        cursorSeq,
-        stopAfterSeq,
-        stopAfterSeq,
-        Math.min(COMMIT_CHUNK_SIZE, batchSize),
-      )
-    );
-    if (commitRows.length === 0) break;
-
-    const rangeMin = cursorSeq;
-    const rangeMax = commitRows[commitRows.length - 1].seq;
-    cursorSeq = rangeMax;
-
+  while (targetSeq !== null && lastSeq < targetSeq) {
     const versions = /** @type {VersionRow[]} */ (
-      selectVersionsInRange.all(rangeMin, rangeMax)
+      selectVersionPage.all(cursorSeq, cursorId, targetSeq, pageRows)
     );
-    const edges = /** @type {IncomingEdgeRow[]} */ (
-      selectIncomingEdgesForRange.all(rangeMin, rangeMax)
-    );
-    const priorList = /** @type {VersionRow[]} */ (
-      selectPriorVersionsForRange.all(rangeMin, rangeMax)
-    );
+    const complete = versions.length < pageRows;
 
+    const ids = versions.map((v) => v.id);
+    const edges = /** @type {IncomingEdgeRow[]} */ (
+      ids.length === 0 ? [] : selectIncomingEdges.all(JSON.stringify(ids))
+    );
     /** @type {Map<number, IncomingEdgeRow[]>} */
     const edgesByTo = new Map();
+    /** @type {Set<number>} */
+    const priorIds = new Set();
     for (const edge of edges) {
       let list = edgesByTo.get(edge.to_version);
       if (!list) {
@@ -273,35 +261,45 @@ export function* classifyChangesSteps(db, config, options = {}) {
         edgesByTo.set(edge.to_version, list);
       }
       list.push(edge);
+      if (edge.from_version !== null) priorIds.add(edge.from_version);
     }
-
     /** @type {Map<number, VersionRow>} */
     const priorMap = new Map();
-    for (const pv of priorList) {
-      priorMap.set(pv.id, pv);
+    if (priorIds.size > 0) {
+      for (const pv of /** @type {VersionRow[]} */ (
+        selectVersionsById.all(JSON.stringify([...priorIds]))
+      )) {
+        priorMap.set(pv.id, pv);
+      }
     }
 
-    /** @type {Array<{ id: number, changeClass: ChangeClass }>} */
-    const updates = [];
-    for (const v of versions) {
-      const incoming = edgesByTo.get(v.id) ?? [];
-      const cls = classifySymbolVersion(v, incoming, priorMap);
-      updates.push({ id: v.id, changeClass: cls });
-      countsByClass[cls] = (countsByClass[cls] ?? 0) + 1;
-    }
+    // A full page may end inside a commit: the checkpoint covers only commits
+    // before the page's last one, and a resumed run classifies that commit again
+    // (the same classes, written again).
+    const last = versions[versions.length - 1];
+    const checkpointSeq = complete
+      ? targetSeq
+      : Math.max(lastSeq, last.commit_seq - 1);
 
     db.transaction(() => {
-      for (let i = 0; i < updates.length; i += MAX_BATCH_ROWS) {
-        const slice = updates.slice(i, i + MAX_BATCH_ROWS);
-        for (const item of slice) {
-          updateClass.run(item.changeClass, item.id);
-        }
+      for (const v of versions) {
+        const cls = classifySymbolVersion(
+          v,
+          edgesByTo.get(v.id) ?? [],
+          priorMap,
+        );
+        updateClass.run(cls, v.id);
+        countsByClass[cls] = (countsByClass[cls] ?? 0) + 1;
       }
-      lastSeq = rangeMax;
+      lastSeq = checkpointSeq;
       setMeta.run("analysis_classify_last_seq", String(lastSeq));
     })();
 
-    versionsClassified += updates.length;
+    versionsClassified += versions.length;
+    if (last) {
+      cursorSeq = last.commit_seq;
+      cursorId = last.id;
+    }
     yield;
   }
 

@@ -156,7 +156,13 @@ async function fullPipeline(db, repoDir, config) {
     db.pragma("optimize");
     db.pragma("analyze");
   });
-  return { timings, history, szz, lineageBlobCache: lineage.blobCache };
+  return {
+    timings,
+    history,
+    szz,
+    lineageBlobCache: lineage.blobCache,
+    lineageMemoryReliefs: lineage.memoryReliefs,
+  };
 }
 
 /** @param {{ name: string, kind: string, url: string, sha: string }} repo */
@@ -322,6 +328,7 @@ async function benchRepo(repo) {
       blobs: full.history.symbolIndex,
       szzFixCommits: full.szz.fixCommitsScanned,
       lineageBlobCache: full.lineageBlobCache,
+      lineageMemoryReliefs: full.lineageMemoryReliefs,
     },
     incremental100: {
       commits: inc.history.commitCount,

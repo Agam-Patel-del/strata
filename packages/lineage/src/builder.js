@@ -23,12 +23,14 @@ const MAX_BATCH_BYTES = 32 * 1_048_576;
 const ROW_OVERHEAD_BYTES = 128;
 const BLOB_CACHE_MAX_ENTRIES = 1_000;
 /**
- * Byte budget of the blob symbol cache, counted as decompressed symbol JSON. Parsed,
- * a blob's symbols take less heap than their JSON (about 0.7x on zod), so this
- * bounds the cache's live memory; the entry cap alone did not (on zod 1,000 entries
- * held 245 MB of JSON, and large generated files could hold far more). The cache only
- * saves re-reading blobs: lineage output is the same at any size, and on zod and
- * React this budget ran as fast as the 1,000-entry cache.
+ * Byte budget of the blob symbol cache. Entries hold a blob's decompressed symbol
+ * JSON as bytes, outside the V8 heap, so the budget is the cache's real size; a hit
+ * saves the SQLite read and decompression and parses again. Caching parsed symbols
+ * instead kept them alive long enough to reach the old generation, and their
+ * turnover (React: 70,874 blobs, 4.3 GB of JSON) let the heap grow to about four
+ * times its live size: React lineage peaked at 834-897 MB with parsed entries and
+ * 668 MB with bytes, about 10 s (14%) slower. The cache only saves work: lineage
+ * output is the same at any size.
  */
 export const BLOB_CACHE_MAX_BYTES = 64 * 1024 * 1024;
 /** Cost charged for an entry with no symbols (missing, skipped, failed blobs). */
@@ -39,7 +41,12 @@ const BLOB_CACHE_ENTRY_OVERHEAD = 256;
  */
 
 /**
- * LRU cache for decompressed blob symbol lists, bounded by entries and by bytes.
+ * A cached blob: its status and, for parsed blobs, the decompressed symbol JSON.
+ * @typedef {{ status: import("./matcher.js").BlobLoadResult["status"], json: Buffer|null, skipKind: string|null }} CachedBlob
+ */
+
+/**
+ * LRU cache of blobs' decompressed symbol JSON, bounded by entries and by bytes.
  * An entry larger than the whole budget is not kept.
  */
 export class BlobSymbolCache {
@@ -50,7 +57,7 @@ export class BlobSymbolCache {
   constructor(maxEntries, maxBytes) {
     this.maxEntries = maxEntries;
     this.maxBytes = maxBytes;
-    /** @type {Map<string, { value: import("./matcher.js").BlobLoadResult, cost: number }>} */
+    /** @type {Map<string, { value: CachedBlob, cost: number }>} */
     this.map = new Map();
     this.bytes = 0;
     /** @type {BlobCacheStats} */
@@ -67,7 +74,7 @@ export class BlobSymbolCache {
 
   /**
    * @param {string} key
-   * @returns {import("./matcher.js").BlobLoadResult|undefined}
+   * @returns {CachedBlob|undefined}
    */
   get(key) {
     const entry = this.map.get(key);
@@ -83,7 +90,7 @@ export class BlobSymbolCache {
 
   /**
    * @param {string} key
-   * @param {import("./matcher.js").BlobLoadResult} value
+   * @param {CachedBlob} value
    * @param {number} sizeBytes decompressed size of the entry's symbol JSON
    */
   set(key, value, sizeBytes) {
@@ -111,6 +118,43 @@ export class BlobSymbolCache {
       this.stats.peakEntries = this.map.size;
     }
   }
+
+  /** Drop every entry (memory relief); counted as evictions. */
+  clear() {
+    this.stats.evictions += this.map.size;
+    this.map.clear();
+    this.bytes = 0;
+  }
+}
+
+/**
+ * Parse a cached blob's symbols. Each call returns new objects, so the matcher
+ * never shares symbols between loads.
+ * @param {CachedBlob} cached
+ * @returns {import("./matcher.js").BlobLoadResult}
+ */
+function toLoadResult(cached) {
+  if (cached.json === null) {
+    return { status: cached.status, symbols: [], skipKind: cached.skipKind };
+  }
+  /** @type {import("./scoring.js").SymbolSnapshot[]} */
+  const symbols = JSON.parse(cached.json.toString("utf8"));
+  // One string per symbol instead of an array of names: files hold thousands of
+  // symbols, and the names are read only by name evidence.
+  for (const sym of symbols) {
+    if (Array.isArray(sym.refs)) sym.refs = sym.refs.join("\u0000");
+  }
+  return { status: cached.status, symbols, skipKind: cached.skipKind };
+}
+
+/**
+ * Memory lineage itself holds: the V8 heap in use (live objects and garbage not
+ * yet collected) and buffers outside it. RSS is not used because it includes
+ * memory earlier stages in the same process (parse workers) left retained.
+ */
+function lineageMemoryBytes() {
+  const usage = process.memoryUsage();
+  return usage.heapUsed + usage.arrayBuffers;
 }
 
 /**
@@ -240,14 +284,14 @@ function resetLineageTables(db) {
 }
 
 /**
- * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number, blobCache: BlobCacheStats|null, writeBatchPeakBytes: number|null }} LineageResult
+ * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number, blobCache: BlobCacheStats|null, writeBatchPeakBytes: number|null, memoryReliefs: number|null }} LineageResult
  */
 
 /**
  * Build or incrementally resume symbol identity and lineage edges across indexed commits.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number, memoryBudgetBytes?: number, memoryUsage?: () => number }} [options]
  * @returns {LineageResult}
  */
 export function buildLineage(db, config, options = {}) {
@@ -260,7 +304,7 @@ export function buildLineage(db, config, options = {}) {
  * is the checkpoint), emits heartbeats and checks memory.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number, memoryBudgetBytes?: number, memoryUsage?: () => number, signal?: AbortSignal, heapLimitBytes?: number, onHeartbeat?: (info: { stage: string, processed: number, ratePerSec: number, rssMb: number }) => void }} [options]
  * @returns {Promise<LineageResult & { interrupted: boolean }>}
  */
 export async function buildLineageAsync(db, config, options = {}) {
@@ -286,6 +330,7 @@ export async function buildLineageAsync(db, config, options = {}) {
       lastSeq,
       blobCache: null,
       writeBatchPeakBytes: null,
+      memoryReliefs: null,
       interrupted: true,
     };
   }
@@ -296,7 +341,7 @@ export async function buildLineageAsync(db, config, options = {}) {
  * The lineage pass as a generator that yields after each commit chunk.
  * @param {import("better-sqlite3").Database} db
  * @param {import("@strata/core/config").StrataConfig} config
- * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number }} [options]
+ * @param {{ rebuild?: boolean, stopAfterSeq?: number, blobCacheBytes?: number, writeBatchBytes?: number, memoryBudgetBytes?: number, memoryUsage?: () => number }} [options]
  * @returns {Generator<void, LineageResult, void>}
  */
 export function* buildLineageSteps(db, config, options = {}) {
@@ -454,45 +499,34 @@ export function* buildLineageSteps(db, config, options = {}) {
    */
   const loadBlob = (blobOid, _path) => {
     const cached = blobCache.get(blobOid);
-    if (cached) return cached;
+    if (cached) return toLoadResult(cached);
 
     const row =
       /** @type {{ status: "ok"|"partial"|"skipped"|"failed", symbols_json: Buffer|null }|undefined} */ (
         selectBlob.get(blobOid, EXTRACTOR_VERSION)
       );
+    /** @type {CachedBlob} */
+    let entry;
     if (!row) {
-      /** @type {import("./matcher.js").BlobLoadResult} */
-      const result = { status: "missing", symbols: [], skipKind: null };
-      blobCache.set(blobOid, result, 0);
-      return result;
-    }
-
-    if (row.status === "ok" || row.status === "partial") {
-      const json = row.symbols_json ? gunzipSync(row.symbols_json) : null;
-      /** @type {import("./scoring.js").SymbolSnapshot[]} */
-      const symbols = json ? JSON.parse(json.toString("utf8")) : [];
-      // One string per symbol instead of an array of names: cached files hold
-      // thousands of symbols, and the names are read only by name evidence.
-      for (const sym of symbols) {
-        if (Array.isArray(sym.refs)) sym.refs = sym.refs.join("\u0000");
+      entry = { status: "missing", json: null, skipKind: null };
+    } else if (row.status === "ok" || row.status === "partial") {
+      entry = {
+        status: row.status,
+        json: row.symbols_json ? gunzipSync(row.symbols_json) : null,
+        skipKind: null,
+      };
+    } else {
+      let skipKind = null;
+      if (row.status === "skipped") {
+        const issueRow = /** @type {{ kind: string }|undefined} */ (
+          selectBlobSkipIssue.get(blobOid)
+        );
+        skipKind = issueRow?.kind ?? null;
       }
-      /** @type {import("./matcher.js").BlobLoadResult} */
-      const result = { status: row.status, symbols, skipKind: null };
-      blobCache.set(blobOid, result, json?.length ?? 0);
-      return result;
+      entry = { status: row.status, json: null, skipKind };
     }
-
-    let skipKind = null;
-    if (row.status === "skipped") {
-      const issueRow = /** @type {{ kind: string }|undefined} */ (
-        selectBlobSkipIssue.get(blobOid)
-      );
-      skipKind = issueRow?.kind ?? null;
-    }
-    /** @type {import("./matcher.js").BlobLoadResult} */
-    const result = { status: row.status, symbols: [], skipKind };
-    blobCache.set(blobOid, result, 0);
-    return result;
+    blobCache.set(blobOid, entry, entry.json?.length ?? 0);
+    return toLoadResult(entry);
   };
 
   let commitsProcessed = 0;
@@ -595,6 +629,23 @@ export function* buildLineageSteps(db, config, options = {}) {
     })();
   };
 
+  // Flush and release on a bound: when the memory lineage holds passes the
+  // budget, write the pending batch and empty the blob cache, so what stays is
+  // the active symbol state and the commit being matched. Neither changes the
+  // output. Usage includes garbage not yet collected, so relief can come early;
+  // with nothing pending and an empty cache there is nothing to release.
+  const memoryBudgetBytes =
+    options.memoryBudgetBytes ?? config.limits.memoryBudgetMb * 1_048_576;
+  const memoryUsage = options.memoryUsage ?? lineageMemoryBytes;
+  let memoryReliefs = 0;
+  const relieveMemoryIfOverBudget = () => {
+    if (pendingBatch.length === 0 && blobCache.map.size === 0) return;
+    if (memoryUsage() <= memoryBudgetBytes) return;
+    flushBatch();
+    blobCache.clear();
+    memoryReliefs += 1;
+  };
+
   const stopAfterSeq = options.stopAfterSeq ?? null;
   let cursorSeq = lastProcessedSeq;
 
@@ -673,6 +724,8 @@ export function* buildLineageSteps(db, config, options = {}) {
       ) {
         flushBatch();
       }
+      // About 3 us per check.
+      relieveMemoryIfOverBudget();
     }
     yield;
   }
@@ -708,5 +761,7 @@ export function* buildLineageSteps(db, config, options = {}) {
     blobCache: { ...blobCache.stats },
     // Estimated bytes (see estimateMutationBytes); MAX_BATCH_BYTES bounds it.
     writeBatchPeakBytes: peakPendingBytes,
+    // Times the memory budget made lineage flush early and empty its cache.
+    memoryReliefs,
   };
 }

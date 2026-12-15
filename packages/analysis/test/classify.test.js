@@ -104,6 +104,81 @@ describe("classification rules version", () => {
   });
 });
 
+describe("classification pages", () => {
+  it("classifies the same at any page size, and a run stopped inside a commit resumes", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { indexRepository, openDatabase, parseConfig } =
+      await import("@strata/core");
+    const { buildLineage } = await import("@strata/lineage");
+    const { classifyChanges, classifyChangesSteps } =
+      await import("../src/classify.js");
+    const { FixtureRepoBuilder } =
+      await import("../../../fixtures/build-lineage-fixtures.js");
+    const repo = mkdtempSync(join(tmpdir(), "strata-classify-pages-"));
+    const db = openDatabase(":memory:");
+    try {
+      const builder = new FixtureRepoBuilder(repo);
+      // Commits of 3 changed symbols each, so pages of 2 end inside commits.
+      for (let i = 1; i <= 4; i += 1) {
+        builder.write(
+          "a.js",
+          ["f", "g", "h"]
+            .map((n) => `export function ${n}(a) {\n  return a + ${i};\n}\n`)
+            .join(""),
+        );
+        builder.commit(`c${i}`);
+      }
+      const config = parseConfig({});
+      await indexRepository(db, repo, config);
+      buildLineage(db, config);
+      const classes = () =>
+        db
+          .prepare("SELECT id, change_class FROM symbol_versions ORDER BY id")
+          .all();
+      const checkpoint = () =>
+        Number(
+          /** @type {{ value: string }} */ (
+            db
+              .prepare(
+                "SELECT value FROM meta WHERE key = 'analysis_classify_last_seq'",
+              )
+              .get()
+          ).value,
+        );
+
+      const full = classifyChanges(db, config);
+      const expected = classes();
+      expect(full.versionsClassified).toBe(12);
+      expect(full.lastSeq).toBe(4);
+
+      for (const pageRows of [1, 2, 5]) {
+        const result = classifyChanges(db, config, { rebuild: true, pageRows });
+        expect(classes()).toEqual(expected);
+        expect(result.countsByClass).toEqual(full.countsByClass);
+        expect(result.lastSeq).toBe(4);
+      }
+
+      // Stop after the first page of 2: commit 1 is not complete yet, so the
+      // checkpoint does not cover it.
+      const steps = classifyChangesSteps(db, config, {
+        rebuild: true,
+        pageRows: 2,
+      });
+      steps.next();
+      steps.return(/** @type {any} */ (undefined));
+      expect(checkpoint()).toBe(0);
+      classifyChanges(db, config, { pageRows: 2 });
+      expect(classes()).toEqual(expected);
+      expect(checkpoint()).toBe(4);
+    } finally {
+      db.close();
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("identifier-only edits (M2)", () => {
   it("classes a changed reference as behavior and a consistent local rename as refactor", async () => {
     const { mkdtempSync, rmSync } = await import("node:fs");

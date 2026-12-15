@@ -769,9 +769,9 @@ describe("absorb merges", () => {
 describe("blob symbol cache", () => {
   /** @param {string} tag */
   const entry = (tag) =>
-    /** @type {import("../src/matcher.js").BlobLoadResult} */ ({
+    /** @type {import("../src/builder.js").CachedBlob} */ ({
       status: "ok",
-      symbols: [],
+      json: null,
       skipKind: tag,
     });
 
@@ -809,6 +809,45 @@ describe("blob symbol cache", () => {
     expect(cache.get("a")).toBeUndefined();
     expect(cache.map.size).toBe(2);
     expect(cache.stats.evictions).toBe(1);
+  });
+
+  it("empties on clear and counts the dropped entries as evictions", () => {
+    const cache = new BlobSymbolCache(10, 1_000_000);
+    cache.set("a", entry("a"), 100);
+    cache.set("b", entry("b"), 100);
+    cache.clear();
+    expect(cache.map.size).toBe(0);
+    expect(cache.bytes).toBe(0);
+    expect(cache.get("a")).toBeUndefined();
+    expect(cache.stats.evictions).toBe(2);
+  });
+
+  it("writes the same lineage when its memory budget forces a flush and an empty cache", async () => {
+    /** @type {Array<ReturnType<typeof dumpLineageTables>>} */
+    const dumps = [];
+    /** @type {Array<import("../src/builder.js").LineageResult>} */
+    const results = [];
+    // Memory reported as always over the budget: every check flushes and clears.
+    for (const overBudget of [false, true]) {
+      const { repo, db } = setupFixture(
+        "strata-lineage-relief-",
+        buildRenamesAndMovesFixture,
+      );
+      const config = parseConfig({});
+      await indexRepository(db, repo, config);
+      results.push(
+        buildLineage(
+          db,
+          config,
+          overBudget ? { memoryBudgetBytes: 0, memoryUsage: () => 1 } : {},
+        ),
+      );
+      dumps.push(dumpLineageTables(db));
+    }
+    expect(dumps[0].versions.length).toBeGreaterThan(0);
+    expect(dumps[1]).toEqual(dumps[0]);
+    expect(results[0].memoryReliefs).toBe(0);
+    expect(results[1].memoryReliefs).toBeGreaterThan(0);
   });
 
   it("writes the same lineage whatever the write batch's byte cap, and reports its peak", async () => {
