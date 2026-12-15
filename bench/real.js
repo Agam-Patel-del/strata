@@ -148,6 +148,14 @@ async function fullPipeline(db, repoDir, config) {
     }
   });
   await timed(timings, "suspects", () => computeSuspects(db, config));
+  // As analyzeRepository (and so `strata index`) ends: refresh the planner's
+  // statistics once every table is filled. Without it, the next run's symbol
+  // pass re-analyzed the analysis tables (0.75 s of React's incremental run),
+  // which a CLI run never does.
+  await timed(timings, "optimize", () => {
+    db.pragma("optimize");
+    db.pragma("analyze");
+  });
   return { timings, history, szz, lineageBlobCache: lineage.blobCache };
 }
 
