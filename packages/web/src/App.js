@@ -221,6 +221,21 @@ export function App(props) {
   const [sheetOpen, setSheetOpen] = useState(false);
   // Replay: step through the versions from the oldest loaded to the newest.
   const [replay, setReplay] = useState({ playing: false, speed: 1 });
+  // How the diff panel shows a change; Typing plays it as editing.
+  const [diffMode, setDiffMode] = useState(
+    /** @returns {'diff'|'typing'} */ () => {
+      try {
+        return window.localStorage.getItem("strata.diffMode") === "typing"
+          ? "typing"
+          : "diff";
+      } catch {
+        return "diff";
+      }
+    },
+  );
+  const [typingDoneFor, setTypingDoneFor] = useState(
+    /** @type {number|null} */ (null),
+  );
   const replayToggleRef = useRef(() => {});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toast, setToast] = useState(
@@ -608,19 +623,33 @@ export function App(props) {
   };
   replayToggleRef.current = toggleReplay;
 
-  // One step per beat; stops at the newest version.
+  // One step per beat; stops at the newest version. In Typing mode the step
+  // waits for the typing of the current version to finish, then holds a moment.
   useEffect(() => {
     if (!replay.playing || !symbol) return undefined;
-    const t = setTimeout(() => {
-      const next = replayIndex + 1;
-      if (next >= versions.length) {
-        setReplay((r) => ({ ...r, playing: false }));
-        return;
-      }
-      selectVersion(versions[next].id);
-    }, 1500 / replay.speed);
+    if (diffMode === "typing" && typingDoneFor !== selectedVersionId)
+      return undefined;
+    const t = setTimeout(
+      () => {
+        const next = replayIndex + 1;
+        if (next >= versions.length) {
+          setReplay((r) => ({ ...r, playing: false }));
+          return;
+        }
+        selectVersion(versions[next].id);
+      },
+      (diffMode === "typing" ? 900 : 1500) / replay.speed,
+    );
     return () => clearTimeout(t);
-  }, [replay.playing, replay.speed, selectedVersionId, versions, symbol]);
+  }, [
+    replay.playing,
+    replay.speed,
+    selectedVersionId,
+    versions,
+    symbol,
+    diffMode,
+    typingDoneFor,
+  ]);
 
   // A different symbol, view or repository stops the replay.
   useEffect(() => {
@@ -834,6 +863,17 @@ export function App(props) {
             diffData,
             loading: diffLoading,
             animate: replay.playing,
+            mode: diffMode,
+            onMode: (m) => {
+              setDiffMode(m);
+              try {
+                window.localStorage.setItem("strata.diffMode", m);
+              } catch {
+                // storage unavailable
+              }
+            },
+            speed: replay.speed,
+            onTypingDone: (id) => setTypingDoneFor(id),
           }),
         ),
       );

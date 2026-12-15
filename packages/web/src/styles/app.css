@@ -2779,3 +2779,143 @@ kbd {
   color: var(--ink);
   border-color: var(--line-strong);
 }
+
+/* ============================================================
+   Typing playback
+   ============================================================ */
+
+.diff-mode {
+  display: inline-flex;
+  margin-left: 6px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  overflow: hidden;
+  align-self: center;
+}
+.diff-mode button {
+  padding: 3px 10px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.diff-mode button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.diff-body.is-typing-host {
+  overflow: hidden;
+}
+.typing-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 7px 10px 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-sunken);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.typing-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 86px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.typing-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+.typing-state.is-type .typing-dot,
+.typing-state.is-enter .typing-dot {
+  background: var(--cls-add);
+  box-shadow: 0 0 8px var(--cls-add);
+}
+.typing-state.is-select .typing-dot,
+.typing-state.is-delete .typing-dot {
+  background: var(--cls-delete);
+  box-shadow: 0 0 8px var(--cls-delete);
+}
+.typing-state.is-move .typing-dot {
+  background: var(--accent);
+}
+.typing-state.is-done .typing-dot {
+  background: var(--ok);
+}
+.typing-pos {
+  color: var(--ink-2);
+}
+.typing-spacer {
+  flex: 1;
+}
+.typing-bar button {
+  padding: 2px 8px;
+  border-radius: var(--radius-s);
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+}
+.typing-bar button:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+.typing-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.typing-body {
+  padding: 6px 0 10px;
+  overflow-x: auto;
+}
+.type-line {
+  display: grid;
+  grid-template-columns: 54px max-content;
+  min-width: 100%;
+  min-height: 20px;
+  transition: background 0.25s;
+}
+.type-line .diff-num {
+  padding-right: 14px;
+}
+.type-line.is-active {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.type-code {
+  white-space: pre;
+  font-family: inherit;
+  padding-right: 24px;
+}
+.type-code mark.sel {
+  background: color-mix(in srgb, var(--cls-delete) 38%, transparent);
+  color: inherit;
+  border-radius: 1px;
+}
+.type-code mark.sel-eol {
+  display: inline-block;
+  width: 0.6em;
+}
+
+/* the caret: blinks while idle, solid while typing, as editors do */
+.caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.25em;
+  margin: 0 -1px;
+  vertical-align: -0.22em;
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 70%, transparent);
+  animation: blink 1s steps(1) infinite;
+}
+.caret.is-typing {
+  animation: none;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}

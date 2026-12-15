@@ -5,6 +5,7 @@ import { classInfo } from "../classes.js";
 import { computeLineDiff } from "../diff.js";
 import { formatDate, shortOid, subjectOf } from "../format.js";
 import { tokenizeCodeLine } from "../highlight.js";
+import { TypingView } from "./TypingView.js";
 
 const h = React.createElement;
 
@@ -47,6 +48,10 @@ export function CodeText({ text }) {
  *   diffData: any,
  *   loading?: boolean,
  *   animate?: boolean,
+ *   mode?: 'diff'|'typing',
+ *   onMode?: (mode: 'diff'|'typing') => void,
+ *   speed?: number,
+ *   onTypingDone?: (toVersionId: number|null) => void,
  * }} props
  */
 export function DiffPanel({
@@ -57,6 +62,10 @@ export function DiffPanel({
   diffData,
   loading = false,
   animate = false,
+  mode = "diff",
+  onMode,
+  speed = 1,
+  onTypingDone,
 }) {
   const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
   const [unfolded, setUnfolded] = useState(
@@ -185,6 +194,35 @@ export function DiffPanel({
         "div",
         { className: "diff-title" },
         h("h3", null, "Symbol-Only Diff"),
+        onMode
+          ? h(
+              "span",
+              {
+                className: "diff-mode",
+                role: "group",
+                "aria-label": "Show the change as",
+              },
+              [
+                ["diff", "Diff"],
+                ["typing", "Typing"],
+              ].map(([id, label]) =>
+                h(
+                  "button",
+                  {
+                    key: id,
+                    type: "button",
+                    "aria-pressed": mode === id ? "true" : "false",
+                    onClick: () => onMode(/** @type {'diff'|'typing'} */ (id)),
+                    title:
+                      id === "typing"
+                        ? "Watch the change being typed"
+                        : "Side-by-side lines",
+                  },
+                  label,
+                ),
+              ),
+            )
+          : null,
         h(
           "span",
           { className: "diff-stat mono" },
@@ -249,48 +287,62 @@ export function DiffPanel({
         ),
       ),
     ),
-    h(
-      "div",
-      {
-        // Remounted per version, so changed lines play their entrance again.
-        key: diffData?.toVersion?.id ?? "none",
-        className: `diff-body${loading ? " is-loading" : ""}${animate ? " is-replay" : ""}`,
-        "aria-busy": loading ? "true" : "false",
-      },
-      !diffData && !loading
-        ? h(
-            "p",
-            { className: "diff-empty" },
-            "Select a layer to see what changed.",
-          )
-        : lines.length === 0
-          ? h(
-              "p",
-              { className: "diff-empty" },
-              loading ? "Loading…" : "No source for these versions.",
-            )
-          : blocks.map((b, i) =>
-              b.type === "line"
-                ? renderLine(b.line, i)
-                : h(
-                    "button",
-                    {
-                      key: `fold-${b.id}`,
-                      type: "button",
-                      className: "diff-fold mono",
-                      onClick: () =>
-                        setUnfolded((prev) => new Set(prev).add(b.id)),
-                    },
-                    `⋯ ${b.count} unchanged lines`,
-                  ),
-            ),
-      diffData?.partial
-        ? h(
-            "p",
-            { className: "diff-partial" },
-            "Source unavailable for part of this range (partial data).",
-          )
-        : null,
-    ),
+    mode === "typing" && diffData && lines.length > 0
+      ? h(
+          "div",
+          { className: "diff-body is-typing-host" },
+          h(TypingView, {
+            // A new pair of versions starts a new playback.
+            key: `${diffData.fromVersion?.id ?? 0}-${diffData.toVersion?.id ?? 0}`,
+            before: diffData.beforeSource ?? null,
+            after: diffData.afterSource ?? null,
+            startLine: diffData.toVersion?.start_line ?? 1,
+            speed,
+            onDone: () => onTypingDone?.(diffData.toVersion?.id ?? null),
+          }),
+        )
+      : h(
+          "div",
+          {
+            // Remounted per version, so changed lines play their entrance again.
+            key: diffData?.toVersion?.id ?? "none",
+            className: `diff-body${loading ? " is-loading" : ""}${animate ? " is-replay" : ""}`,
+            "aria-busy": loading ? "true" : "false",
+          },
+          !diffData && !loading
+            ? h(
+                "p",
+                { className: "diff-empty" },
+                "Select a layer to see what changed.",
+              )
+            : lines.length === 0
+              ? h(
+                  "p",
+                  { className: "diff-empty" },
+                  loading ? "Loading…" : "No source for these versions.",
+                )
+              : blocks.map((b, i) =>
+                  b.type === "line"
+                    ? renderLine(b.line, i)
+                    : h(
+                        "button",
+                        {
+                          key: `fold-${b.id}`,
+                          type: "button",
+                          className: "diff-fold mono",
+                          onClick: () =>
+                            setUnfolded((prev) => new Set(prev).add(b.id)),
+                        },
+                        `⋯ ${b.count} unchanged lines`,
+                      ),
+                ),
+          diffData?.partial
+            ? h(
+                "p",
+                { className: "diff-partial" },
+                "Source unavailable for part of this range (partial data).",
+              )
+            : null,
+        ),
   );
 }

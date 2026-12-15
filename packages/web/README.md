@@ -40,6 +40,16 @@ Both side panels collapse (the chevron in their header, or `[` for the files
 and `]` for the suspects) to a slim strip that names the panel and reopens it;
 the choice is remembered, and on a narrow window the suspects start collapsed.
 
+**Typing** (the Diff / Typing switch above the diff) plays a change as
+editing: the cursor goes to each change, selects and deletes only the part of
+a line that went away, opens new lines with their indentation and types the
+rest, with a blinking caret, selections and the cursor's line and column.
+`src/typing.js` turns the line diff into these frames; a property test checks
+on thousands of random pairs that playback always ends exactly on the new
+version with the cursor inside the text, and the view also checks the result
+against the new version when it finishes. In Typing mode a replay waits for
+each version to finish typing before the next.
+
 **Replay** (the button in the core sample, or `p`) plays the symbol's history
 from its oldest loaded version to the newest at ½× to 4×: the selection climbs
 the core, the diff animates each step, and a header shows the date and

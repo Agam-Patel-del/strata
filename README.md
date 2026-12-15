@@ -200,7 +200,9 @@ Open `http://127.0.0.1:3141` after `strata serve`:
   linked it to the previous version, and a diff between any two versions.
 - **Replay**: press the Replay button in the core sample (or `p`) to watch
   the function evolve from its birth to today, one version at a time, at ½× to
-  4× speed. Press `?` for every keyboard shortcut.
+  4× speed. Switch the diff to **Typing** to watch each change being typed:
+  the cursor moves to it, selects and deletes what went away and types what
+  came in. Press `?` for every keyboard shortcut.
 - **Source**, **Co-change** (what changes with it) and **Imports** (its file's
   importers and imports, as of the selected layer's commit).
 - **Suspects** (right column): ranked commits, each with the evidence behind
