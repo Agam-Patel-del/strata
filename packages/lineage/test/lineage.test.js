@@ -317,6 +317,44 @@ describe("symbol identity and lineage matching", () => {
     expect(dumpLineageTables(dbResumed)).toEqual(dumpLineageTables(dbFull));
   });
 
+  it("loads only the checkpointed paths a resumed run touches, with the same result", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-lineage-lazy-"));
+    const dbFull = openDatabase(":memory:");
+    const dbResumed = openDatabase(":memory:");
+    resources.push({ repo, db: dbFull }, { repo, db: dbResumed });
+
+    const builder = new FixtureRepoBuilder(repo);
+    for (const name of ["a", "b", "c", "d"]) {
+      builder.write(
+        `${name}.js`,
+        `export function ${name}1(x) {\n  return x + 1;\n}\nexport function ${name}2(x) {\n  return x * 2;\n}\n`,
+      );
+    }
+    builder.commit("c1");
+    // Second commit: change a.js, rename b.js to e.js; c.js and d.js untouched.
+    builder.write(
+      "a.js",
+      "export function a1(x) {\n  return x + 10;\n}\nexport function a2(x) {\n  return x * 2;\n}\n",
+    );
+    builder.rename("b.js", "e.js");
+    builder.commit("c2");
+    const config = parseConfig({});
+
+    await indexRepository(dbFull, repo, config);
+    const full = buildLineage(dbFull, config);
+    // A run from the first commit reads nothing from the checkpoint.
+    expect(full.statePathsLoaded).toBe(0);
+
+    await indexRepository(dbResumed, repo, config);
+    buildLineage(dbResumed, config, { stopAfterSeq: 1 });
+    const resumed = buildLineage(dbResumed, config);
+    expect(resumed.commitsProcessed).toBe(1);
+    // a.js and b.js (the rename's old path); not c.js or d.js.
+    expect(resumed.statePathsLoaded).toBe(2);
+    expect(resumed.stateSymbolsInMemory).toBe(4);
+    expect(dumpLineageTables(dbResumed)).toEqual(dumpLineageTables(dbFull));
+  });
+
   it("supports incremental commits and rebuilds when lineage config changes", async () => {
     const repo = mkdtempSync(join(tmpdir(), "strata-lineage-incr-"));
     const db = openDatabase(":memory:");

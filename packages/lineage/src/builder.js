@@ -170,50 +170,89 @@ function getMeta(db, key) {
 }
 
 /**
- * Load checkpointed active symbol state from SQLite into a path-keyed map.
- * @param {import("better-sqlite3").Database} db
- * @returns {{ state: Map<string, import("./scoring.js").ActiveSymbol[]>, activeSymbols: number }}
+ * @typedef {{ symbol_id: number, version_id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number, signature_hash: string, body_hash: string, normalized_hash: string, sketch: Buffer, token_count: number }} StateRow
  */
-function loadCheckpointedState(db) {
-  /** @type {Map<string, import("./scoring.js").ActiveSymbol[]>} */
-  const state = new Map();
-  const rows =
-    /** @type {Array<{ symbol_id: number, version_id: number, path: string, qualified_name: string, kind: string, start_line: number, end_line: number, signature_hash: string, body_hash: string, normalized_hash: string, sketch: Buffer, token_count: number }>} */ (
-      db
-        .prepare(
-          `
-          SELECT symbol_id, version_id, path, qualified_name, kind,
-                 start_line, end_line, signature_hash, body_hash,
-                 normalized_hash, sketch, token_count
-          FROM lineage_state
-          ORDER BY path ASC, start_line ASC, qualified_name ASC, kind ASC, symbol_id ASC
-        `,
-        )
-        .all()
-    );
 
-  for (const row of rows) {
-    let list = state.get(row.path);
-    if (!list) {
-      list = [];
-      state.set(row.path, list);
-    }
-    list.push({
-      symbolId: row.symbol_id,
-      versionId: row.version_id,
-      path: row.path,
-      qualifiedName: row.qualified_name,
-      kind: row.kind,
-      startLine: row.start_line,
-      endLine: row.end_line,
-      signatureHash: row.signature_hash,
-      bodyHash: row.body_hash,
-      normalizedHash: row.normalized_hash,
-      sketch: decodeSketch(row.sketch),
-      tokenCount: row.token_count,
-    });
+/**
+ * The active symbol state by path, read from the checkpoint (`lineage_state`) the
+ * first time a path is used. The matcher only reads, replaces and removes the
+ * paths a commit changes, so an incremental run loads those paths instead of the
+ * whole state (React: 361 of 3,981 paths for 100 commits; loading all took 0.7 s
+ * of a 1.5 s pass). A path once read, set or deleted is held in memory from then
+ * on; the rows of other paths are exactly the checkpoint, since a written batch
+ * only changes rows of paths this run touched. Lists keep the order a full load
+ * gave them (start line, qualified name, kind, symbol ID).
+ * @extends {Map<string, import("./scoring.js").ActiveSymbol[]>}
+ */
+export class CheckpointedState extends Map {
+  /**
+   * @param {((path: string) => StateRow[])|null} loadPath reads one path's rows;
+   *   null when the checkpoint is empty (a run from the first commit)
+   */
+  constructor(loadPath) {
+    super();
+    this.loadPath = loadPath;
+    /** @type {Set<string>} paths read from the checkpoint or changed in memory */
+    this.touched = new Set();
+    this.pathsLoaded = 0;
   }
-  return { state, activeSymbols: rows.length };
+
+  /** @param {string} path */
+  get(path) {
+    if (this.loadPath !== null && !this.touched.has(path)) {
+      this.touched.add(path);
+      this.pathsLoaded += 1;
+      const rows = this.loadPath(path);
+      if (rows.length > 0) super.set(path, rows.map(toActiveSymbol));
+    }
+    return super.get(path);
+  }
+
+  /**
+   * @param {string} path
+   * @param {import("./scoring.js").ActiveSymbol[]} symbols
+   */
+  set(path, symbols) {
+    this.touched?.add(path);
+    return super.set(path, symbols);
+  }
+
+  /** @param {string} path */
+  delete(path) {
+    this.touched.add(path);
+    return super.delete(path);
+  }
+}
+
+/**
+ * Symbols held in memory across the paths of `state`.
+ * @param {Map<string, import("./scoring.js").ActiveSymbol[]>} state
+ */
+function countStateSymbols(state) {
+  let count = 0;
+  for (const list of state.values()) count += list.length;
+  return count;
+}
+
+/**
+ * @param {StateRow} row
+ * @returns {import("./scoring.js").ActiveSymbol}
+ */
+function toActiveSymbol(row) {
+  return {
+    symbolId: row.symbol_id,
+    versionId: row.version_id,
+    path: row.path,
+    qualifiedName: row.qualified_name,
+    kind: row.kind,
+    startLine: row.start_line,
+    endLine: row.end_line,
+    signatureHash: row.signature_hash,
+    bodyHash: row.body_hash,
+    normalizedHash: row.normalized_hash,
+    sketch: decodeSketch(row.sketch),
+    tokenCount: row.token_count,
+  };
 }
 
 /**
@@ -262,17 +301,6 @@ export function estimateMutationBytes(m) {
 }
 
 /**
- * Count active symbols across all paths in `currentState`.
- * @param {Map<string, import("./scoring.js").ActiveSymbol[]>} state
- * @returns {number}
- */
-function countActiveSymbols(state) {
-  let count = 0;
-  for (const list of state.values()) count += list.length;
-  return count;
-}
-
-/**
  * Clear lineage and everything analysis derived from it (suspects, SZZ links and
  * co-change reference symbol IDs; classification and co-change checkpoints point at
  * old versions) so lineage can be rebuilt from cached blob symbols and analysis
@@ -284,7 +312,7 @@ function resetLineageTables(db) {
 }
 
 /**
- * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, activeSymbols: number, issueCount: number, rebuilt: boolean, lastSeq: number, blobCache: BlobCacheStats|null, writeBatchPeakBytes: number|null, memoryReliefs: number|null }} LineageResult
+ * @typedef {{ commitsProcessed: number, symbolsCreated: number, versionsCreated: number, edgesCreated: number, statePathsLoaded: number, stateSymbolsInMemory: number, issueCount: number, rebuilt: boolean, lastSeq: number, blobCache: BlobCacheStats|null, writeBatchPeakBytes: number|null, memoryReliefs: number|null }} LineageResult
  */
 
 /**
@@ -324,7 +352,8 @@ export async function buildLineageAsync(db, config, options = {}) {
       symbolsCreated: 0,
       versionsCreated: 0,
       edgesCreated: 0,
-      activeSymbols: 0,
+      statePathsLoaded: 0,
+      stateSymbolsInMemory: 0,
       issueCount: 0,
       rebuilt: false,
       lastSeq,
@@ -375,17 +404,19 @@ export function* buildLineageSteps(db, config, options = {}) {
     lastProcessedSeq = 0;
   }
 
-  const loaded =
+  const selectStatePath = db.prepare(`
+    SELECT symbol_id, version_id, path, qualified_name, kind,
+           start_line, end_line, signature_hash, body_hash,
+           normalized_hash, sketch, token_count
+    FROM lineage_state
+    WHERE path = ?
+    ORDER BY start_line ASC, qualified_name ASC, kind ASC, symbol_id ASC
+  `);
+  const currentState = new CheckpointedState(
     lastProcessedSeq > 0
-      ? loadCheckpointedState(db)
-      : {
-          state:
-            /** @type {Map<string, import("./scoring.js").ActiveSymbol[]>} */ (
-              new Map()
-            ),
-          activeSymbols: 0,
-        };
-  const currentState = loaded.state;
+      ? (path) => /** @type {StateRow[]} */ (selectStatePath.all(path))
+      : null,
+  );
 
   const maxSymbolRow = /** @type {{ maxId: number }} */ (
     db.prepare("SELECT COALESCE(MAX(id), 0) AS maxId FROM symbols").get()
@@ -754,7 +785,10 @@ export function* buildLineageSteps(db, config, options = {}) {
     symbolsCreated,
     versionsCreated,
     edgesCreated,
-    activeSymbols: countActiveSymbols(currentState),
+    // Size of the in-memory state: the paths this run read from the checkpoint
+    // and the symbols held for the paths it touched.
+    statePathsLoaded: currentState.pathsLoaded,
+    stateSymbolsInMemory: countStateSymbols(currentState),
     issueCount,
     rebuilt: shouldRebuild,
     lastSeq: lastProcessedSeq,
