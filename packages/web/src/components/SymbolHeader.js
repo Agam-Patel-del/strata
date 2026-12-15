@@ -1,6 +1,6 @@
 // @ts-check
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { formatAge, formatDate, leafName } from "../format.js";
 
 const h = React.createElement;
@@ -41,6 +41,20 @@ export function SymbolHeader({
   const authors = new Set(versions.map((v) => v.author_name ?? "unknown")).size;
   const behavior = versions.filter((v) => v.change_class === "behavior").length;
 
+  // Once the big name scrolls out of view, the pinned tab bar shows a compact one.
+  const titleRef = useRef(/** @type {HTMLHeadingElement|null} */ (null));
+  const [titleHidden, setTitleHidden] = useState(false);
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return undefined;
+    const io = new IntersectionObserver(
+      ([entry]) => setTitleHidden(!entry.isIntersecting),
+      { root: el.closest(".stage"), rootMargin: "-48px 0px 0px 0px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [symbol.symbolId]);
+
   /** @type {Array<[SymbolView, string, string|null]>} */
   const tabs = [
     ["history", "History", String(totalVersions)],
@@ -50,94 +64,120 @@ export function SymbolHeader({
   ];
 
   return h(
-    "header",
-    { className: "sym-head" },
+    React.Fragment,
+    null,
     h(
-      "div",
-      { className: "sym-crumbs" },
-      h(
-        "button",
-        {
-          type: "button",
-          className: "crumb-back",
-          onClick: onBack,
-          title: "Repository overview",
-        },
-        "← overview",
-      ),
-      h("span", { className: "crumb-sep" }, "/"),
-      h(
-        "span",
-        { className: "mono crumb-path" },
-        `${symbol.path}:${symbol.startLine}–${symbol.endLine}`,
-      ),
-    ),
-    h(
-      "div",
-      { className: "sym-title" },
-      h("span", { className: `sym-kind kind-${symbol.kind}` }, symbol.kind),
-      h(
-        "h1",
-        { className: "sym-name", title: symbol.qualifiedName },
-        parent ? h("span", { className: "sym-parent" }, parent) : null,
-        leaf,
-      ),
-    ),
-    h(
-      "dl",
-      { className: "sym-vitals" },
+      "header",
+      { className: "sym-head" },
       h(
         "div",
-        null,
-        h("dt", null, "born"),
-        h("dd", null, first ? formatDate(first.authored_at) : "–"),
-      ),
-      h(
-        "div",
-        null,
-        h("dt", null, "last change"),
-        h("dd", null, last ? formatAge(last.authored_at) : "–"),
-      ),
-      h(
-        "div",
-        null,
-        h("dt", null, "versions"),
-        h("dd", null, String(totalVersions)),
-      ),
-      h(
-        "div",
-        null,
-        h("dt", null, "behavior changes"),
-        h("dd", null, String(behavior)),
-      ),
-      h("div", null, h("dt", null, "authors"), h("dd", null, String(authors))),
-      h(
-        "div",
-        null,
-        h("dt", null, "suspects"),
+        { className: "sym-crumbs" },
         h(
-          "dd",
-          { className: suspectCount > 0 ? "is-hot" : undefined },
-          String(suspectCount),
+          "button",
+          {
+            type: "button",
+            className: "crumb-back",
+            onClick: onBack,
+            title: "Repository overview",
+          },
+          "← overview",
+        ),
+        h("span", { className: "crumb-sep" }, "/"),
+        h(
+          "span",
+          { className: "mono crumb-path" },
+          `${symbol.path}:${symbol.startLine}–${symbol.endLine}`,
+        ),
+      ),
+      h(
+        "div",
+        { className: "sym-title" },
+        h("span", { className: `sym-kind kind-${symbol.kind}` }, symbol.kind),
+        h(
+          "h1",
+          { className: "sym-name", title: symbol.qualifiedName, ref: titleRef },
+          parent ? h("span", { className: "sym-parent" }, parent) : null,
+          leaf,
+        ),
+      ),
+      h(
+        "dl",
+        { className: "sym-vitals" },
+        h(
+          "div",
+          null,
+          h("dt", null, "born"),
+          h("dd", null, first ? formatDate(first.authored_at) : "–"),
+        ),
+        h(
+          "div",
+          null,
+          h("dt", null, "last change"),
+          h("dd", null, last ? formatAge(last.authored_at) : "–"),
+        ),
+        h(
+          "div",
+          null,
+          h("dt", null, "versions"),
+          h("dd", null, String(totalVersions)),
+        ),
+        h(
+          "div",
+          null,
+          h("dt", null, "behavior changes"),
+          h("dd", null, String(behavior)),
+        ),
+        h(
+          "div",
+          null,
+          h("dt", null, "authors"),
+          h("dd", null, String(authors)),
+        ),
+        h(
+          "div",
+          null,
+          h("dt", null, "suspects"),
+          h(
+            "dd",
+            { className: suspectCount > 0 ? "is-hot" : undefined },
+            String(suspectCount),
+          ),
         ),
       ),
     ),
     h(
-      "nav",
-      { className: "sym-tabs", role: "tablist", "aria-label": "Views" },
-      tabs.map(([id, label, n]) =>
+      "div",
+      { className: `sym-bar${titleHidden ? " is-stuck" : ""}` },
+      h(
+        "span",
+        {
+          className: "sym-bar-name",
+          "aria-hidden": titleHidden ? undefined : "true",
+        },
         h(
-          "button",
-          {
-            key: id,
-            type: "button",
-            role: "tab",
-            className: "sym-tab",
-            "aria-selected": view === id ? "true" : "false",
-            onClick: () => onView(id),
-          },
-          label,
-          n ? h("span", { className: "sym-tab-n mono" }, n) : null,
+          "span",
+          { className: `sym-bar-kind kind-${symbol.kind}` },
+          symbol.kind,
+        ),
+        leaf,
+      ),
+      h(
+        "nav",
+        { className: "sym-tabs", role: "tablist", "aria-label": "Views" },
+        tabs.map(([id, label, n]) =>
+          h(
+            "button",
+            {
+              key: id,
+              type: "button",
+              role: "tab",
+              className: "sym-tab",
+              "aria-selected": view === id ? "true" : "false",
+              onClick: () => onView(id),
+            },
+            label,
+            n ? h("span", { className: "sym-tab-n mono" }, n) : null,
+          ),
         ),
       ),
     ),

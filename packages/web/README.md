@@ -40,6 +40,10 @@ Both side panels collapse (the chevron in their header, or `[` for the files
 and `]` for the suspects) to a slim strip that names the panel and reopens it;
 the choice is remembered, and on a narrow window the suspects start collapsed.
 
+A symbol scrolls as one page: its header (name, path, vital statistics)
+scrolls away, the tab bar stays pinned and shows a compact name once the
+header is gone, and the core sample stays pinned beside the diff.
+
 The URL carries the repository, symbol and view (`?repo=&symbol=&view=`), so
 links and the browser's back button work.
 

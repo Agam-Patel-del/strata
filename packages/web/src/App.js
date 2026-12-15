@@ -347,6 +347,13 @@ export function App(props) {
         const sym = symbolFromHistory(symbolId, page);
         if (!sym) throw new Error(`Symbol #${symbolId} has no versions`);
         const versions = [...(page.versions ?? [])].reverse();
+        // A different symbol starts at the top of the page.
+        if (
+          typeof document !== "undefined" &&
+          sym.symbolId !== symbol?.symbolId
+        ) {
+          document.getElementById("stage")?.scrollTo({ top: 0 });
+        }
         setSymbol(sym);
         setHistory({ ...page, versions });
         setCochange(co.items ?? []);
@@ -372,7 +379,7 @@ export function App(props) {
         if (token === loadToken.current) setBusy(false);
       }
     },
-    [repoId, view, fileData, loadFile, showDiff, fail],
+    [repoId, view, fileData, symbol, loadFile, showDiff, fail],
   );
 
   // Open the symbol enclosing a line.
