@@ -11,6 +11,7 @@ import {
   splitPath,
   subjectOf,
 } from "../format.js";
+import { CountUp } from "./CountUp.js";
 
 const h = React.createElement;
 
@@ -220,17 +221,27 @@ export function Overview({
             "dl",
             { className: "ov-stats" },
             [
-              ["commits", formatInt(data.totals.commits)],
-              ["authors", formatInt(data.totals.authors)],
-              ["live symbols", formatInt(data.totals.liveSymbols)],
-              ["files", formatInt(data.totals.files)],
+              ["commits", data.totals.commits],
+              ["authors", data.totals.authors],
+              ["live symbols", data.totals.liveSymbols],
+              ["files", data.totals.files],
               ["history", span ? `${span.from}–${span.to}` : "–"],
-            ].map(([label, value]) =>
+            ].map(([label, value], i) =>
               h(
                 "div",
-                { key: label, className: "ov-stat" },
+                {
+                  key: label,
+                  className: "ov-stat",
+                  style: { "--i": String(i) },
+                },
                 h("dt", null, label),
-                h("dd", null, value),
+                h(
+                  "dd",
+                  null,
+                  typeof value === "number"
+                    ? h(CountUp, { value, format: formatInt })
+                    : value,
+                ),
               ),
             ),
           )
@@ -310,7 +321,10 @@ export function Overview({
                       { className: "hot-meter" },
                       h("span", {
                         className: "hot-bar",
-                        style: { width: `${(s.versions / maxHot) * 100}%` },
+                        style: {
+                          width: `${(s.versions / maxHot) * 100}%`,
+                          "--i": String(i),
+                        },
                       }),
                       h(
                         "span",
@@ -378,14 +392,17 @@ export function Overview({
             h(
               "ul",
               { className: "authors" },
-              data.topAuthors.map((a) =>
+              data.topAuthors.map((a, i) =>
                 h(
                   "li",
                   { key: a.name },
                   h("span", { className: "author-name" }, a.name),
                   h("span", {
                     className: "author-bar",
-                    style: { width: `${(a.commits / maxAuthor) * 100}%` },
+                    style: {
+                      width: `${(a.commits / maxAuthor) * 100}%`,
+                      "--i": String(i),
+                    },
                   }),
                   h(
                     "span",

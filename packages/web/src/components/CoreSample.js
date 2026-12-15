@@ -57,6 +57,14 @@ export function CoreSample({
   );
   const [author, setAuthor] = useState("");
   const [scrollTop, setScrollTop] = useState(0);
+  // Layers settle in when a symbol's history first appears (not while scrolling).
+  const firstId = versions[0]?.id ?? null;
+  const [settling, setSettling] = useState(true);
+  useEffect(() => {
+    setSettling(true);
+    const t = setTimeout(() => setSettling(false), 1400);
+    return () => clearTimeout(t);
+  }, [firstId]);
   const [viewport, setViewport] = useState(DEFAULT_VIEWPORT);
   const scrollRef = useRef(/** @type {HTMLDivElement|null} */ (null));
 
@@ -321,7 +329,7 @@ export function CoreSample({
         : h(
             "div",
             {
-              className: "core-track",
+              className: `core-track${settling ? " is-settling" : ""}`,
               style: { height: `${win.totalHeight}px` },
             },
             h(
@@ -360,7 +368,10 @@ export function CoreSample({
                     role: "option",
                     "aria-selected": selected ? "true" : "false",
                     className: `timeline-row layer cls-${cls}${selected ? " is-selected" : ""}${rank ? " is-suspect" : ""}`,
-                    style: { height: `${LAYER_HEIGHT}px` },
+                    style: {
+                      height: `${LAYER_HEIGHT}px`,
+                      "--i": String(Math.min(i, 30)),
+                    },
                     title: `${classInfo(cls).label} · ${shortOid(v.commit_oid)} · ${formatDate(v.authored_at)} · ${v.author_name ?? ""}\n${subjectOf(v.message)}`,
                     onClick: () => onSelectVersion(v.id),
                   },

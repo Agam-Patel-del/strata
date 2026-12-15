@@ -846,6 +846,7 @@ export function App(props) {
               )
             : null,
           h(LayerDetail, {
+            key: selectedVersion?.id ?? "none",
             version: selectedVersion,
             edges: history?.edges ?? [],
             suspectRank: selectedVersion
@@ -993,6 +994,10 @@ export function App(props) {
               type: "button",
               "aria-pressed": themeChoice === id ? "true" : "false",
               onClick: () => {
+                // Cross-fade colors for a moment instead of snapping.
+                const root = document.documentElement;
+                root.classList.add("theme-fade");
+                setTimeout(() => root.classList.remove("theme-fade"), 450);
                 setThemeChoice(id);
                 writeStoredTheme(id);
               },

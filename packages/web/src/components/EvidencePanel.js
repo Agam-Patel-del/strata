@@ -73,7 +73,7 @@ export function EvidencePanel({
         : h(
             "ol",
             { className: "suspects" },
-            list.map((s) => {
+            list.map((s, idx) => {
               const open = expanded === s.commitOid;
               const info = classInfo(s.changeClass);
               return h(
@@ -81,6 +81,7 @@ export function EvidencePanel({
                 {
                   key: s.commitOid,
                   className: `suspect${s.commitOid === selectedOid ? " is-selected" : ""}${open ? " is-open" : ""}`,
+                  style: { "--i": String(Math.min(idx, 12)) },
                 },
                 h(
                   "button",

@@ -81,7 +81,13 @@ export function DependencyExplorerPanel({
         side === "left"
           ? `M 0 ${y} C 60 ${y}, 60 ${mid}, 120 ${mid}`
           : `M 0 ${mid} C 60 ${mid}, 60 ${y}, 120 ${y}`;
-      return h("path", { key: p, d, className: `imp-curve imp-curve-${side}` });
+      return h("path", {
+        key: p,
+        d,
+        pathLength: 1,
+        className: `imp-curve imp-curve-${side}`,
+        style: { "--i": String(Math.min(i, 18)) },
+      });
     });
 
   const { dir, base } = splitPath(path);

@@ -2923,3 +2923,126 @@ kbd {
     opacity: 0;
   }
 }
+
+/* ============================================================
+   Motion. All of it stops under prefers-reduced-motion (base.css).
+   ============================================================ */
+
+/* the core sample settles in, newest layer first */
+.core-track.is-settling .layer {
+  animation: layer-in 0.5s var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 22ms);
+}
+.core-track.is-settling .layer-bar {
+  animation: bar-grow 0.6s var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 22ms + 80ms);
+}
+@keyframes layer-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+@keyframes bar-grow {
+  from {
+    transform: scaleX(0.15);
+    opacity: 0;
+  }
+}
+
+/* views fade in when switched */
+.history,
+.source,
+.cochange,
+.imports {
+  animation: view-in 0.32s var(--ease-out);
+}
+@keyframes view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* overview: stats rise in turn, bars grow from the left */
+.ov-stat {
+  animation: rise 0.5s var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 70ms + 120ms);
+}
+.count-up {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+.hot-bar,
+.author-bar {
+  transform-origin: left center;
+  animation: grow-x 0.8s var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 60ms + 300ms);
+}
+@keyframes grow-x {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* suspects cascade in; each evidence bar fills from the left */
+.suspect {
+  animation: rise 0.4s var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 45ms);
+}
+.evbar {
+  transform-origin: left center;
+  animation: grow-x 0.7s var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 45ms + 150ms);
+}
+.evidence li {
+  animation: rise 0.25s var(--ease-out) backwards;
+}
+.evidence li:nth-child(2) {
+  animation-delay: 40ms;
+}
+.evidence li:nth-child(3) {
+  animation-delay: 80ms;
+}
+.evidence li:nth-child(n + 4) {
+  animation-delay: 120ms;
+}
+
+/* imports: the curves draw themselves */
+.imp-curve {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: draw 0.7s var(--ease-out) forwards;
+  animation-delay: calc(var(--i, 0) * 30ms + 100ms);
+}
+@keyframes draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.imp-file {
+  animation: fade 0.4s ease backwards;
+}
+.imp-center {
+  animation: pop 0.35s var(--ease-out) backwards;
+}
+
+/* search results cascade */
+.palette-item {
+  animation: rise 0.22s var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 18ms);
+}
+
+/* repository menu options follow the menu in */
+.repo-option {
+  animation: rise 0.22s var(--ease-out) backwards;
+}
+
+/* theme change: colors cross-fade instead of snapping */
+html.theme-fade,
+html.theme-fade * {
+  transition:
+    background-color 0.4s ease,
+    color 0.4s ease,
+    border-color 0.4s ease,
+    fill 0.4s ease !important;
+}

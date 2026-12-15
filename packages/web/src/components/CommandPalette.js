@@ -207,6 +207,7 @@ export function CommandPalette({
                   role: "option",
                   "aria-selected": i === active ? "true" : "false",
                   className: `palette-item${i === active ? " is-active" : ""}`,
+                  style: { "--i": String(Math.min(i, 12)) },
                   onMouseEnter: () => setActive(i),
                   onClick: () => choose(s),
                 },

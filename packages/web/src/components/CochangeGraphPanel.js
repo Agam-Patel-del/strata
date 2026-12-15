@@ -179,6 +179,27 @@ export function CochangeGraphPanel({
         padding: 36,
       },
     });
+    // Partners fly out from the symbol to their places (skipped with reduced motion).
+    const still =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!still) {
+      // The view was fitted to the final positions; start every partner at the
+      // centre and let it travel out.
+      cy.nodes().forEach((node) => {
+        if (!node.data("isRoot")) node.position({ x: 0, y: 0 });
+      });
+      cy.nodes().forEach((node, i) => {
+        const target = positions[node.id()];
+        if (!target || node.data("isRoot")) return;
+        node
+          .delay(Math.min(i, 30) * 14)
+          .animate(
+            { position: target },
+            { duration: 700, easing: "ease-out-cubic" },
+          );
+      });
+    }
     cy.on("mouseover", "node", (e) => {
       const id = String(e.target.id());
       if (id.startsWith("sym:")) setHovered(Number(id.slice(4)));

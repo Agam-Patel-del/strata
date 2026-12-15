@@ -60,6 +60,13 @@ A symbol scrolls as one page: its header (name, path, vital statistics)
 scrolls away, the tab bar stays pinned and shows a compact name once the
 header is gone, and the core sample stays pinned beside the diff.
 
+Motion explains what changed: a symbol's layers settle into the core sample
+when it opens, the overview's numbers count up and its bars grow, suspects
+cascade in with their evidence bars filling, co-change partners travel out
+from the symbol, import curves draw themselves, and themes cross-fade. All of
+it is off under the system's reduced-motion setting, and every animation ends
+on the real values.
+
 The URL carries the repository, symbol and view (`?repo=&symbol=&view=`), so
 links and the browser's back button work.
 
