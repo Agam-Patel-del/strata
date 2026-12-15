@@ -42,9 +42,17 @@ function EditorLineImpl({
   // Cut the token stream at the caret and the selection ends.
   /** @type {Array<{ text: string, type: string, start: number }>} */
   const pieces = [];
-  const cuts = [caretCol, selFrom, selTo].filter(
-    (c) => c !== null && c > 0 && c < text.length,
-  );
+  // Each position once: the caret usually sits on the selection's end, and
+  // cutting there twice made an empty piece and drew a second caret.
+  const cuts = [
+    ...new Set(
+      /** @type {number[]} */ (
+        [caretCol, selFrom, selTo].filter(
+          (c) => c !== null && c > 0 && c < text.length,
+        )
+      ),
+    ),
+  ];
   let offset = 0;
   for (const tok of tokenizeCodeLine(text)) {
     let start = offset;
@@ -66,11 +74,15 @@ function EditorLineImpl({
     "aria-hidden": "true",
   });
 
+  let caretPlaced = false;
   /** @type {React.ReactNode[]} */
   const out = [];
   for (let i = 0; i < pieces.length; i += 1) {
     const p = pieces[i];
-    if (caretCol === p.start) out.push(caret);
+    if (!caretPlaced && caretCol === p.start) {
+      out.push(caret);
+      caretPlaced = true;
+    }
     const span = h(
       "span",
       { key: i, className: p.type === "plain" ? undefined : `tok-${p.type}` },
@@ -82,7 +94,10 @@ function EditorLineImpl({
         : span,
     );
   }
-  if (caretCol !== null && caretCol >= text.length) out.push(caret);
+  if (!caretPlaced && caretCol !== null && caretCol >= text.length) {
+    out.push(caret);
+    caretPlaced = true;
+  }
   if (selEol)
     out.push(h("mark", { key: "eol", className: "sel sel-eol" }, " "));
 
@@ -94,6 +109,8 @@ function EditorLineImpl({
   );
 }
 const EditorLine = memo(EditorLineImpl);
+/** The unmemoized line renderer, exported for tests. */
+export const EditorLineView = EditorLineImpl;
 
 /**
  * The change between two versions played as editing: the cursor moves to each
@@ -207,6 +224,9 @@ export function TypingView({ before, after, startLine, speed = 1, onDone }) {
   }, [frame.activeLine, frame.caret?.line]);
 
   const done = frame.action === "done";
+  // One caret, and only while it is editing: not before the first edit (it has
+  // not reached a change yet) nor after the last.
+  const caretShown = frame.action !== "start" && frame.action !== "done";
   const sel = frame.sel;
   return h(
     "div",
@@ -220,7 +240,7 @@ export function TypingView({ before, after, startLine, speed = 1, onDone }) {
         h("span", { className: "typing-dot", "aria-hidden": "true" }),
         ACTION_LABEL[frame.action],
       ),
-      frame.caret
+      caretShown && frame.caret
         ? h(
             "span",
             { className: "typing-pos" },
@@ -264,7 +284,9 @@ export function TypingView({ before, after, startLine, speed = 1, onDone }) {
             h(
               "code",
               { className: "type-code" },
-              h("span", { className: "caret", "aria-hidden": "true" }),
+              caretShown
+                ? h("span", { className: "caret", "aria-hidden": "true" })
+                : "\u200b",
             ),
           )
         : frame.lines.map((text, i) => {
@@ -285,7 +307,7 @@ export function TypingView({ before, after, startLine, speed = 1, onDone }) {
               num: startLine + i,
               text: shown,
               caretCol:
-                frame.caret && frame.caret.line === i
+                caretShown && frame.caret && frame.caret.line === i
                   ? Math.max(0, frame.caret.col - s)
                   : null,
               selFrom,

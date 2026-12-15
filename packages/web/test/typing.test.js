@@ -1,4 +1,6 @@
 import fc from "fast-check";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import {
   commonEnds,
@@ -6,6 +8,7 @@ import {
   splitLines,
   typingFrames,
 } from "../src/typing.js";
+import { EditorLineView, TypingView } from "../src/components/TypingView.js";
 
 /**
  * Run every frame, checking that the cursor and selection always point inside
@@ -131,5 +134,60 @@ describe("typing playback", () => {
     expect(commonEnds("aXa", "aa")).toEqual({ pre: 1, suf: 1 });
     expect(commonEnds("", "abc")).toEqual({ pre: 0, suf: 0 });
     expect(commonEnds("ab", "b")).toEqual({ pre: 0, suf: 1 });
+  });
+
+  it("shows no caret before the cursor reaches the first change", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(TypingView, {
+        before: "a();\nb();",
+        after: "a();\nc();",
+        startLine: 1,
+      }),
+    );
+    expect(html).toContain('<span class="tok-fn">b</span>');
+    expect(html.match(/class="caret/g)).toBeNull();
+    expect(html).not.toContain("Ln 1, Col 1");
+    // The line being edited has no bar that could pass for a second caret.
+    expect(html).not.toContain("box-shadow");
+  });
+
+  it("draws exactly one caret on a line, wherever it is relative to the selection", () => {
+    const text = "if (x instanceof _globalThis.Response) {";
+    /** @param {object} props */
+    const render = (props) =>
+      renderToStaticMarkup(
+        React.createElement(EditorLineView, {
+          num: 1,
+          text,
+          caretCol: null,
+          selFrom: null,
+          selTo: null,
+          selEol: false,
+          active: true,
+          typing: false,
+          ...props,
+        }),
+      );
+    // Caret on the selection's end (always so while selecting), at its start,
+    // inside a token, at the line's start and end, and with no selection.
+    for (const props of [
+      { caretCol: 25, selFrom: 17, selTo: 25 },
+      { caretCol: 17, selFrom: 17, selTo: 25 },
+      { caretCol: 20 },
+      { caretCol: 0 },
+      { caretCol: text.length },
+      { caretCol: text.length, selFrom: 0, selTo: text.length },
+    ]) {
+      const html = render(props);
+      expect(html.match(/class="caret/g)?.length).toBe(1);
+      expect(html).not.toContain("<span></span>");
+      // The text is intact around the caret.
+      const code = /<code[^>]*>(.*)<\/code>/.exec(html)?.[1] ?? "";
+      expect(code.replace(/<[^>]+>/g, "")).toBe(text);
+    }
+    expect(render({}).match(/class="caret/g)).toBeNull();
+    expect(
+      render({ caretCol: 0, text: "" }).match(/class="caret/g)?.length,
+    ).toBe(1);
   });
 });

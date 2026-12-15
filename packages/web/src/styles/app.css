@@ -2881,9 +2881,13 @@ kbd {
 .type-line .diff-num {
   padding-right: 14px;
 }
+/* The line being edited: a faint tint and an orange line number; no bar, so
+   nothing but the caret looks like a cursor. */
 .type-line.is-active {
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  box-shadow: inset 2px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.type-line.is-active .diff-num {
+  color: var(--accent);
 }
 .type-code {
   white-space: pre;
