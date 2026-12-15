@@ -185,16 +185,25 @@ Runs the evaluation harness on the synthetic corpus (for development).
 
 Open `http://127.0.0.1:3141` after `strata serve`:
 
-- **File rail**: indexed files, filtered by path; open a file and click a line
-  to select the symbol around it (or press Ctrl-K to search symbols by name).
-- **Timeline**: every version of the symbol, colored by change class,
-  filterable by class and author. Suspects are ringed.
-- **Diff**: symbol-only diff between any two versions.
-- **Evidence**: why each lineage link was made (reason and score) and the
-  ranked suspects with their evidence.
-- **Co-change graph** and **dependency explorer** (import graph over time).
-- **Data issues badge**: shown when the symbol's history touches skipped or
-  partially parsed data.
+- **Repository switcher** (top left): every repository you have indexed.
+  The URL keeps the repository, symbol and view, so links and the back button
+  work.
+- **Overview**: the repository's totals, its history of symbol changes month
+  by month (stacked by change class), the most reworked symbols and the latest
+  changes. Click any symbol to open it.
+- **Search**: press Ctrl-K (Cmd-K on macOS) to find any function, class or
+  file.
+- **History**: the symbol as a _core sample_: one layer per version, newest on
+  top, colored by change class, as wide as the symbol was at that version.
+  Suspects are marked in red; renames, moves, splits and merges are tagged.
+  Pick a layer (or use arrow keys / j and k) to see its commit, why Strata
+  linked it to the previous version, and a diff between any two versions.
+- **Source**, **Co-change** (what changes with it) and **Imports** (its file's
+  importers and imports, as of the selected layer's commit).
+- **Suspects** (right column): ranked commits, each with the evidence behind
+  its score.
+- **Data badge** (top right): says when what you are looking at is partial and
+  why; click it for the index's health.
 
 The HTTP endpoints are listed in [packages/server/README.md](./packages/server/README.md).
 

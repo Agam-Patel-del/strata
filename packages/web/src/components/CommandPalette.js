@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSymbols } from "../api.js";
+import { splitPath } from "../format.js";
 import { createLatestSearch } from "../search.js";
 
 const h = React.createElement;
@@ -13,6 +14,23 @@ export const PALETTE_RESULT_LIMIT = 30;
  * @typedef {{ symbolId: number, path: string, qualifiedName: string, kind: string, startLine: number, endLine: number }} PaletteSymbol
  * @typedef {{ items?: PaletteSymbol[], partial?: boolean }} PaletteSearchPage
  */
+
+/**
+ * `text` with the first case-insensitive occurrence of `query` marked.
+ * @param {{ text: string, query: string }} props
+ */
+function Highlight({ text, query }) {
+  if (!query) return h(React.Fragment, null, text);
+  const i = text.toLowerCase().indexOf(query.toLowerCase());
+  if (i === -1) return h(React.Fragment, null, text);
+  return h(
+    React.Fragment,
+    null,
+    text.slice(0, i),
+    h("mark", null, text.slice(i, i + query.length)),
+    text.slice(i + query.length),
+  );
+}
 
 /**
  * Keyboard-operable command palette (Ctrl+K) for searching indexed symbols and files.
@@ -34,6 +52,7 @@ export function CommandPalette({
   search = (q) => fetchSymbols(q, 0, PALETTE_RESULT_LIMIT),
 }) {
   const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
   const [found, setFound] = useState(
     /** @type {{ query: string, items: PaletteSymbol[], partial: boolean }|null} */ (
       null
@@ -52,6 +71,7 @@ export function CommandPalette({
         search: (q) => searchRef.current(q),
         onResult: (q, page) => {
           setSearchError(null);
+          setActive(0);
           setFound({
             query: q,
             items: (page.items ?? []).slice(0, PALETTE_RESULT_LIMIT),
@@ -69,6 +89,7 @@ export function CommandPalette({
     if (open) {
       setQuery("");
       setFound(null);
+      setActive(0);
       setSearchError(null);
       setTimeout(() => inputRef.current?.focus(), 0);
     } else {
@@ -91,6 +112,11 @@ export function CommandPalette({
 
   if (!open) return null;
 
+  const choose = (/** @type {PaletteSymbol} */ s) => {
+    onSelectSymbol(s);
+    onClose();
+  };
+
   return h(
     "div",
     {
@@ -107,69 +133,105 @@ export function CommandPalette({
     },
     h(
       "div",
-      { className: "palette-dialog" },
-      h("input", {
-        ref: inputRef,
-        className: "palette-input mono",
-        type: "text",
-        value: query,
-        "aria-label": "Search indexed symbols or file paths",
-        placeholder: "Type symbol name or file path...",
-        onChange: (/** @type {any} */ e) => setQuery(e.target.value),
-        onKeyDown: (/** @type {any} */ e) => {
-          if (e.key === "Enter" && !pending && matches[0]) {
-            onSelectSymbol(matches[0]);
-            onClose();
-          }
-        },
-      }),
+      { className: "palette" },
       h(
         "div",
-        { className: "palette-results", "aria-busy": pending },
+        { className: "palette-field" },
+        h(
+          "span",
+          { className: "palette-prompt mono", "aria-hidden": "true" },
+          "›",
+        ),
+        h("input", {
+          ref: inputRef,
+          className: "palette-input",
+          type: "text",
+          value: query,
+          spellCheck: false,
+          autoComplete: "off",
+          "aria-label": "Search indexed symbols or file paths",
+          placeholder: "Find a function, class or file",
+          onChange: (/** @type {any} */ e) => setQuery(e.target.value),
+          onKeyDown: (/** @type {any} */ e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActive((i) => Math.min(matches.length - 1, i + 1));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((i) => Math.max(0, i - 1));
+            } else if (e.key === "Enter" && !pending && matches[active]) {
+              choose(matches[active]);
+            }
+          },
+        }),
+        h(
+          "span",
+          { className: "palette-state mono" },
+          pending ? "searching" : trimmed ? `${matches.length}` : "recent",
+        ),
+      ),
+      h(
+        "div",
+        {
+          className: "palette-results",
+          role: "listbox",
+          "aria-busy": pending ? "true" : "false",
+        },
         searchError
           ? h(
               "p",
-              { className: "muted", role: "alert", style: { padding: "12px" } },
+              { className: "palette-note is-error", role: "alert" },
               `Search failed: ${searchError}`,
             )
           : null,
         found?.partial && !pending
           ? h(
               "p",
-              { className: "muted", style: { padding: "12px" } },
+              { className: "palette-note" },
               "The search hit its time budget; refine the query for more results.",
             )
           : null,
         matches.length === 0
           ? h(
               "p",
-              { className: "muted", style: { padding: "12px" } },
-              pending ? "Searching..." : "No matching indexed symbols.",
+              { className: "palette-note" },
+              pending ? "Searching…" : "No matching indexed symbols.",
             )
-          : matches.map((s) =>
-              h(
+          : matches.map((s, i) => {
+              const { dir, base } = splitPath(s.path);
+              return h(
                 "button",
                 {
                   key: s.symbolId,
                   type: "button",
-                  className: "rail-item",
-                  onClick: () => {
-                    onSelectSymbol(s);
-                    onClose();
-                  },
+                  role: "option",
+                  "aria-selected": i === active ? "true" : "false",
+                  className: `palette-item${i === active ? " is-active" : ""}`,
+                  onMouseEnter: () => setActive(i),
+                  onClick: () => choose(s),
                 },
+                h("span", { className: `palette-kind kind-${s.kind}` }, s.kind),
                 h(
                   "span",
-                  { className: "rail-item-name" },
-                  `${s.qualifiedName} · ${s.path}`,
+                  { className: "palette-name" },
+                  h(Highlight, { text: s.qualifiedName, query: trimmed }),
                 ),
                 h(
                   "span",
-                  { className: "rail-item-meta" },
-                  `${s.kind} :${s.startLine}`,
+                  { className: "palette-path mono" },
+                  h("span", { className: "dim" }, dir),
+                  h(Highlight, { text: base, query: trimmed }),
+                  `:${s.startLine}`,
                 ),
-              ),
-            ),
+              );
+            }),
+      ),
+      h(
+        "footer",
+        { className: "palette-foot mono" },
+        h("span", null, h("kbd", null, "↑"), h("kbd", null, "↓"), " move"),
+        h("span", null, h("kbd", null, "↵"), " open"),
+        h("span", null, h("kbd", null, "esc"), " close"),
       ),
     ),
   );

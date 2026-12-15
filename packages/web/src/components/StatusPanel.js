@@ -1,118 +1,154 @@
 // @ts-check
 
 import React from "react";
+import { formatInt, shortOid } from "../format.js";
 
 const h = React.createElement;
 
+/** What each stage does, for the "behind" list. */
+const STAGE_LABELS = /** @type {Record<string, string>} */ ({
+  symbols: "Symbols",
+  lineage: "Lineage",
+  classification: "Change classes",
+  cochange: "Co-change",
+  imports: "Imports",
+  szz: "SZZ (bug-fix blame)",
+  suspects: "Suspects",
+});
+
 /**
- * Plain table view of index status and recorded issues grouped by stage/kind.
+ * Index health: how far the index is from the repository, which stages are
+ * behind, and every kind of recorded issue. Shown in a drawer.
  * @param {{
  *   status: {
  *     headOid: string|null,
  *     lastIndexedOid: string|null,
  *     commitCount: number,
  *     issueCount: number,
+ *     stagesBehind?: Record<string, number>,
  *     issuesByStage?: Array<{ stage: string, kind: string, count: number }>,
  *   }|null,
+ *   onClose?: () => void,
  * }} props
  */
-export function StatusPanel({ status }) {
-  if (!status) {
-    return h(
-      "p",
-      { className: "empty-prose" },
-      "No index status loaded yet. Run strata index . in a repository, then reload.",
-    );
-  }
-
-  const issues = status.issuesByStage ?? [];
+export function StatusPanel({ status, onClose }) {
+  const issues = status?.issuesByStage ?? [];
+  const behind = Object.entries(status?.stagesBehind ?? {}).filter(
+    ([, n]) => n > 0,
+  );
+  const upToDate = status && status.headOid === status.lastIndexedOid;
+  const maxIssue = Math.max(1, ...issues.map((i) => i.count));
 
   return h(
-    "section",
-    { "data-testid": "status-panel" },
-    h("h2", { className: "section-title" }, "Index Status"),
+    "div",
+    { className: "drawer", role: "dialog", "aria-label": "Index status" },
     h(
-      "table",
-      { className: "data-table", style: { marginTop: "12px" } },
-      h(
-        "thead",
-        null,
-        h(
-          "tr",
-          null,
-          h("th", null, "Metric"),
-          h("th", { className: "num" }, "Value"),
-        ),
-      ),
-      h(
-        "tbody",
-        null,
-        h(
-          "tr",
-          null,
-          h("td", null, "HEAD commit"),
-          h(
-            "td",
-            { className: "num mono" },
-            status.headOid ? status.headOid.slice(0, 7) : "(none)",
-          ),
-        ),
-        h(
-          "tr",
-          null,
-          h("td", null, "Last indexed commit"),
-          h(
-            "td",
-            { className: "num mono" },
-            status.lastIndexedOid
-              ? status.lastIndexedOid.slice(0, 7)
-              : "(none)",
-          ),
-        ),
-        h(
-          "tr",
-          null,
-          h("td", null, "Indexed commits"),
-          h("td", { className: "num tabular" }, status.commitCount),
-        ),
-        h(
-          "tr",
-          null,
-          h("td", null, "Recorded index issues"),
-          h("td", { className: "num tabular" }, status.issueCount),
-        ),
-      ),
+      "header",
+      { className: "drawer-head" },
+      h("h2", null, "Index health"),
+      onClose
+        ? h(
+            "button",
+            {
+              type: "button",
+              className: "drawer-close",
+              onClick: onClose,
+              "aria-label": "Close",
+            },
+            "×",
+          )
+        : null,
     ),
-    h("h3", { className: "eyebrow" }, "Issues by stage and kind"),
-    issues.length === 0
-      ? h("p", { className: "muted" }, "No index issues recorded.")
+    !status
+      ? h(
+          "p",
+          { className: "drawer-empty" },
+          "No index status loaded yet. Run strata index . in a repository, then reload.",
+        )
       : h(
-          "table",
-          { className: "data-table" },
+          React.Fragment,
+          null,
           h(
-            "thead",
-            null,
+            "dl",
+            { className: "drawer-facts" },
             h(
-              "tr",
+              "div",
               null,
-              h("th", null, "Stage"),
-              h("th", null, "Kind"),
-              h("th", { className: "num" }, "Count"),
+              h("dt", null, "indexed commits"),
+              h("dd", { className: "mono" }, formatInt(status.commitCount)),
             ),
-          ),
-          h(
-            "tbody",
-            null,
-            issues.map((row, idx) =>
+            h(
+              "div",
+              null,
+              h("dt", null, "indexed HEAD"),
+              h("dd", { className: "mono" }, shortOid(status.lastIndexedOid)),
+            ),
+            h(
+              "div",
+              null,
+              h("dt", null, "repository HEAD"),
               h(
-                "tr",
-                { key: idx },
-                h("td", { className: "mono" }, row.stage),
-                h("td", { className: "mono" }, row.kind),
-                h("td", { className: "num tabular" }, row.count),
+                "dd",
+                { className: "mono" },
+                shortOid(status.headOid),
+                upToDate
+                  ? h("span", { className: "ok" }, " up to date")
+                  : h("span", { className: "warn" }, " run strata index"),
               ),
             ),
           ),
+          h("h3", null, "Stages"),
+          behind.length === 0
+            ? h(
+                "p",
+                { className: "drawer-ok" },
+                "Every stage has caught up with the indexed history.",
+              )
+            : h(
+                "ul",
+                { className: "drawer-behind" },
+                behind.map(([stage, n]) =>
+                  h(
+                    "li",
+                    { key: stage },
+                    h("span", null, STAGE_LABELS[stage] ?? stage),
+                    h(
+                      "span",
+                      { className: "mono warn" },
+                      `${n} commits behind`,
+                    ),
+                  ),
+                ),
+              ),
+          h("h3", null, `Recorded issues · ${formatInt(status.issueCount)}`),
+          h(
+            "p",
+            { className: "drawer-note" },
+            "Inputs Strata skipped or could only partly read. They are expected on real repositories and are never silently dropped: histories they touch are marked partial.",
+          ),
+          issues.length === 0
+            ? h("p", { className: "drawer-ok" }, "None.")
+            : h(
+                "ul",
+                { className: "drawer-issues" },
+                issues.map((i) =>
+                  h(
+                    "li",
+                    { key: `${i.stage}/${i.kind}` },
+                    h("span", { className: "issue-kind mono" }, i.kind),
+                    h("span", { className: "issue-stage" }, i.stage),
+                    h("span", {
+                      className: "issue-bar",
+                      style: { width: `${(i.count / maxIssue) * 100}%` },
+                    }),
+                    h(
+                      "span",
+                      { className: "issue-n mono" },
+                      formatInt(i.count),
+                    ),
+                  ),
+                ),
+              ),
         ),
   );
 }

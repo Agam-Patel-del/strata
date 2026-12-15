@@ -308,3 +308,38 @@ export function importEdgesAtSeq(db, seq, options = {}) {
     )
   ).rows;
 }
+
+/**
+ * Resolved import edges present at `seq` that start or end at `path`: what the
+ * file imports and what imports it. Both directions use their index
+ * (idx_import_edges_from, idx_import_edges_to); at most `limit` edges, sorted.
+ * @param {import("better-sqlite3").Database} db
+ * @param {number} seq
+ * @param {string} path
+ * @param {{ limit?: number, budget?: ReturnType<typeof createQueryBudget> }} [options]
+ * @returns {Array<{ from_path: string, to_path: string, resolved: number, added_seq: number }>}
+ */
+export function importEdgesOfPathAtSeq(db, seq, path, options = {}) {
+  const limit = Math.max(1, Math.min(options.limit ?? 100, 1000));
+  return /** @type {{ rows: Array<{ from_path: string, to_path: string, resolved: number, added_seq: number }>, partial: boolean }} */ (
+    collectWithBudget(
+      db.prepare(
+        `
+        SELECT from_path, to_path, resolved, added_seq FROM (
+          SELECT from_path, to_path, resolved, added_seq FROM import_edges
+          WHERE from_path = ? AND added_seq <= ?
+            AND (removed_seq IS NULL OR removed_seq > ?) AND resolved = 1
+          UNION
+          SELECT from_path, to_path, resolved, added_seq FROM import_edges
+          WHERE to_path = ? AND added_seq <= ?
+            AND (removed_seq IS NULL OR removed_seq > ?) AND resolved = 1
+        )
+        ORDER BY from_path ASC, to_path ASC
+        LIMIT ?
+      `,
+      ),
+      [path, seq, seq, path, seq, seq, limit],
+      { maxRows: limit, budget: options.budget ?? createQueryBudget(Infinity) },
+    )
+  ).rows;
+}

@@ -7,192 +7,327 @@ import {
   DEFAULT_GRAPH_NODE_CAP,
   MAX_GRAPH_NODE_CAP,
 } from "../graph.js";
+import { leafName, splitPath } from "../format.js";
 
 const h = React.createElement;
 
+/** Golden angle: spreads partners evenly around the root without clumping. */
+const GOLDEN = Math.PI * (3 - Math.sqrt(5));
+
 /**
- * Token-themed Cytoscape.js co-change graph with node cap, "Show more",
- * and accessible table view toggle.
+ * Read a CSS custom property from the document (graph colors follow the theme).
+ * @param {string} name
+ * @param {string} fallback
+ */
+function cssVar(name, fallback) {
+  if (typeof document === "undefined") return fallback;
+  return (
+    getComputedStyle(document.documentElement).getPropertyValue(name).trim() ||
+    fallback
+  );
+}
+
+/**
+ * Co-change partners as a constellation: the symbol in the middle, partners
+ * closer the more often they change with it, larger the more commits they
+ * share. A ranked list beside it carries the numbers. Click a partner to open it.
  * @param {{
  *   rootSymbol: { symbolId: number, qualifiedName: string, path: string }|null,
  *   partners: import("../graph.js").CochangePartner[],
  *   resolvedTheme?: 'light'|'dark',
+ *   onOpenSymbol?: (symbolId: number) => void,
  * }} props
  */
 export function CochangeGraphPanel({
   rootSymbol,
   partners,
-  resolvedTheme = "light",
+  resolvedTheme = "dark",
+  onOpenSymbol,
 }) {
   const [nodeCap, setNodeCap] = useState(DEFAULT_GRAPH_NODE_CAP);
-  const [asTable, setAsTable] = useState(false);
+  const [hovered, setHovered] = useState(/** @type {number|null} */ (null));
   const containerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const cyRef = useRef(/** @type {cytoscape.Core|null} */ (null));
 
-  const graphData = useMemo(() => {
-    if (!rootSymbol) return null;
-    return buildCochangeGraphElements(rootSymbol, partners, nodeCap);
-  }, [rootSymbol, partners, nodeCap]);
+  const graphData = useMemo(
+    () =>
+      rootSymbol
+        ? buildCochangeGraphElements(rootSymbol, partners, nodeCap)
+        : null,
+    [rootSymbol, partners, nodeCap],
+  );
+  const maxWeight = Math.max(0.0001, ...partners.map((p) => p.weight));
+  const maxSupport = Math.max(1, ...partners.map((p) => p.support));
 
   useEffect(() => {
-    if (asTable || !containerRef.current || !graphData) return;
-    const cs = getComputedStyle(document.documentElement);
-    const textCol = cs.getPropertyValue("--text").trim() || "#1D1B17";
-    const mutedCol = cs.getPropertyValue("--text-muted").trim() || "#5E594E";
-    const accentCol = cs.getPropertyValue("--accent").trim() || "#A8431A";
-    const borderStrong =
-      cs.getPropertyValue("--border-strong").trim() || "#B9B2A1";
-    const signatureCol =
-      cs.getPropertyValue("--c-signature").trim() || "#1F7A7A";
+    if (!containerRef.current || !graphData || !rootSymbol) return undefined;
+    const ink = cssVar("--ink", "#ede7dc");
+    const ink3 = cssVar("--ink-3", "#807a6f");
+    const line = cssVar("--line-strong", "#3d3a34");
+    const accent = cssVar("--accent", "#ff5b2e");
+    const kindColor = (/** @type {string} */ kind) =>
+      kind === "class"
+        ? cssVar("--cls-refactor", "#7f9fd9")
+        : kind === "method"
+          ? cssVar("--cls-move", "#5fbab2")
+          : cssVar("--cls-behavior", "#e5a53c");
+
+    const R0 = 70;
+    const R1 = 250;
+    const positions = /** @type {Record<string, { x: number, y: number }>} */ ({
+      [`sym:${rootSymbol.symbolId}`]: { x: 0, y: 0 },
+    });
+    partners.slice(0, nodeCap - 1).forEach((p, i) => {
+      const r = R0 + (1 - Math.sqrt(p.weight / maxWeight)) * (R1 - R0);
+      const a = i * GOLDEN;
+      positions[`sym:${p.symbolId}`] = {
+        x: Math.cos(a) * r,
+        y: Math.sin(a) * r,
+      };
+    });
+    const kinds = new Map(
+      partners.map((p) => [`sym:${p.symbolId}`, p.kind ?? "function"]),
+    );
+    // Permanent labels for the strongest partners only; the rest on hover.
+    const labelled = new Set(
+      partners.slice(0, 8).map((p) => `sym:${p.symbolId}`),
+    );
 
     const cy = cytoscape({
       container: containerRef.current,
-      elements: graphData.elements,
+      elements: graphData.elements.map((el) => ({
+        ...el,
+        data: {
+          ...el.data,
+          label:
+            typeof el.data.label === "string"
+              ? leafName(el.data.label)
+              : el.data.label,
+        },
+      })),
+      userZoomingEnabled: true,
+      boxSelectionEnabled: false,
+      autoungrabify: true,
+      minZoom: 0.4,
+      maxZoom: 2.5,
       style: [
         {
           selector: "node",
           style: {
+            "background-color": (/** @type {any} */ n) =>
+              kindColor(kinds.get(n.id()) ?? "function"),
+            width: (/** @type {any} */ n) =>
+              8 + 22 * Math.sqrt((n.data("support") ?? 1) / maxSupport),
+            height: (/** @type {any} */ n) =>
+              8 + 22 * Math.sqrt((n.data("support") ?? 1) / maxSupport),
             label: "data(label)",
-            "background-color": signatureCol,
-            color: textCol,
-            "font-size": "12px",
+            color: ink3,
+            "font-family": "IBM Plex Mono, monospace",
+            "font-size": 10,
             "text-valign": "bottom",
-            "text-margin-y": 4,
+            "text-margin-y": 5,
+            "text-opacity": (/** @type {any} */ n) =>
+              labelled.has(n.id()) ? 1 : 0,
+            "border-width": 0,
           },
         },
         {
           selector: "node[?isRoot]",
           style: {
-            "background-color": accentCol,
-            width: 30,
-            height: 30,
+            "background-color": accent,
+            width: 38,
+            height: 38,
+            color: ink,
+            "font-family": "Newsreader Variable, Georgia, serif",
+            "font-size": 15,
+            "text-opacity": 1,
+            "border-width": 6,
+            "border-color": accent,
+            "border-opacity": 0.25,
+          },
+        },
+        {
+          selector: "node.is-hover",
+          style: {
+            "text-opacity": 1,
+            color: ink,
+            "border-width": 3,
+            "border-color": ink,
           },
         },
         {
           selector: "edge",
           style: {
-            label: "data(label)",
-            "line-color": borderStrong,
-            "line-opacity": 0.7,
-            "font-size": "11px",
-            color: mutedCol,
-            width: 2,
+            "line-color": line,
+            width: (/** @type {any} */ e) =>
+              0.5 + 3 * ((e.data("weight") ?? 0) / maxWeight),
+            opacity: (/** @type {any} */ e) =>
+              0.25 + 0.6 * ((e.data("weight") ?? 0) / maxWeight),
+            "curve-style": "straight",
           },
         },
+        {
+          selector: "edge.is-hover",
+          style: { "line-color": accent, opacity: 1 },
+        },
       ],
-      layout: { name: "concentric", animate: false },
+      layout: {
+        name: "preset",
+        positions: (/** @type {any} */ n) =>
+          positions[n.id()] ?? { x: 0, y: 0 },
+        fit: true,
+        padding: 36,
+      },
     });
-
+    cy.on("mouseover", "node", (e) => {
+      const id = String(e.target.id());
+      if (id.startsWith("sym:")) setHovered(Number(id.slice(4)));
+    });
+    cy.on("mouseout", "node", () => setHovered(null));
+    cy.on("tap", "node", (e) => {
+      const id = String(e.target.id());
+      if (!e.target.data("isRoot") && id.startsWith("sym:"))
+        onOpenSymbol?.(Number(id.slice(4)));
+    });
+    cyRef.current = cy;
     return () => {
       cy.destroy();
+      cyRef.current = null;
     };
-  }, [graphData, asTable, resolvedTheme]);
+  }, [graphData, resolvedTheme]);
+
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy || !rootSymbol) return;
+    cy.elements().removeClass("is-hover");
+    if (hovered !== null) {
+      cy.$id(`sym:${hovered}`).addClass("is-hover");
+      cy.$id(`edge:${rootSymbol.symbolId}-${hovered}`).addClass("is-hover");
+    }
+  }, [hovered]);
+
+  if (!rootSymbol) {
+    return h(
+      "section",
+      { className: "cochange is-empty" },
+      h("p", null, "Open a symbol to see what changes with it."),
+    );
+  }
 
   return h(
     "section",
-    { "data-testid": "cochange-graph-panel" },
-    h(
-      "div",
-      { className: "section-head" },
-      h("h2", { className: "section-title" }, "Co-Change Graph"),
-      h(
-        "div",
-        { style: { display: "flex", gap: "8px", alignItems: "center" } },
-        graphData
-          ? h(
-              "span",
-              { className: "muted tabular" },
-              `Showing ${graphData.renderedNodes} of ${graphData.totalPartners + 1}`,
-            )
-          : null,
-        h(
-          "button",
-          {
-            type: "button",
-            className: "btn-secondary btn-compact",
-            onClick: () => setAsTable((v) => !v),
-          },
-          asTable ? "View as graph" : "View as table",
-        ),
-      ),
-    ),
-    !rootSymbol
+    {
+      className: "cochange",
+      "data-testid": "cochange-graph-panel",
+      "aria-label": "Co-Change Graph",
+    },
+    partners.length === 0
       ? h(
-          "p",
-          { className: "empty-prose" },
-          "Select a symbol from the left rail to inspect its co-change partners.",
-        )
-      : partners.length === 0
-        ? h(
+          "div",
+          { className: "cochange-none" },
+          h("h3", null, "Changes alone"),
+          h(
             "p",
-            { className: "empty-prose" },
-            "No co-change partners met the minimum support threshold.",
-          )
-        : asTable
-          ? h(
-              "table",
-              { className: "data-table" },
-              h(
-                "thead",
-                null,
+            null,
+            "No other symbol changed together with this one in at least three commits (mass commits over 30 files are not counted).",
+          ),
+        )
+      : h(
+          React.Fragment,
+          null,
+          h(
+            "div",
+            { className: "cochange-stage" },
+            h("div", {
+              ref: containerRef,
+              className: "cochange-canvas",
+              role: "img",
+              "aria-label": `Co-change constellation of ${rootSymbol.qualifiedName}`,
+            }),
+            h(
+              "div",
+              { className: "cochange-key" },
+              h("span", null, "closer = changes together more often"),
+              h("span", null, "larger = more shared commits"),
+            ),
+            graphData && graphData.hasMore && nodeCap < MAX_GRAPH_NODE_CAP
+              ? h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "cochange-more",
+                    onClick: () =>
+                      setNodeCap((c) => Math.min(MAX_GRAPH_NODE_CAP, c + 25)),
+                  },
+                  `Show more (${graphData.hiddenCount} hidden)`,
+                )
+              : null,
+          ),
+          h(
+            "ol",
+            { className: "partners" },
+            partners.slice(0, Math.max(nodeCap - 1, 24)).map((p) => {
+              const { dir, base } = splitPath(p.path ?? "");
+              const samePath = p.path === rootSymbol.path;
+              return h(
+                "li",
+                { key: p.symbolId },
                 h(
-                  "tr",
-                  null,
-                  h("th", null, "Symbol"),
-                  h("th", null, "Path"),
-                  h("th", { className: "num" }, "Support"),
-                  h("th", { className: "num" }, "Confidence"),
-                  h("th", { className: "num" }, "Weight"),
-                ),
-              ),
-              h(
-                "tbody",
-                null,
-                partners
-                  .slice(0, nodeCap - 1)
-                  .map((p) =>
+                  "button",
+                  {
+                    type: "button",
+                    className: `partner${hovered === p.symbolId ? " is-hover" : ""}`,
+                    onMouseEnter: () => setHovered(p.symbolId),
+                    onMouseLeave: () => setHovered(null),
+                    onClick: () => onOpenSymbol?.(p.symbolId),
+                  },
+                  h(
+                    "span",
+                    { className: "partner-body" },
                     h(
-                      "tr",
-                      { key: p.symbolId },
-                      h(
-                        "td",
-                        { className: "mono" },
-                        p.qualifiedName ?? `#${p.symbolId}`,
-                      ),
-                      h("td", { className: "mono muted" }, p.path ?? ""),
-                      h("td", { className: "num tabular" }, p.support),
-                      h(
-                        "td",
-                        { className: "num tabular" },
-                        `${(p.confidence * 100).toFixed(0)}%`,
-                      ),
-                      h(
-                        "td",
-                        { className: "num tabular" },
-                        p.weight.toFixed(2),
-                      ),
+                      "span",
+                      { className: "partner-name" },
+                      leafName(p.qualifiedName ?? `#${p.symbolId}`),
+                    ),
+                    h(
+                      "span",
+                      { className: "partner-path mono" },
+                      samePath
+                        ? "same file"
+                        : h(
+                            React.Fragment,
+                            null,
+                            h("span", { className: "dim" }, dir),
+                            base,
+                          ),
                     ),
                   ),
-              ),
-            )
-          : h(
-              "div",
-              null,
-              h("div", { ref: containerRef, className: "graph-canvas" }),
-              graphData && graphData.hasMore && nodeCap < MAX_GRAPH_NODE_CAP
-                ? h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "btn-secondary",
-                      style: { marginTop: "8px" },
-                      onClick: () =>
-                        setNodeCap((prev) =>
-                          Math.min(MAX_GRAPH_NODE_CAP, prev + 25),
-                        ),
-                    },
-                    `Show more (${graphData.hiddenCount} hidden)`,
-                  )
-                : null,
-            ),
+                  h(
+                    "span",
+                    { className: "partner-nums mono" },
+                    h(
+                      "span",
+                      {
+                        title:
+                          "Share of this symbol's commits that also changed the partner",
+                      },
+                      `${Math.round(p.confidence * 100)}%`,
+                    ),
+                    h(
+                      "span",
+                      { className: "dim", title: "Commits that changed both" },
+                      `${p.support}×`,
+                    ),
+                  ),
+                  h("span", {
+                    className: "partner-bar",
+                    style: { width: `${(p.weight / maxWeight) * 100}%` },
+                    "aria-hidden": "true",
+                  }),
+                ),
+              );
+            }),
+          ),
+        ),
   );
 }

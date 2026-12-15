@@ -1,18 +1,59 @@
 // @ts-check
 
 /**
- * Fetch JSON from the Strata API and throw structured errors on non-OK responses.
+ * The repository the UI is looking at. Requests go to `/api/r/<id>/...`; with no
+ * repository chosen they go to `/api/...`, which the server answers for its
+ * default repository.
+ * @type {string|null}
+ */
+let currentRepoId = null;
+
+/** @param {string|null} repoId */
+export function setApiRepo(repoId) {
+  currentRepoId = repoId;
+}
+
+/** @returns {string|null} */
+export function getApiRepo() {
+  return currentRepoId;
+}
+
+/** @param {string} path a path under `/api`, starting with `/` */
+function apiUrl(path) {
+  return currentRepoId
+    ? `/api/r/${encodeURIComponent(currentRepoId)}${path}`
+    : `/api${path}`;
+}
+
+/**
+ * Fetch JSON and throw the server's error message on non-OK responses.
  * @template T
  * @param {string} url
  * @returns {Promise<T>}
  */
 async function fetchJson(url) {
   const res = await fetch(url);
-  const body = await res.json();
+  /** @type {any} */
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    // not JSON
+  }
   if (!res.ok) {
     throw new Error(body?.error ?? `Request failed with status ${res.status}`);
   }
   return /** @type {T} */ (body);
+}
+
+/** Every repository the server knows, with the default one marked. */
+export function fetchRepos() {
+  return fetchJson("/api/repos");
+}
+
+/** The repository's landing page: totals, monthly activity, hot symbols. */
+export function fetchOverview() {
+  return fetchJson(apiUrl("/overview"));
 }
 
 /**
@@ -23,7 +64,7 @@ async function fetchJson(url) {
 export function resolveSymbol(path, line, commit) {
   const params = new URLSearchParams({ path, line: String(line) });
   if (commit) params.set("commit", commit);
-  return fetchJson(`/api/symbol?${params.toString()}`);
+  return fetchJson(apiUrl(`/symbol?${params.toString()}`));
 }
 
 /**
@@ -38,7 +79,7 @@ export function fetchSymbolHistory(symbolId, options = {}) {
     order: options.order ?? "asc",
   });
   if (options.cursor) params.set("cursor", options.cursor);
-  return fetchJson(`/api/symbol/${symbolId}/history?${params.toString()}`);
+  return fetchJson(apiUrl(`/symbol/${symbolId}/history?${params.toString()}`));
 }
 
 /**
@@ -49,7 +90,7 @@ export function fetchSymbolHistory(symbolId, options = {}) {
 export function fetchSymbolDiff(symbolId, toVersion, fromVersion = null) {
   const params = new URLSearchParams({ toVersion: String(toVersion) });
   if (fromVersion !== null) params.set("fromVersion", String(fromVersion));
-  return fetchJson(`/api/symbol/${symbolId}/diff?${params.toString()}`);
+  return fetchJson(apiUrl(`/symbol/${symbolId}/diff?${params.toString()}`));
 }
 
 /**
@@ -57,7 +98,9 @@ export function fetchSymbolDiff(symbolId, toVersion, fromVersion = null) {
  * @param {number} [limit]
  */
 export function fetchCochange(symbolId, limit = 150) {
-  return fetchJson(`/api/symbol/${symbolId}/cochange?cursor=0&limit=${limit}`);
+  return fetchJson(
+    apiUrl(`/symbol/${symbolId}/cochange?cursor=0&limit=${limit}`),
+  );
 }
 
 /**
@@ -65,29 +108,40 @@ export function fetchCochange(symbolId, limit = 150) {
  * @param {number} [limit]
  */
 export function fetchSuspects(symbolId, limit = 50) {
-  return fetchJson(`/api/symbol/${symbolId}/suspects?cursor=0&limit=${limit}`);
+  return fetchJson(
+    apiUrl(`/symbol/${symbolId}/suspects?cursor=0&limit=${limit}`),
+  );
+}
+
+/** @param {string} oid */
+export function fetchCommit(oid) {
+  return fetchJson(apiUrl(`/commit/${encodeURIComponent(oid)}`));
 }
 
 /**
+ * The import graph at a commit (the latest indexed one when omitted). With
+ * `path`, only the edges into and out of that file.
  * @param {string} [commitOid]
  * @param {number} [limit]
+ * @param {string} [path]
  */
-export function fetchDependencies(commitOid, limit = 150) {
+export function fetchDependencies(commitOid, limit = 150, path) {
   const params = new URLSearchParams({ cursor: "0", limit: String(limit) });
   if (commitOid) params.set("commit", commitOid);
-  return fetchJson(`/api/graph/dependencies?${params.toString()}`);
+  if (path) params.set("path", path);
+  return fetchJson(apiUrl(`/graph/dependencies?${params.toString()}`));
 }
 
 /**
- * @param {number} [cursor]
+ * @param {number|string} [cursor]
  * @param {number} [limit]
  */
 export function fetchCommits(cursor = 0, limit = 200) {
-  return fetchJson(`/api/commits?cursor=${cursor}&limit=${limit}`);
+  return fetchJson(apiUrl(`/commits?cursor=${cursor}&limit=${limit}`));
 }
 
 export function fetchStatus() {
-  return fetchJson("/api/status");
+  return fetchJson(apiUrl("/status"));
 }
 
 /**
@@ -101,7 +155,7 @@ export function fetchSymbols(q = "", cursor = 0, limit = 200) {
     limit: String(limit),
   });
   if (q.trim()) params.set("q", q.trim());
-  return fetchJson(`/api/symbols?${params.toString()}`);
+  return fetchJson(apiUrl(`/symbols?${params.toString()}`));
 }
 
 /**
@@ -115,7 +169,7 @@ export function fetchFiles(q = "", cursor = 0, limit = 200) {
     limit: String(limit),
   });
   if (q.trim()) params.set("q", q.trim());
-  return fetchJson(`/api/files?${params.toString()}`);
+  return fetchJson(apiUrl(`/files?${params.toString()}`));
 }
 
 /**
@@ -125,5 +179,5 @@ export function fetchFiles(q = "", cursor = 0, limit = 200) {
 export function fetchFileContent(path, commit) {
   const params = new URLSearchParams({ path });
   if (commit) params.set("commit", commit);
-  return fetchJson(`/api/file?${params.toString()}`);
+  return fetchJson(apiUrl(`/file?${params.toString()}`));
 }

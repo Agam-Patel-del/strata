@@ -25,6 +25,7 @@ import {
   getRefactorAttribution,
   getSuspectsForSymbol,
   importEdgesAtSeq,
+  importEdgesOfPathAtSeq,
 } from "@strata/analysis";
 
 const DEFAULT_LIMIT = 50;
@@ -64,6 +65,8 @@ const dependenciesQuerySchema = z.object({
   cursor: z.string().max(4096).default("0"),
   limit: z.coerce.number().int().min(1).max(MAX_LIMIT).default(DEFAULT_LIMIT),
   unresolved: z.enum(["0", "1"]).default("0"),
+  // Only the edges into and out of this file (one page, no cursor).
+  path: z.string().min(1).max(4096).optional(),
   commit: z
     .string()
     .regex(/^[0-9a-f]{40}$/i, "commit must be a 40-character hex OID")
@@ -267,6 +270,126 @@ export function createApp(options) {
       "issuesByStage",
       maxResponseBytes,
     );
+  });
+
+  // GET /api/overview: a repository at a glance (the UI's landing page). Every
+  // query is bounded (LIMIT, or one row per month); the result depends only on
+  // the indexed history, so it is computed once per indexed HEAD.
+  /** @type {{ key: string, body: unknown }|null} */
+  let overviewCache = null;
+  app.get("/api/overview", (_req, res) => {
+    const head = /** @type {{ seq: number|null, oid: string|null }} */ (
+      db
+        .prepare(
+          "SELECT MAX(seq) AS seq, (SELECT oid FROM commits ORDER BY seq DESC LIMIT 1) AS oid FROM commits",
+        )
+        .get()
+    );
+    const key = `${head.seq}:${head.oid}`;
+    if (overviewCache?.key === key) {
+      res.json(overviewCache.body);
+      return;
+    }
+    const totals = db
+      .prepare(
+        `SELECT COUNT(*) AS commits, MIN(authored_at) AS firstAt,
+                MAX(authored_at) AS lastAt,
+                COUNT(DISTINCT COALESCE(author_email, author_name)) AS authors
+         FROM commits`,
+      )
+      .get();
+    const liveSymbols = /** @type {{ n: number }} */ (
+      db
+        .prepare(
+          "SELECT COUNT(*) AS n FROM symbols WHERE last_commit_seq IS NULL",
+        )
+        .get()
+    ).n;
+    const files = /** @type {{ n: number }} */ (
+      db.prepare("SELECT COUNT(DISTINCT path) AS n FROM lineage_state").get()
+    ).n;
+    const commitsByMonth = db
+      .prepare(
+        `SELECT strftime('%Y-%m', authored_at, 'unixepoch') AS month,
+                COUNT(*) AS commits
+         FROM commits GROUP BY month ORDER BY month`,
+      )
+      .all();
+    // Symbol changes per month and class: grouped by commit first (one row per
+    // commit and class), then by month.
+    const changesByMonth = db
+      .prepare(
+        `SELECT strftime('%Y-%m', c.authored_at, 'unixepoch') AS month,
+                v.change_class AS cls, SUM(v.n) AS n
+         FROM (SELECT commit_seq, change_class, COUNT(*) AS n
+               FROM symbol_versions GROUP BY commit_seq, change_class) v
+         JOIN commits c ON c.seq = v.commit_seq
+         GROUP BY month, cls ORDER BY month`,
+      )
+      .all();
+    /** @type {Map<string, { month: string, commits: number, changes: Record<string, number> }>} */
+    const months = new Map();
+    for (const row of /** @type {Array<{ month: string, commits: number }>} */ (
+      commitsByMonth
+    )) {
+      months.set(row.month, {
+        month: row.month,
+        commits: row.commits,
+        changes: {},
+      });
+    }
+    for (const row of /** @type {Array<{ month: string, cls: string|null, n: number }>} */ (
+      changesByMonth
+    )) {
+      const m = months.get(row.month);
+      if (m) m.changes[row.cls ?? "unclassified"] = row.n;
+    }
+    const hotSymbols = db
+      .prepare(
+        `SELECT s.id AS symbolId, s.kind, hot.versions,
+                sv.path, sv.qualified_name AS qualifiedName,
+                sv.start_line AS startLine, sv.end_line AS endLine,
+                (SELECT COUNT(DISTINCT c.author_email)
+                 FROM symbol_versions x JOIN commits c ON c.oid = x.commit_oid
+                 WHERE x.symbol_id = s.id) AS authors
+         FROM (SELECT symbol_id, COUNT(*) AS versions FROM symbol_versions
+               GROUP BY symbol_id ORDER BY versions DESC LIMIT 60) hot
+         JOIN symbols s ON s.id = hot.symbol_id AND s.last_commit_seq IS NULL
+         JOIN lineage_state sv ON sv.symbol_id = s.id
+         ORDER BY hot.versions DESC, s.id ASC
+         LIMIT 12`,
+      )
+      .all();
+    const recentChanges = db
+      .prepare(
+        `SELECT v.symbol_id AS symbolId, v.qualified_name AS qualifiedName,
+                v.kind, v.path, v.start_line AS startLine,
+                v.change_class AS changeClass, v.commit_oid AS commitOid,
+                c.authored_at AS authoredAt, c.author_name AS authorName,
+                c.message
+         FROM symbol_versions v JOIN commits c ON c.oid = v.commit_oid
+         JOIN symbols s ON s.id = v.symbol_id AND s.last_commit_seq IS NULL
+         WHERE v.change_class IN ('behavior', 'signature', 'add', 'refactor')
+         ORDER BY v.commit_seq DESC, v.id DESC
+         LIMIT 14`,
+      )
+      .all();
+    const topAuthors = db
+      .prepare(
+        `SELECT author_name AS name, COUNT(*) AS commits FROM commits
+         GROUP BY COALESCE(author_email, author_name)
+         ORDER BY commits DESC, name ASC LIMIT 8`,
+      )
+      .all();
+    const body = {
+      totals: { .../** @type {object} */ (totals), liveSymbols, files },
+      months: [...months.values()],
+      hotSymbols,
+      recentChanges,
+      topAuthors,
+    };
+    overviewCache = { key, body };
+    res.json(body);
   });
 
   // GET /api/symbols?q=&cursor=&limit=
@@ -811,6 +934,41 @@ export function createApp(options) {
     }
 
     const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
+    if (parsed.data.path) {
+      const fileRows = importEdgesOfPathAtSeq(db, targetSeq, parsed.data.path, {
+        limit: limit + 1,
+        budget,
+      });
+      const more = fileRows.length > limit || budget.exceeded;
+      const fileEdges = fileRows.slice(0, limit);
+      sendBoundedJson(
+        res,
+        {
+          commitSeq: targetSeq,
+          graphSeq,
+          path: parsed.data.path,
+          nodes: Array.from(
+            new Set([
+              parsed.data.path,
+              ...fileEdges.flatMap((e) => [e.from_path, e.to_path]),
+            ]),
+          ).sort(),
+          edges: fileEdges.map((e) => ({
+            from: e.from_path,
+            to: e.to_path,
+            resolved: e.resolved === 1,
+            sinceSeq: e.added_seq,
+          })),
+          cursor: "0",
+          nextCursor: null,
+          hasMore: more,
+          partial: budget.exceeded || targetSeq > graphSeq,
+        },
+        "edges",
+        maxResponseBytes,
+      );
+      return;
+    }
     const rows = importEdgesAtSeq(db, targetSeq, {
       after,
       limit: limit + 1,

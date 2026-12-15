@@ -1,30 +1,41 @@
 // @ts-check
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   fetchCochange,
-  fetchCommits,
   fetchDependencies,
   fetchFileContent,
   fetchFiles,
+  fetchOverview,
+  fetchRepos,
   fetchStatus,
   fetchSuspects,
   fetchSymbolDiff,
   fetchSymbolHistory,
-  fetchSymbols,
   resolveSymbol,
+  setApiRepo,
 } from "./api.js";
 import { CochangeGraphPanel } from "./components/CochangeGraphPanel.js";
 import { CommandPalette } from "./components/CommandPalette.js";
+import { CoreSample } from "./components/CoreSample.js";
 import { DependencyExplorerPanel } from "./components/DependencyExplorerPanel.js";
 import { DiffPanel } from "./components/DiffPanel.js";
 import { EvidencePanel } from "./components/EvidencePanel.js";
 import { FileRail } from "./components/FileRail.js";
 import { FileViewerPanel } from "./components/FileViewerPanel.js";
+import { LayerDetail } from "./components/LayerDetail.js";
+import { Overview } from "./components/Overview.js";
+import { RepoSwitcher } from "./components/RepoSwitcher.js";
 import { StatusBadge } from "./components/StatusBadge.js";
 import { StatusPanel } from "./components/StatusPanel.js";
 import { StrataMark } from "./components/StrataMark.js";
-import { TimelinePanel } from "./components/TimelinePanel.js";
+import { SymbolHeader } from "./components/SymbolHeader.js";
 import {
   applyTheme,
   readStoredTheme,
@@ -36,37 +47,99 @@ const h = React.createElement;
 
 /** Files per rail page from `/api/files`. */
 const RAIL_PAGE_SIZE = 200;
+/** Versions per history page. */
+const HISTORY_PAGE = 200;
 
-/**
- * The distinct files of a symbol list, in order, with their symbol counts (the
- * rail's contents when the app is rendered from preloaded data).
- * @param {Array<{ path: string }>} symbols
- */
-function filesOfSymbols(symbols) {
-  /** @type {Map<string, number>} */
-  const counts = new Map();
-  for (const s of symbols) counts.set(s.path, (counts.get(s.path) ?? 0) + 1);
-  return [...counts].map(([path, symbolCount]) => ({ path, symbolCount }));
+/** @typedef {import("./components/SymbolHeader.js").SymbolView} SymbolView */
+/** @typedef {{ symbolId: number, qualifiedName: string, kind: string, path: string, startLine: number, endLine: number }} OpenSymbol */
+
+/** @returns {{ repo: string|null, symbol: number|null, view: SymbolView }} */
+function readUrl() {
+  if (typeof window === "undefined")
+    return { repo: null, symbol: null, view: "history" };
+  const p = new URLSearchParams(window.location.search);
+  const sym = Number(p.get("symbol"));
+  const view = /** @type {SymbolView} */ (p.get("view") ?? "history");
+  return {
+    repo: p.get("repo"),
+    symbol: Number.isInteger(sym) && sym > 0 ? sym : null,
+    view: ["history", "source", "cochange", "imports"].includes(view)
+      ? view
+      : "history",
+  };
 }
 
 /**
- * Main Strata 3-pane investigation workbench following DESIGN.md.
+ * @param {{ repo: string|null, symbol: number|null, view: SymbolView }} state
+ * @param {boolean} push
+ */
+function writeUrl(state, push) {
+  if (typeof window === "undefined") return;
+  const p = new URLSearchParams();
+  if (state.repo) p.set("repo", state.repo);
+  if (state.symbol) p.set("symbol", String(state.symbol));
+  if (state.symbol && state.view !== "history") p.set("view", state.view);
+  const url = `${window.location.pathname}${p.toString() ? `?${p}` : ""}`;
+  if (url === `${window.location.pathname}${window.location.search}`) return;
+  if (push) window.history.pushState(null, "", url);
+  else window.history.replaceState(null, "", url);
+}
+
+/**
+ * The symbol a history page describes, from its newest version.
+ * @param {number} symbolId
+ * @param {any} page a history page in newest-first order
+ * @returns {OpenSymbol|null}
+ */
+function symbolFromHistory(symbolId, page) {
+  const v = page?.versions?.[0];
+  if (!v) return null;
+  return {
+    symbolId,
+    qualifiedName: v.qualified_name,
+    kind: v.kind ?? page.symbol?.kind ?? "function",
+    path: v.path,
+    startLine: v.start_line,
+    endLine: v.end_line,
+  };
+}
+
+/**
+ * Strata's workspace: a repository overview, and for an open symbol its core
+ * sample (history), source, co-change and imports, with suspects alongside.
+ * `initialData` renders preloaded data without fetching (used by tests).
  * @param {{ initialData?: any }} props
  */
 export function App(props) {
   const initialData = props?.initialData;
+  const preloaded = Boolean(initialData);
+  const initialUrl = useMemo(() => readUrl(), []);
 
   const [themeChoice, setThemeChoice] = useState(() => readStoredTheme());
-  const [resolvedTheme, setResolvedTheme] = useState(() =>
-    applyTheme(readStoredTheme()),
+  const [resolvedTheme, setResolvedTheme] = useState(
+    /** @type {'light'|'dark'} */ ("dark"),
   );
-  const [activeTab, setActiveTab] = useState(
-    /** @type {'timeline'|'file'|'cochange'|'dependencies'|'status'} */ (
-      "timeline"
+
+  const [repos, setRepos] = useState(
+    /** @type {any[]} */ (initialData?.repos ?? []),
+  );
+  const [repoId, setRepoId] = useState(
+    /** @type {string|null} */ (initialData?.repoId ?? null),
+  );
+
+  const [status, setStatus] = useState(initialData?.status ?? null);
+  const [overview, setOverview] = useState(initialData?.overview ?? null);
+  const [overviewError, setOverviewError] = useState(
+    /** @type {string|null} */ (null),
+  );
+
+  const [railFilter, setRailFilter] = useState("");
+  const [railFiles, setRailFiles] = useState(
+    /** @type {{ items: Array<{ path: string, symbolCount: number }>, nextCursor: string|null }} */ (
+      initialData?.railFiles ?? { items: [], nextCursor: null }
     ),
   );
-  const [paletteOpen, setPaletteOpen] = useState(false);
-
+  const [railLoadingMore, setRailLoadingMore] = useState(false);
   const [fileData, setFileData] = useState(initialData?.fileData ?? null);
   const [fileLoading, setFileLoading] = useState(false);
   const [selectedLine, setSelectedLine] = useState(
@@ -75,336 +148,295 @@ export function App(props) {
   const [lineNotice, setLineNotice] = useState(
     /** @type {string|null} */ (null),
   );
-  const [compareFromId, setCompareFromId] = useState(
-    /** @type {number|null} */ (null),
-  );
-  const [compareToId, setCompareToId] = useState(
-    /** @type {number|null} */ (null),
-  );
 
-  const [railFilter, setRailFilter] = useState("");
-  const [indexedSymbols, setIndexedSymbols] = useState(
-    /** @type {Array<{ symbolId: number, path: string, qualifiedName: string, kind: string, startLine: number, endLine: number }>} */ (
-      initialData?.indexedSymbols ?? []
-    ),
+  const [symbol, setSymbol] = useState(
+    /** @type {OpenSymbol|null} */ (initialData?.symbol ?? null),
   );
-
-  const [railFiles, setRailFiles] = useState(
-    /** @type {{ items: Array<{ path: string, symbolCount: number }>, nextCursor: string|null }} */ (
-      initialData?.railFiles ?? {
-        items: filesOfSymbols(initialData?.indexedSymbols ?? []),
-        nextCursor: null,
-      }
-    ),
+  const [view, setView] = useState(
+    /** @type {SymbolView} */ (initialData?.view ?? initialUrl.view),
   );
-  const [railLoadingMore, setRailLoadingMore] = useState(false);
-
-  const [pathInput, setPathInput] = useState(initialData?.pathInput ?? "");
-  const [lineInput, setLineInput] = useState(
-    String(initialData?.lineInput ?? 1),
-  );
-  const [loading, setLoading] = useState(false);
-  const [diffLoading, setDiffLoading] = useState(false);
-  const [error, setError] = useState(/** @type {string|null} */ (null));
-
-  const [status, setStatus] = useState(initialData?.status ?? null);
-  const [symbol, setSymbol] = useState(initialData?.symbol ?? null);
   const [history, setHistory] = useState(initialData?.history ?? null);
-  const [cochange, setCochange] = useState(initialData?.cochange ?? []);
-  const [suspects, setSuspects] = useState(initialData?.suspects ?? []);
+  const [cochange, setCochange] = useState(
+    /** @type {any[]} */ (initialData?.cochange ?? []),
+  );
+  const [suspects, setSuspects] = useState(
+    /** @type {any[]} */ (initialData?.suspects ?? []),
+  );
   const [selectedVersionId, setSelectedVersionId] = useState(
     /** @type {number|null} */ (initialData?.selectedVersionId ?? null),
   );
-  const [diffData, setDiffData] = useState(initialData?.diffData ?? null);
-
-  const [commits, setCommits] = useState(initialData?.commits ?? []);
-  const [selectedCommitIndex, setSelectedCommitIndex] = useState(0);
-  const [depGraph, setDepGraph] = useState(
-    initialData?.depGraph ?? { nodes: [], edges: [], partial: false },
+  const [compareFromId, setCompareFromId] = useState(
+    /** @type {number|null} */ (initialData?.compareFromId ?? null),
   );
+  const [compareToId, setCompareToId] = useState(
+    /** @type {number|null} */ (initialData?.selectedVersionId ?? null),
+  );
+  const [diffData, setDiffData] = useState(initialData?.diffData ?? null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [deps, setDeps] = useState(initialData?.deps ?? null);
+  const [depsLoading, setDepsLoading] = useState(false);
 
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [toast, setToast] = useState(
+    /** @type {{ kind: 'error'|'info', text: string }|null} */ (null),
+  );
+  const [busy, setBusy] = useState(false);
+  const loadToken = useRef(0);
+
+  const fail = useCallback((/** @type {unknown} */ err) => {
+    setToast({
+      kind: "error",
+      text: err instanceof Error ? err.message : String(err),
+    });
+  }, []);
+
+  // Theme.
   useEffect(() => {
     setResolvedTheme(applyTheme(themeChoice));
-    return subscribeSystemTheme((nextResolved) =>
-      setResolvedTheme(nextResolved),
-    );
+    return subscribeSystemTheme((next) => setResolvedTheme(next));
   }, [themeChoice]);
 
   useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(
+      () => setToast(null),
+      toast.kind === "error" ? 7000 : 2500,
+    );
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Keyboard: Ctrl/Cmd-K search, Escape closes overlays.
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
     const onKeyDown = (/** @type {KeyboardEvent} */ e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setDrawerOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const loadFile = async (/** @type {string} */ targetPath) => {
-    setFileLoading(true);
-    setLineNotice(null);
-    setSelectedLine(null);
-    try {
-      const data = await fetchFileContent(targetPath);
-      setFileData(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setFileLoading(false);
-    }
+  const resetSymbol = () => {
+    setSymbol(null);
+    setHistory(null);
+    setCochange([]);
+    setSuspects([]);
+    setSelectedVersionId(null);
+    setCompareFromId(null);
+    setCompareToId(null);
+    setDiffData(null);
+    setDeps(null);
   };
 
-  const loadSymbolByLocation = async (
-    /** @type {string} */ targetPath,
-    /** @type {number} */ targetLine,
-    /** @type {{ fromFileClick?: boolean }} */ opts = {},
-  ) => {
-    setError(null);
-    setLineNotice(null);
-    setPathInput(targetPath);
-    setLineInput(String(targetLine));
-    setSelectedLine(targetLine);
-    setLoading(true);
-    try {
-      const resolved = await resolveSymbol(targetPath, targetLine);
-      const sym = resolved.symbol;
-      setSymbol(sym);
-
-      const [newestPage, co, sus] = await Promise.all([
-        // Newest first, so the latest version is always loaded; older pages are
-        // fetched on demand from the timeline.
-        fetchSymbolHistory(sym.symbolId, { limit: 200, order: "desc" }),
-        fetchCochange(sym.symbolId, 150),
-        fetchSuspects(sym.symbolId, 50),
-      ]);
-      const hist = {
-        ...newestPage,
-        versions: [...(newestPage.versions ?? [])].reverse(),
-      };
-      setHistory(hist);
-      setCochange(co.items ?? []);
-      setSuspects(sus.suspects ?? []);
-
-      if (!fileData || fileData.path !== targetPath) {
-        void loadFile(targetPath);
-      }
-
-      const latest = hist.versions?.[hist.versions.length - 1];
-      const prev =
-        hist.versions?.length >= 2
-          ? hist.versions[hist.versions.length - 2]
-          : null;
-      if (latest) {
-        setSelectedVersionId(latest.id);
-        setCompareFromId(prev ? prev.id : 0);
-        setCompareToId(latest.id);
-        setDiffLoading(true);
-        try {
-          const diff = await fetchSymbolDiff(
-            sym.symbolId,
-            latest.id,
-            prev ? prev.id : 0,
-          );
-          setDiffData(diff);
-        } finally {
-          setDiffLoading(false);
-        }
-      } else {
-        setSelectedVersionId(null);
-        setCompareFromId(null);
-        setCompareToId(null);
-        setDiffData(null);
-      }
-      if (opts.fromFileClick) {
-        setActiveTab("timeline");
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (opts.fromFileClick) {
-        setLineNotice(
-          `Line ${targetLine} in ${targetPath} is not inside an indexed symbol.`,
-        );
-      } else {
-        setError(msg);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (initialData) return;
-    let active = true;
-    void (async () => {
+  const loadFile = useCallback(
+    async (/** @type {string} */ path) => {
+      setFileLoading(true);
+      setLineNotice(null);
       try {
-        const [st, cm, syms] = await Promise.all([
-          fetchStatus(),
-          fetchCommits(0, 200),
-          fetchSymbols("", 0, 200),
-        ]);
-        if (!active) return;
-        setStatus(st);
-        const symList = syms.items ?? [];
-        setIndexedSymbols(symList);
-        if (symList.length > 0 && !pathInput) {
-          void loadSymbolByLocation(symList[0].path, symList[0].startLine);
-        }
-        const list = cm.commits ?? [];
-        setCommits(list);
-        if (list.length > 0) {
-          const lastIdx = list.length - 1;
-          setSelectedCommitIndex(lastIdx);
-          const deps = await fetchDependencies(list[lastIdx].oid);
-          if (active) setDepGraph(deps);
-        }
+        setFileData(await fetchFileContent(path));
       } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        fail(err);
+      } finally {
+        setFileLoading(false);
       }
-    })();
+    },
+    [fail],
+  );
+
+  const showDiff = useCallback(
+    async (
+      /** @type {number} */ symbolId,
+      /** @type {number} */ toId,
+      /** @type {number|null} */ fromId,
+    ) => {
+      setCompareFromId(fromId);
+      setCompareToId(toId);
+      setSelectedVersionId(toId);
+      setDiffLoading(true);
+      try {
+        setDiffData(await fetchSymbolDiff(symbolId, toId, fromId));
+      } catch (err) {
+        fail(err);
+      } finally {
+        setDiffLoading(false);
+      }
+    },
+    [fail],
+  );
+
+  // Open a symbol: its newest history page, co-change partners and suspects,
+  // with the newest version selected.
+  const openSymbolById = useCallback(
+    async (
+      /** @type {number} */ symbolId,
+      /** @type {{ page?: any, push?: boolean, keepView?: boolean }} */ opts = {},
+    ) => {
+      const token = ++loadToken.current;
+      setBusy(true);
+      try {
+        const [page, co, sus] = await Promise.all([
+          opts.page ??
+            fetchSymbolHistory(symbolId, {
+              limit: HISTORY_PAGE,
+              order: "desc",
+            }),
+          fetchCochange(symbolId, 150),
+          fetchSuspects(symbolId, 50),
+        ]);
+        if (token !== loadToken.current) return;
+        const sym = symbolFromHistory(symbolId, page);
+        if (!sym) throw new Error(`Symbol #${symbolId} has no versions`);
+        const versions = [...(page.versions ?? [])].reverse();
+        setSymbol(sym);
+        setHistory({ ...page, versions });
+        setCochange(co.items ?? []);
+        setSuspects(sus.suspects ?? []);
+        setDeps(null);
+        if (!opts.keepView) setView("history");
+        writeUrl(
+          {
+            repo: repoId,
+            symbol: symbolId,
+            view: opts.keepView ? view : "history",
+          },
+          opts.push !== false,
+        );
+        if (!fileData || fileData.path !== sym.path) void loadFile(sym.path);
+        const latest = versions[versions.length - 1];
+        const prev =
+          versions.length >= 2 ? versions[versions.length - 2] : null;
+        if (latest) await showDiff(symbolId, latest.id, prev ? prev.id : 0);
+      } catch (err) {
+        if (token === loadToken.current) fail(err);
+      } finally {
+        if (token === loadToken.current) setBusy(false);
+      }
+    },
+    [repoId, view, fileData, loadFile, showDiff, fail],
+  );
+
+  // Open the symbol enclosing a line.
+  const openSymbolAt = useCallback(
+    async (
+      /** @type {string} */ path,
+      /** @type {number} */ line,
+      /** @type {{ fromSource?: boolean }} */ opts = {},
+    ) => {
+      setSelectedLine(line);
+      setLineNotice(null);
+      try {
+        const resolved = await resolveSymbol(path, line);
+        await openSymbolById(resolved.symbol.symbolId, {
+          keepView: opts.fromSource,
+        });
+      } catch (err) {
+        if (opts.fromSource)
+          setLineNotice(
+            `Line ${line} of ${path} is not inside an indexed symbol.`,
+          );
+        else fail(err);
+      }
+    },
+    [openSymbolById, fail],
+  );
+
+  // Repositories, then the chosen one's data.
+  useEffect(() => {
+    if (preloaded) return;
+    let active = true;
+    fetchRepos()
+      .then((/** @type {any} */ list) => {
+        if (!active) return;
+        const all = list.repos ?? [];
+        setRepos(all);
+        const wanted = all.find(
+          (/** @type {any} */ r) => r.id === initialUrl.repo && r.available,
+        );
+        const fallback =
+          all.find(
+            (/** @type {any} */ r) =>
+              r.id === list.defaultRepoId && r.available,
+          ) ?? all.find((/** @type {any} */ r) => r.available);
+        setRepoId((wanted ?? fallback)?.id ?? null);
+      })
+      .catch(fail);
     return () => {
       active = false;
     };
-  }, [initialData]);
+  }, [preloaded]);
 
-  const handleThemeChange = (/** @type {'system'|'light'|'dark'} */ choice) => {
-    setThemeChoice(choice);
-    writeStoredTheme(choice);
-    setResolvedTheme(applyTheme(choice));
-  };
-
-  const handleSelectCommitIndex = async (/** @type {number} */ idx) => {
-    setSelectedCommitIndex(idx);
-    const target = commits[idx];
-    if (!target) return;
-    try {
-      const deps = await fetchDependencies(target.oid);
-      setDepGraph(deps);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const loadOlderVersions = async () => {
-    if (!symbol?.symbolId || !history?.hasMore || !history.nextCursor) return;
-    if (loadingOlder) return;
-    setLoadingOlder(true);
-    try {
-      const page = await fetchSymbolHistory(symbol.symbolId, {
-        cursor: history.nextCursor,
-        limit: 200,
-        order: "desc",
-      });
-      setHistory((/** @type {any} */ prev) => {
-        if (!prev || prev.symbol?.id !== page.symbol?.id) return prev;
-        const seenEdges = new Set(
-          (prev.edges ?? []).map(
-            (/** @type {any} */ e) =>
-              `${e.from_version}:${e.to_version}:${e.type}`,
-          ),
-        );
-        return {
-          ...prev,
-          versions: [...[...(page.versions ?? [])].reverse(), ...prev.versions],
-          edges: [
-            ...(prev.edges ?? []),
-            ...(page.edges ?? []).filter(
-              (/** @type {any} */ e) =>
-                !seenEdges.has(`${e.from_version}:${e.to_version}:${e.type}`),
-            ),
-          ],
-          nextCursor: page.nextCursor,
-          hasMore: page.hasMore,
-          partial: Boolean(prev.partial || page.partial),
-        };
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoadingOlder(false);
-    }
-  };
-
-  const handleSelectVersion = async (/** @type {number} */ versionId) => {
-    if (!symbol?.symbolId) return;
-    setSelectedVersionId(versionId);
-    const versions = history?.versions ?? [];
-    const idx = versions.findIndex(
-      (/** @type {{ id: number }} */ v) => v.id === versionId,
-    );
-    const prevId = idx > 0 ? versions[idx - 1].id : 0;
-    setCompareFromId(prevId);
-    setCompareToId(versionId);
-    setDiffLoading(true);
-    try {
-      const diff = await fetchSymbolDiff(symbol.symbolId, versionId, prevId);
-      setDiffData(diff);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDiffLoading(false);
-    }
-  };
-
-  const handleCompareVersions = async (
-    /** @type {number|null} */ fromId,
-    /** @type {number} */ toId,
-  ) => {
-    if (!symbol?.symbolId) return;
-    setCompareFromId(fromId);
-    setCompareToId(toId);
-    setSelectedVersionId(toId);
-    setDiffLoading(true);
-    try {
-      const diff = await fetchSymbolDiff(symbol.symbolId, toId, fromId);
-      setDiffData(diff);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setDiffLoading(false);
-    }
-  };
-
-  const handleLookup = (/** @type {any} */ e) => {
-    e.preventDefault();
-    const line = Number.parseInt(lineInput, 10);
-    if (!pathInput.trim() || !Number.isInteger(line) || line <= 0) {
-      setError(
-        "Enter a valid repository-relative path and positive 1-based line number.",
+  useEffect(() => {
+    if (preloaded || !repoId) return;
+    setApiRepo(repoId);
+    let active = true;
+    setOverview(null);
+    setOverviewError(null);
+    setFileData(null);
+    resetSymbol();
+    const fromUrl = initialUrl.repo === repoId ? initialUrl.symbol : null;
+    writeUrl({ repo: repoId, symbol: fromUrl, view: initialUrl.view }, false);
+    fetchStatus()
+      .then((st) => active && setStatus(st))
+      .catch(fail);
+    fetchOverview()
+      .then((ov) => active && setOverview(ov))
+      .catch(
+        (err) =>
+          active &&
+          setOverviewError(err instanceof Error ? err.message : String(err)),
       );
-      return;
-    }
-    void loadSymbolByLocation(pathInput.trim(), line);
-  };
+    if (fromUrl) void openSymbolById(fromUrl, { push: false, keepView: true });
+    return () => {
+      active = false;
+    };
+  }, [repoId, preloaded]);
+
+  // Browser back/forward.
+  useEffect(() => {
+    if (preloaded || typeof window === "undefined") return undefined;
+    const onPop = () => {
+      const u = readUrl();
+      if (u.repo && u.repo !== repoId) {
+        setRepoId(u.repo);
+        return;
+      }
+      setView(u.view);
+      if (u.symbol && u.symbol !== symbol?.symbolId)
+        void openSymbolById(u.symbol, { push: false, keepView: true });
+      else if (!u.symbol) resetSymbol();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [repoId, symbol, openSymbolById, preloaded]);
 
   // The rail pages through `/api/files`, filtered on the server; typing waits
   // briefly so each keystroke does not start a query.
   useEffect(() => {
-    if (initialData) return;
+    if (preloaded || !repoId) return undefined;
     let active = true;
     const timer = setTimeout(() => {
       fetchFiles(railFilter, 0, RAIL_PAGE_SIZE)
-        .then((page) => {
-          if (active) {
+        .then(
+          (page) =>
+            active &&
             setRailFiles({
               items: page.items ?? [],
               nextCursor: page.nextCursor ?? null,
-            });
-          }
-        })
-        .catch((err) => {
-          if (active)
-            setError(err instanceof Error ? err.message : String(err));
-        });
-    }, 200);
+            }),
+        )
+        .catch((err) => active && fail(err));
+    }, 180);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [railFilter, initialData]);
+  }, [railFilter, repoId, preloaded]);
 
   const loadMoreFiles = async () => {
     if (!railFiles.nextCursor) return;
@@ -420,108 +452,372 @@ export function App(props) {
         nextCursor: page.nextCursor ?? null,
       }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      fail(err);
     } finally {
       setRailLoadingMore(false);
     }
   };
 
-  const suspectOids = useMemo(
-    () =>
-      new Set(
-        suspects.map((/** @type {{ commitOid: string }} */ s) => s.commitOid),
-      ),
+  const loadOlderVersions = async () => {
+    if (!symbol || !history?.hasMore || !history.nextCursor || loadingOlder)
+      return null;
+    setLoadingOlder(true);
+    try {
+      const page = await fetchSymbolHistory(symbol.symbolId, {
+        cursor: history.nextCursor,
+        limit: HISTORY_PAGE,
+        order: "desc",
+      });
+      /** @type {any} */
+      let merged = null;
+      setHistory((/** @type {any} */ prev) => {
+        if (!prev) return prev;
+        const seen = new Set(
+          (prev.edges ?? []).map(
+            (/** @type {any} */ e) =>
+              `${e.from_version}:${e.to_version}:${e.type}`,
+          ),
+        );
+        merged = {
+          ...prev,
+          versions: [...[...(page.versions ?? [])].reverse(), ...prev.versions],
+          edges: [
+            ...(prev.edges ?? []),
+            ...(page.edges ?? []).filter(
+              (/** @type {any} */ e) =>
+                !seen.has(`${e.from_version}:${e.to_version}:${e.type}`),
+            ),
+          ],
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore,
+          partial: Boolean(prev.partial || page.partial),
+        };
+        return merged;
+      });
+      return merged;
+    } catch (err) {
+      fail(err);
+      return null;
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  const versions = /** @type {any[]} */ (history?.versions ?? []);
+  const selectedVersion =
+    versions.find((v) => v.id === selectedVersionId) ?? null;
+
+  const selectVersion = (/** @type {number} */ id) => {
+    if (!symbol) return;
+    const idx = versions.findIndex((v) => v.id === id);
+    void showDiff(symbol.symbolId, id, idx > 0 ? versions[idx - 1].id : 0);
+  };
+
+  /** Select the layer a commit made, loading older pages until it is found. */
+  const selectCommit = async (/** @type {string} */ oid) => {
+    setView("history");
+    let list = versions;
+    for (let i = 0; i < 20; i += 1) {
+      const v = list.find((x) => x.commit_oid === oid);
+      if (v) {
+        selectVersion(v.id);
+        return;
+      }
+      const merged = await loadOlderVersions();
+      if (!merged) break;
+      list = merged.versions;
+    }
+    setToast({
+      kind: "info",
+      text: "That commit is not in the loaded history.",
+    });
+  };
+
+  // Imports follow the selected layer through time.
+  useEffect(() => {
+    if (preloaded || view !== "imports" || !symbol) return undefined;
+    let active = true;
+    const target = selectedVersion ?? versions[versions.length - 1];
+    setDepsLoading(true);
+    fetchDependencies(target?.commit_oid, 200, target?.path ?? symbol.path)
+      .then(
+        (d) =>
+          active &&
+          setDeps({
+            ...d,
+            commit: target
+              ? { oid: target.commit_oid, authoredAt: target.authored_at }
+              : null,
+          }),
+      )
+      .catch((err) => active && fail(err))
+      .finally(() => active && setDepsLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [view, selectedVersion?.commit_oid, symbol?.symbolId, preloaded]);
+
+  const changeView = (/** @type {SymbolView} */ next) => {
+    setView(next);
+    writeUrl(
+      { repo: repoId, symbol: symbol?.symbolId ?? null, view: next },
+      false,
+    );
+  };
+
+  const backToOverview = () => {
+    resetSymbol();
+    writeUrl({ repo: repoId, symbol: null, view: "history" }, true);
+  };
+
+  const suspectRanks = useMemo(
+    () => new Map(suspects.map((s) => [s.commitOid, s.rank])),
     [suspects],
   );
+  const edgesByTo = useMemo(() => {
+    /** @type {Map<number, any>} */
+    const m = new Map();
+    for (const e of history?.edges ?? []) {
+      const prev = m.get(e.to_version);
+      if (!prev || e.score > prev.score) m.set(e.to_version, e);
+    }
+    return m;
+  }, [history]);
 
-  const selectedEdgeReason = useMemo(() => {
-    if (!selectedVersionId || !history?.edges) return null;
-    const edge = history.edges.find(
-      (/** @type {{ to_version: number }} */ e) =>
-        e.to_version === selectedVersionId,
-    );
-    return edge ? `${edge.type}: ${edge.reason}` : null;
-  }, [selectedVersionId, history]);
-
-  // With a symbol open, the badge reports issues touching its history; the
-  // index-wide count (every parse_partial anywhere) would flag every symbol.
+  const currentRepo = repos.find((r) => r.id === repoId) ?? null;
   const symbolScope = Boolean(history);
-  const anyPartial = Boolean(
-    (symbolScope ? history?.partial : status?.partial) ||
-    depGraph?.partial ||
-    diffData?.partial,
-  );
-  const totalIssues = symbolScope
-    ? (history?.issueCount ?? 0)
-    : (status?.issueCount ?? 0);
-  const behindCommits = Math.max(
+  const behind = Math.max(
     0,
     .../** @type {number[]} */ (Object.values(status?.stagesBehind ?? {})),
   );
+  const paletteSymbols = (overview?.hotSymbols ?? []).map(
+    (/** @type {any} */ s) => ({
+      symbolId: s.symbolId,
+      path: s.path,
+      qualifiedName: s.qualifiedName,
+      kind: s.kind,
+      startLine: s.startLine,
+      endLine: s.endLine,
+    }),
+  );
+
+  const themeButtons =
+    /** @type {Array<['system'|'light'|'dark', string]>} */ ([
+      ["system", "Auto"],
+      ["dark", "Dark"],
+      ["light", "Light"],
+    ]);
+
+  let stage;
+  if (!symbol) {
+    stage = h(Overview, {
+      repoName: currentRepo?.name ?? initialData?.repoName ?? "Strata",
+      repoPath: currentRepo?.path ?? null,
+      data: overview,
+      error:
+        overviewError ??
+        (repos.length > 0 && !repos.some((r) => r.available)
+          ? "No indexed repository can be opened."
+          : null),
+      onOpenSymbol: (path, line) => void openSymbolAt(path, line),
+    });
+  } else {
+    let body;
+    if (view === "source") {
+      body = h(FileViewerPanel, {
+        fileData,
+        selectedSymbolId: symbol.symbolId,
+        selectedLine,
+        lineNotice,
+        loading: fileLoading,
+        onSelectLine: (p, l) => void openSymbolAt(p, l, { fromSource: true }),
+      });
+    } else if (view === "cochange") {
+      body = h(CochangeGraphPanel, {
+        rootSymbol: symbol,
+        partners: cochange,
+        resolvedTheme,
+        onOpenSymbol: (id) => void openSymbolById(id),
+      });
+    } else if (view === "imports") {
+      body = h(DependencyExplorerPanel, {
+        path: selectedVersion?.path ?? symbol.path,
+        edges: deps?.edges ?? [],
+        commit: deps?.commit ?? null,
+        loading: depsLoading,
+        partial: Boolean(deps?.partial),
+        onOpenFile: (p) => {
+          setView("source");
+          void loadFile(p);
+        },
+      });
+    } else {
+      body = h(
+        "div",
+        { className: "history" },
+        h(CoreSample, {
+          versions,
+          totalVersions: history?.totalVersions ?? versions.length,
+          hasOlder: Boolean(history?.hasMore),
+          loadingOlder,
+          onLoadOlder: () => void loadOlderVersions(),
+          suspectRanks,
+          edgesByTo,
+          selectedVersionId,
+          onSelectVersion: selectVersion,
+        }),
+        h(
+          "div",
+          { className: "history-detail" },
+          h(LayerDetail, {
+            version: selectedVersion,
+            edges: history?.edges ?? [],
+            suspectRank: selectedVersion
+              ? (suspectRanks.get(selectedVersion.commit_oid) ?? null)
+              : null,
+            onCopy: () =>
+              setToast({ kind: "info", text: "Commit hash copied" }),
+          }),
+          h(DiffPanel, {
+            versions,
+            compareFromId,
+            compareToId,
+            onChangeCompare: (fromId, toId) =>
+              void showDiff(symbol.symbolId, toId, fromId),
+            diffData,
+            loading: diffLoading,
+          }),
+        ),
+      );
+    }
+    stage = h(
+      "div",
+      { className: "symbol-stage" },
+      h(SymbolHeader, {
+        symbol,
+        versions,
+        totalVersions: history?.totalVersions ?? versions.length,
+        suspectCount: suspects.length,
+        partnerCount: cochange.length,
+        view,
+        onView: changeView,
+        onBack: backToOverview,
+      }),
+      body,
+    );
+  }
 
   return h(
     "div",
-    { className: "app-shell" },
-    h("a", { href: "#workspace", className: "skip-link" }, "Skip to workspace"),
+    { className: `app${busy ? " is-busy" : ""}` },
+    h("a", { href: "#stage", className: "skip-link" }, "Skip to content"),
     h(
       "header",
-      { className: "top-bar" },
+      { className: "bar" },
       h(
-        "div",
-        { className: "brand" },
-        h(StrataMark, { size: 18 }),
-        h("span", { className: "wordmark" }, "Strata"),
-        h(StatusBadge, {
-          partial: anyPartial,
-          issueCount: totalIssues,
-          issueKinds: symbolScope ? (history?.issueKinds ?? []) : [],
-          truncated: Boolean(history?.truncated),
-          behind: behindCommits,
-          scope: symbolScope ? "symbol" : "index",
-        }),
+        "button",
+        {
+          type: "button",
+          className: "brand",
+          onClick: backToOverview,
+          title: "Repository overview",
+        },
+        h(StrataMark, { size: 20 }),
+        h("span", { className: "brand-word" }, "strata"),
       ),
+      h(RepoSwitcher, {
+        repos,
+        currentId: repoId,
+        onSelect: (id) => setRepoId(id),
+      }),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "bar-search",
+          onClick: () => setPaletteOpen(true),
+        },
+        h(
+          "svg",
+          {
+            width: 13,
+            height: 13,
+            viewBox: "0 0 16 16",
+            "aria-hidden": "true",
+          },
+          h("circle", {
+            cx: 7,
+            cy: 7,
+            r: 5,
+            fill: "none",
+            stroke: "currentColor",
+            strokeWidth: 1.5,
+          }),
+          h("path", {
+            d: "m11 11 3.5 3.5",
+            stroke: "currentColor",
+            strokeWidth: 1.5,
+          }),
+        ),
+        h("span", null, "Find a symbol"),
+        h(
+          "span",
+          { className: "bar-keys" },
+          h("kbd", null, "Ctrl"),
+          h("kbd", null, "K"),
+        ),
+      ),
+      h("div", { className: "bar-spacer" }),
+      h("div", { className: "bar-progress", "aria-hidden": "true" }),
+      h(StatusBadge, {
+        partial: Boolean(
+          (symbolScope ? history?.partial : status?.partial) ||
+          diffData?.partial,
+        ),
+        issueCount: symbolScope
+          ? (history?.issueCount ?? 0)
+          : (status?.issueCount ?? 0),
+        issueKinds: symbolScope ? (history?.issueKinds ?? []) : [],
+        truncated: Boolean(history?.truncated),
+        behind,
+        scope: symbolScope ? "symbol" : "index",
+        onClick: () => setDrawerOpen(true),
+      }),
       h(
         "div",
-        { className: "top-actions" },
-        h(
-          "button",
-          {
-            type: "button",
-            className: "btn-secondary btn-compact mono",
-            onClick: () => setPaletteOpen(true),
-          },
-          "Search symbols (Ctrl+K)",
-        ),
-        h(
-          "div",
-          {
-            className: "segmented",
-            role: "group",
-            "aria-label": "Theme selection",
-          },
-          ["system", "light", "dark"].map((choice) =>
-            h(
-              "button",
-              {
-                key: choice,
-                type: "button",
-                "aria-pressed": themeChoice === choice ? "true" : "false",
-                onClick: () =>
-                  handleThemeChange(
-                    /** @type {'system'|'light'|'dark'} */ (choice),
-                  ),
+        { className: "theme", role: "group", "aria-label": "Theme" },
+        themeButtons.map(([id, label]) =>
+          h(
+            "button",
+            {
+              key: id,
+              type: "button",
+              "aria-pressed": themeChoice === id ? "true" : "false",
+              onClick: () => {
+                setThemeChoice(id);
+                writeStoredTheme(id);
               },
-              choice.charAt(0).toUpperCase() + choice.slice(1),
-            ),
+            },
+            label,
           ),
         ),
       ),
     ),
     h(
       "div",
-      { className: "workbench" },
+      { className: `body${symbol ? " has-side" : ""}` },
       h(FileRail, {
-        files: railFiles.items,
+        // The open file stays reachable even when it is not on the loaded page.
+        files:
+          fileData && !railFiles.items.some((f) => f.path === fileData.path)
+            ? [
+                {
+                  path: fileData.path,
+                  symbolCount: fileData.symbols?.length ?? 0,
+                },
+                ...railFiles.items,
+              ]
+            : railFiles.items,
         hasMore: Boolean(railFiles.nextCursor),
         loadingMore: railLoadingMore,
         filter: railFilter,
@@ -529,209 +825,62 @@ export function App(props) {
         openSymbols: fileData?.symbols ?? [],
         selectedSymbolId: symbol?.symbolId ?? null,
         onFilterChange: setRailFilter,
-        onOpenFile: (filePath) => {
-          setActiveTab("file");
-          void loadFile(filePath);
+        onOpenFile: (path) => {
+          if (fileData?.path === path) {
+            setFileData(null);
+            return;
+          }
+          void loadFile(path);
         },
-        onSelectSymbol: (filePath, line) =>
-          void loadSymbolByLocation(filePath, line),
+        onSelectSymbol: (path, line) => void openSymbolAt(path, line),
         onLoadMore: () => void loadMoreFiles(),
       }),
-      h(
-        "main",
-        { id: "workspace", className: "workspace" },
-        h(
-          "form",
-          { className: "lookup-bar", onSubmit: handleLookup },
-          h(
-            "div",
-            { className: "field-group", style: { flex: 1, minWidth: "200px" } },
-            h(
-              "label",
-              { className: "field-label", htmlFor: "lookup-path" },
-              "File path (repo-relative)",
-            ),
-            h("input", {
-              id: "lookup-path",
-              className: "input mono",
-              type: "text",
-              value: pathInput,
-              onChange: (/** @type {any} */ e) => setPathInput(e.target.value),
-            }),
-          ),
-          h(
-            "div",
-            { className: "field-group", style: { width: "90px" } },
-            h(
-              "label",
-              { className: "field-label", htmlFor: "lookup-line" },
-              "Line",
-            ),
-            h("input", {
-              id: "lookup-line",
-              className: "input mono tabular",
-              type: "number",
-              min: 1,
-              value: lineInput,
-              onChange: (/** @type {any} */ e) => setLineInput(e.target.value),
-            }),
-          ),
-          h(
-            "button",
-            { type: "submit", className: "btn-primary", disabled: loading },
-            loading ? "Loading..." : "Inspect symbol",
-          ),
-        ),
-        h(
-          "div",
-          { className: "tabs", role: "tablist", "aria-label": "Views" },
-          [
-            ["timeline", "Timeline & Diff"],
-            ["file", "Browse file"],
-            ["cochange", "Co-change"],
-            ["dependencies", "Dependencies"],
-            ["status", "Index status"],
-          ].map(([id, label]) =>
-            h(
-              "button",
-              {
-                key: id,
-                type: "button",
-                role: "tab",
-                className: "tab",
-                "aria-selected": activeTab === id ? "true" : "false",
-                onClick: () =>
-                  setActiveTab(
-                    /** @type {'timeline'|'file'|'cochange'|'dependencies'|'status'} */ (
-                      id
-                    ),
-                  ),
-              },
-              label,
-            ),
-          ),
-        ),
-        h(
-          "div",
-          { className: "workspace-body" },
-          error
-            ? h(
-                "div",
-                { className: "banner is-error", role: "alert" },
-                h(
-                  "span",
-                  null,
-                  `Query failed: ${error}. Select a symbol from the left rail or verify the path is indexed.`,
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn-secondary btn-compact",
-                    onClick: () => void navigator.clipboard?.writeText(error),
-                  },
-                  "Copy diagnostics",
-                ),
-              )
-            : null,
-          anyPartial
-            ? h(
-                "div",
-                { className: "banner" },
-                h(
-                  "span",
-                  null,
-                  `${totalIssues} index issue(s) recorded or query budget reached. History may have gaps.`,
-                ),
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn-secondary btn-compact",
-                    onClick: () => setActiveTab("status"),
-                  },
-                  "See index status",
-                ),
-              )
-            : null,
-          symbol
-            ? h(
-                "p",
-                { className: "mono muted", style: { marginTop: 0 } },
-                `${symbol.qualifiedName} (${symbol.kind}) · ${symbol.path}:${symbol.startLine}-${symbol.endLine} · #${symbol.symbolId}`,
-              )
-            : null,
-          activeTab === "timeline"
-            ? h(
-                "div",
-                {
-                  style: {
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "24px",
-                  },
-                },
-                h(TimelinePanel, {
-                  versions: history?.versions ?? [],
-                  totalVersions: history?.totalVersions ?? 0,
-                  hasOlder: Boolean(history?.hasMore),
-                  loadingOlder,
-                  onLoadOlder: () => void loadOlderVersions(),
-                  suspectOids,
-                  selectedVersionId,
-                  onSelectVersion: (id) => void handleSelectVersion(id),
-                }),
-                h(DiffPanel, {
-                  versions: history?.versions ?? [],
-                  compareFromId,
-                  compareToId,
-                  onChangeCompare: (fromId, toId) =>
-                    void handleCompareVersions(fromId, toId),
-                  diffData,
-                  edgeReason: selectedEdgeReason,
-                  loading: diffLoading,
-                }),
-              )
-            : activeTab === "file"
-              ? h(FileViewerPanel, {
-                  fileData,
-                  selectedSymbolId: symbol?.symbolId ?? null,
-                  selectedLine,
-                  lineNotice,
-                  loading: fileLoading,
-                  onSelectLine: (p, l) =>
-                    void loadSymbolByLocation(p, l, { fromFileClick: true }),
-                })
-              : activeTab === "cochange"
-                ? h(CochangeGraphPanel, {
-                    rootSymbol: symbol,
-                    partners: cochange,
-                    resolvedTheme,
-                  })
-                : activeTab === "dependencies"
-                  ? h(DependencyExplorerPanel, {
-                      commits,
-                      selectedCommitIndex,
-                      onSelectCommitIndex: (idx) =>
-                        void handleSelectCommitIndex(idx),
-                      nodes: depGraph.nodes ?? [],
-                      edges: depGraph.edges ?? [],
-                      resolvedTheme,
-                    })
-                  : h(StatusPanel, { status }),
-        ),
-      ),
-      h(EvidencePanel, {
-        edges: history?.edges ?? [],
-        refactors: history?.refactors ?? [],
-        suspects,
-      }),
+      h("main", { id: "stage", className: "stage" }, stage),
+      symbol
+        ? h(EvidencePanel, {
+            suspects,
+            refactors: history?.refactors ?? [],
+            selectedOid: selectedVersion?.commit_oid ?? null,
+            onSelectCommit: (oid) => void selectCommit(oid),
+          })
+        : null,
     ),
     h(CommandPalette, {
       open: paletteOpen,
       onClose: () => setPaletteOpen(false),
-      symbols: indexedSymbols,
-      onSelectSymbol: (s) => void loadSymbolByLocation(s.path, s.startLine),
+      symbols: paletteSymbols,
+      onSelectSymbol: (s) => void openSymbolAt(s.path, s.startLine),
     }),
+    drawerOpen
+      ? h(
+          "div",
+          {
+            className: "drawer-backdrop",
+            onClick: (/** @type {any} */ e) => {
+              if (e.target === e.currentTarget) setDrawerOpen(false);
+            },
+          },
+          h(StatusPanel, { status, onClose: () => setDrawerOpen(false) }),
+        )
+      : null,
+    toast
+      ? h(
+          "div",
+          {
+            className: `toast is-${toast.kind}`,
+            role: toast.kind === "error" ? "alert" : "status",
+          },
+          toast.text,
+          h(
+            "button",
+            {
+              type: "button",
+              onClick: () => setToast(null),
+              "aria-label": "Dismiss",
+            },
+            "×",
+          ),
+        )
+      : null,
   );
 }

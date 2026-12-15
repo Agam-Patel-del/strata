@@ -1,139 +1,229 @@
 // @ts-check
 
-import React from "react";
-import { ChangeBadge } from "./ChangeBadge.js";
+import React, { useState } from "react";
+import { EVIDENCE_LABELS, classInfo } from "../classes.js";
+import { formatDate, shortOid, subjectOf } from "../format.js";
 
 const h = React.createElement;
 
 /**
- * Right-hand inspector showing suspects (with score meter + receipt rows),
- * lineage edge reasons/scores, and refactor attributions.
+ * @typedef {{ commitOid: string, commitSeq: number, authorName: string|null, authoredAt: number, message: string|null, changeClass: string|null, score: number, rank: number, evidence: Array<{ kind: string, weight: number, detail: string }> }} Suspect
+ * @typedef {{ commitOid: string, commitSeq: number, authorName: string|null, authoredAt: number, message: string|null, impactScore: number, linesMoved: number, symbolsTouched: number, filesTouched: number, edgeTypes: string[], evidence: Array<{ kind: string, detail: string }> }} Refactor
+ */
+
+/**
+ * Right column: ranked regression suspects with the evidence behind each score,
+ * and the structural events (renames, moves, splits, merges) in the history.
  * @param {{
- *   edges: Array<{ from_version: number|null, to_version: number, type: string, score: number, reason: string }>,
- *   refactors: Array<{ commitOid: string, impactScore: number, linesMoved: number, symbolsTouched: number, evidence: Array<{ kind: string, detail: string }> }>,
- *   suspects: Array<{ commitOid: string, rank: number, score: number, label: string, message: string|null, evidence: Array<{ kind: string, weight: number, detail: string }> }>,
+ *   suspects: Suspect[],
+ *   refactors?: Refactor[],
+ *   edges?: unknown[],
+ *   selectedOid?: string|null,
+ *   onSelectCommit?: (oid: string) => void,
  * }} props
  */
-export function EvidencePanel({ edges, refactors, suspects }) {
+export function EvidencePanel({
+  suspects,
+  refactors = [],
+  selectedOid = null,
+  onSelectCommit,
+}) {
+  const [expanded, setExpanded] = useState(/** @type {string|null} */ (null));
+  const [showAll, setShowAll] = useState(false);
+  const maxScore = Math.max(0.0001, ...suspects.map((s) => s.score));
+  const list = showAll ? suspects : suspects.slice(0, 12);
+
   return h(
     "aside",
-    { className: "inspector", "data-testid": "evidence-panel" },
-    h("h2", { className: "panel-heading" }, "Suspects"),
+    { className: "side", "aria-label": "Evidence" },
     h(
-      "p",
-      { className: "muted", style: { marginTop: 0 } },
-      "Ranked by evidence. Not proof of cause.",
-    ),
-    suspects.length === 0
-      ? h("p", { className: "muted" }, "No regression suspects ranked.")
-      : suspects.map((s) =>
-          h(
-            "div",
-            { key: s.commitOid, className: "evidence-block" },
-            h(
-              "div",
-              {
-                style: {
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
+      "section",
+      { className: "side-block" },
+      h(
+        "header",
+        { className: "side-head" },
+        h("h2", null, "Suspects"),
+        h("span", { className: "side-count mono" }, String(suspects.length)),
+      ),
+      h(
+        "p",
+        { className: "side-honesty" },
+        "Ranked by evidence. Not proof of cause.",
+        h("span", null, " Confirm with "),
+        h("code", null, "strata bisect"),
+        ".",
+      ),
+      suspects.length === 0
+        ? h(
+            "p",
+            { className: "side-empty" },
+            "No suspects: no change to this symbol carries regression evidence.",
+          )
+        : h(
+            "ol",
+            { className: "suspects" },
+            list.map((s) => {
+              const open = expanded === s.commitOid;
+              const info = classInfo(s.changeClass);
+              return h(
+                "li",
+                {
+                  key: s.commitOid,
+                  className: `suspect${s.commitOid === selectedOid ? " is-selected" : ""}${open ? " is-open" : ""}`,
                 },
-              },
-              h(
-                "span",
-                null,
                 h(
-                  "span",
-                  { className: "mono", style: { fontWeight: 600 } },
-                  `#${s.rank} ${s.commitOid.slice(0, 7)}`,
-                ),
-                " ",
-                h(
-                  "span",
-                  { className: "status-badge is-partial" },
-                  s.label || "suspect",
-                ),
-              ),
-              h("span", { className: "mono tabular" }, s.score.toFixed(3)),
-            ),
-            h(
-              "div",
-              { className: "score-row" },
-              h(
-                "div",
-                { className: "score-meter" },
-                h("div", {
-                  className: "score-meter-fill",
-                  style: {
-                    width: `${Math.min(100, Math.round(s.score * 100))}%`,
+                  "button",
+                  {
+                    type: "button",
+                    className: "suspect-main",
+                    onClick: () => onSelectCommit?.(s.commitOid),
+                    title: "Show this layer",
                   },
-                }),
-              ),
-            ),
-            h(
-              "ul",
-              { className: "receipt-list" },
-              s.evidence.map((ev, idx) =>
+                  h("span", { className: "suspect-rank" }, String(s.rank)),
+                  h(
+                    "span",
+                    { className: "suspect-body" },
+                    h(
+                      "span",
+                      { className: "suspect-subject" },
+                      subjectOf(s.message) || shortOid(s.commitOid),
+                    ),
+                    h(
+                      "span",
+                      { className: "suspect-meta mono" },
+                      h(
+                        "span",
+                        { className: `suspect-cls cls-${info.id}` },
+                        info.label.toLowerCase(),
+                      ),
+                      ` ${shortOid(s.commitOid)} · ${formatDate(s.authoredAt)} · ${s.authorName ?? ""}`,
+                    ),
+                    h(
+                      "span",
+                      {
+                        className: "evbar",
+                        style: { width: `${(s.score / maxScore) * 100}%` },
+                        "aria-hidden": "true",
+                      },
+                      s.evidence.map((e, i) =>
+                        h("span", {
+                          key: i,
+                          className: `evbar-seg ev-${e.kind}`,
+                          style: { flexGrow: Math.max(0.0001, e.weight) },
+                        }),
+                      ),
+                    ),
+                  ),
+                  h(
+                    "span",
+                    { className: "suspect-score mono" },
+                    s.score.toFixed(2),
+                  ),
+                ),
                 h(
-                  "li",
-                  { key: idx, className: "receipt-row" },
-                  h("span", { className: "receipt-key" }, ev.kind),
-                  h("span", { className: "receipt-val" }, ev.detail),
+                  "button",
+                  {
+                    type: "button",
+                    className: "suspect-why",
+                    "aria-expanded": open ? "true" : "false",
+                    onClick: () => setExpanded(open ? null : s.commitOid),
+                  },
+                  open
+                    ? "Hide evidence"
+                    : `Why? · ${s.evidence.length} signals`,
+                ),
+                open
+                  ? h(
+                      "ul",
+                      { className: "evidence" },
+                      s.evidence.map((e, i) =>
+                        h(
+                          "li",
+                          { key: i },
+                          h("span", {
+                            className: `ev-dot ev-${e.kind}`,
+                            "aria-hidden": "true",
+                          }),
+                          h(
+                            "span",
+                            { className: "ev-kind" },
+                            EVIDENCE_LABELS[e.kind] ?? e.kind,
+                          ),
+                          h(
+                            "span",
+                            { className: "ev-weight mono" },
+                            `+${e.weight.toFixed(2)}`,
+                          ),
+                          h("span", { className: "ev-detail" }, e.detail),
+                        ),
+                      ),
+                    )
+                  : null,
+              );
+            }),
+          ),
+      suspects.length > 12 && !showAll
+        ? h(
+            "button",
+            {
+              type: "button",
+              className: "side-more",
+              onClick: () => setShowAll(true),
+            },
+            `Show all ${suspects.length}`,
+          )
+        : null,
+    ),
+    refactors.length > 0
+      ? h(
+          "section",
+          { className: "side-block" },
+          h(
+            "header",
+            { className: "side-head" },
+            h("h2", null, "Structural events"),
+            h(
+              "span",
+              { className: "side-count mono" },
+              String(refactors.length),
+            ),
+          ),
+          h(
+            "ul",
+            { className: "refactors" },
+            refactors.slice(0, 10).map((r) =>
+              h(
+                "li",
+                { key: r.commitOid },
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    className: "refactor",
+                    onClick: () => onSelectCommit?.(r.commitOid),
+                  },
+                  h(
+                    "span",
+                    { className: "refactor-types" },
+                    r.edgeTypes.map((t) =>
+                      h("span", { key: t, className: `layer-tag tag-${t}` }, t),
+                    ),
+                  ),
+                  h(
+                    "span",
+                    { className: "refactor-subject" },
+                    subjectOf(r.message) || shortOid(r.commitOid),
+                  ),
+                  h(
+                    "span",
+                    { className: "refactor-meta mono" },
+                    `${shortOid(r.commitOid)} · ${formatDate(r.authoredAt)} · ${r.symbolsTouched} symbols in ${r.filesTouched} files`,
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-    h("h3", { className: "eyebrow" }, `Lineage Edges (${edges.length})`),
-    edges.length === 0
-      ? h("p", { className: "muted" }, "No lineage edges.")
-      : h(
-          "ul",
-          { className: "receipt-list" },
-          edges.slice(0, 25).map((e, idx) =>
-            h(
-              "li",
-              { key: idx, className: "receipt-row" },
-              h(ChangeBadge, {
-                changeClass:
-                  e.type === "merged" || e.type === "split"
-                    ? "refactor"
-                    : e.type === "renamed"
-                      ? "rename"
-                      : e.type === "moved"
-                        ? "move"
-                        : "behavior",
-              }),
-              h(
-                "span",
-                { className: "receipt-val" },
-                `${e.score.toFixed(2)} · ${e.reason}`,
-              ),
-            ),
-          ),
-        ),
-    h(
-      "h3",
-      { className: "eyebrow" },
-      `Refactor Attribution (${refactors.length})`,
-    ),
-    refactors.length === 0
-      ? h("p", { className: "muted" }, "No refactor commits recorded.")
-      : h(
-          "ul",
-          { className: "receipt-list" },
-          refactors.map((r) =>
-            h(
-              "li",
-              { key: r.commitOid, className: "receipt-row" },
-              h("span", { className: "mono" }, r.commitOid.slice(0, 7)),
-              h(
-                "span",
-                { className: "receipt-val" },
-                `impact ${r.impactScore} · ${r.linesMoved} lines`,
-              ),
-            ),
-          ),
-        ),
+        )
+      : null,
   );
 }

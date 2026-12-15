@@ -1,188 +1,196 @@
 // @ts-check
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import cytoscape from "cytoscape";
-import {
-  buildDependencyGraphElements,
-  DEFAULT_GRAPH_NODE_CAP,
-  MAX_GRAPH_NODE_CAP,
-} from "../graph.js";
+import React from "react";
+import { formatDate, shortOid, splitPath } from "../format.js";
 
 const h = React.createElement;
 
+/** Most files shown on each side before "and N more". */
+const SIDE_CAP = 18;
+
 /**
- * Token-themed Cytoscape.js dependency explorer with commit time slider and table toggle.
+ * A file's place in the import graph at one commit: the files that import it
+ * (left), the file (middle), the files it imports (right).
  * @param {{
- *   commits: Array<{ oid: string, seq: number, authored_at?: number, message: string|null }>,
- *   selectedCommitIndex: number,
- *   onSelectCommitIndex: (index: number) => void,
- *   nodes: string[],
- *   edges: Array<{ from: string, to: string }>,
- *   resolvedTheme?: 'light'|'dark',
+ *   path: string|null,
+ *   edges: Array<{ from: string, to: string, sinceSeq?: number }>,
+ *   commit: { oid: string, authoredAt?: number }|null,
+ *   loading?: boolean,
+ *   partial?: boolean,
+ *   onOpenFile?: (path: string) => void,
  * }} props
  */
 export function DependencyExplorerPanel({
-  commits,
-  selectedCommitIndex,
-  onSelectCommitIndex,
-  nodes,
+  path,
   edges,
-  resolvedTheme = "light",
+  commit,
+  loading = false,
+  partial = false,
+  onOpenFile,
 }) {
-  const [nodeCap, setNodeCap] = useState(DEFAULT_GRAPH_NODE_CAP);
-  const [asTable, setAsTable] = useState(false);
-  const containerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  if (!path) {
+    return h(
+      "section",
+      { className: "imports is-empty" },
+      h("p", null, "Open a symbol to see its file's imports."),
+    );
+  }
+  const importers = [
+    ...new Set(
+      edges.filter((e) => e.to === path && e.from !== path).map((e) => e.from),
+    ),
+  ].sort();
+  const imports = [
+    ...new Set(
+      edges.filter((e) => e.from === path && e.to !== path).map((e) => e.to),
+    ),
+  ].sort();
+  const left = importers.slice(0, SIDE_CAP);
+  const right = imports.slice(0, SIDE_CAP);
+  const rows = Math.max(left.length, right.length, 1);
+  const ROW = 30;
+  const height = rows * ROW + 20;
+  const mid = height / 2;
 
-  const graphData = useMemo(
-    () => buildDependencyGraphElements(nodes, edges, nodeCap),
-    [nodes, edges, nodeCap],
-  );
+  const fileButton = (
+    /** @type {string} */ p,
+    /** @type {'left'|'right'} */ side,
+  ) => {
+    const { dir, base } = splitPath(p);
+    return h(
+      "button",
+      {
+        key: p,
+        type: "button",
+        className: `imp-file imp-${side}`,
+        title: p,
+        onClick: () => onOpenFile?.(p),
+      },
+      h("span", { className: "imp-base" }, base),
+      h("span", { className: "imp-dir mono" }, dir),
+    );
+  };
 
-  useEffect(() => {
-    if (asTable || !containerRef.current || graphData.elements.length === 0) {
-      return;
-    }
-    const cs = getComputedStyle(document.documentElement);
-    const textCol = cs.getPropertyValue("--text").trim() || "#1D1B17";
-    const moveCol = cs.getPropertyValue("--c-move").trim() || "#4B6A8A";
-    const borderStrong =
-      cs.getPropertyValue("--border-strong").trim() || "#B9B2A1";
-
-    const cy = cytoscape({
-      container: containerRef.current,
-      elements: graphData.elements,
-      style: [
-        {
-          selector: "node",
-          style: {
-            label: "data(label)",
-            "background-color": moveCol,
-            color: textCol,
-            "font-size": "12px",
-            "text-valign": "bottom",
-            "text-margin-y": 4,
-          },
-        },
-        {
-          selector: "edge",
-          style: {
-            "target-arrow-shape": "triangle",
-            "target-arrow-color": borderStrong,
-            "curve-style": "bezier",
-            "line-color": borderStrong,
-            width: 1.5,
-          },
-        },
-      ],
-      layout: { name: "breadthfirst", animate: false },
+  const curves = (
+    /** @type {string[]} */ list,
+    /** @type {'left'|'right'} */ side,
+  ) =>
+    list.map((p, i) => {
+      const y = 10 + i * ROW + ROW / 2 + (rows - list.length) * (ROW / 2);
+      const d =
+        side === "left"
+          ? `M 0 ${y} C 60 ${y}, 60 ${mid}, 120 ${mid}`
+          : `M 0 ${mid} C 60 ${mid}, 60 ${y}, 120 ${y}`;
+      return h("path", { key: p, d, className: `imp-curve imp-curve-${side}` });
     });
 
-    return () => {
-      cy.destroy();
-    };
-  }, [graphData, asTable, resolvedTheme]);
-
-  const activeCommit = commits[selectedCommitIndex] ?? null;
-  const commitDate =
-    activeCommit && activeCommit.authored_at
-      ? new Date(activeCommit.authored_at * 1000).toISOString().slice(0, 10)
-      : "";
+  const { dir, base } = splitPath(path);
 
   return h(
     "section",
-    { "data-testid": "dependency-explorer-panel" },
+    {
+      className: `imports${loading ? " is-loading" : ""}`,
+      "aria-label": "Dependency Explorer",
+    },
+    h(
+      "header",
+      { className: "imports-head" },
+      h(
+        "span",
+        null,
+        commit
+          ? `As of ${shortOid(commit.oid)} · ${formatDate(commit.authoredAt)}`
+          : "At the indexed HEAD",
+      ),
+      h(
+        "span",
+        { className: "muted" },
+        "Select a layer in History to travel in time",
+      ),
+      partial
+        ? h(
+            "span",
+            { className: "imports-partial" },
+            "partial: the import pass has not reached this commit",
+          )
+        : null,
+    ),
     h(
       "div",
-      { className: "section-head" },
-      h("h2", { className: "section-title" }, "Dependency Explorer"),
+      { className: "imports-labels" },
+      h("h4", null, `Imported by · ${importers.length}`),
+      h("span", null),
+      h("h4", { className: "imp-label-right" }, `Imports · ${imports.length}`),
+    ),
+    h(
+      "div",
+      { className: "imports-flow", style: { minHeight: `${height}px` } },
       h(
         "div",
-        { style: { display: "flex", gap: "8px", alignItems: "center" } },
-        h(
-          "span",
-          { className: "muted tabular" },
-          `${graphData.renderedNodes}/${graphData.totalNodes} module(s), ${edges.length} edge(s)`,
-        ),
-        h(
-          "button",
-          {
-            type: "button",
-            className: "btn-secondary btn-compact",
-            onClick: () => setAsTable((v) => !v),
+        {
+          className: "imp-col imp-col-left",
+          style: {
+            paddingTop: `${10 + ((rows - Math.max(1, left.length)) * ROW) / 2}px`,
           },
-          asTable ? "View as graph" : "View as table",
-        ),
+        },
+        left.length === 0
+          ? h("p", { className: "imp-none" }, "No file imports it")
+          : left.map((p) => fileButton(p, "left")),
+        importers.length > SIDE_CAP
+          ? h(
+              "p",
+              { className: "imp-more mono" },
+              `and ${importers.length - SIDE_CAP} more`,
+            )
+          : null,
+      ),
+      h(
+        "svg",
+        {
+          className: "imp-wires",
+          viewBox: `0 0 120 ${height}`,
+          preserveAspectRatio: "none",
+          "aria-hidden": "true",
+          style: { height: `${height}px` },
+        },
+        curves(left, "left"),
+      ),
+      h(
+        "div",
+        { className: "imp-center", style: { marginTop: `${mid - 28}px` } },
+        h("span", { className: "imp-center-base" }, base),
+        h("span", { className: "imp-center-dir mono" }, dir || "./"),
+      ),
+      h(
+        "svg",
+        {
+          className: "imp-wires",
+          viewBox: `0 0 120 ${height}`,
+          preserveAspectRatio: "none",
+          "aria-hidden": "true",
+          style: { height: `${height}px` },
+        },
+        curves(right, "right"),
+      ),
+      h(
+        "div",
+        {
+          className: "imp-col imp-col-right",
+          style: {
+            paddingTop: `${10 + ((rows - Math.max(1, right.length)) * ROW) / 2}px`,
+          },
+        },
+        right.length === 0
+          ? h("p", { className: "imp-none" }, "Imports no project file")
+          : right.map((p) => fileButton(p, "right")),
+        imports.length > SIDE_CAP
+          ? h(
+              "p",
+              { className: "imp-more mono" },
+              `and ${imports.length - SIDE_CAP} more`,
+            )
+          : null,
       ),
     ),
-    commits.length > 0
-      ? h(
-          "div",
-          { className: "slider-row" },
-          h(
-            "label",
-            { className: "mono muted" },
-            `#${activeCommit?.seq ?? 0} ${activeCommit ? activeCommit.oid.slice(0, 7) : ""} ${commitDate}`,
-          ),
-          h("input", {
-            type: "range",
-            min: 0,
-            max: Math.max(0, commits.length - 1),
-            value: selectedCommitIndex,
-            "aria-label": "Dependency graph commit slider",
-            onChange: (/** @type {any} */ e) =>
-              onSelectCommitIndex(Number.parseInt(e.target.value, 10)),
-          }),
-        )
-      : null,
-    edges.length === 0
-      ? h(
-          "p",
-          { className: "empty-prose" },
-          "No import edges recorded for this commit.",
-        )
-      : asTable
-        ? h(
-            "table",
-            { className: "data-table" },
-            h(
-              "thead",
-              null,
-              h("tr", null, h("th", null, "From"), h("th", null, "To")),
-            ),
-            h(
-              "tbody",
-              null,
-              edges
-                .slice(0, nodeCap)
-                .map((e, idx) =>
-                  h(
-                    "tr",
-                    { key: idx },
-                    h("td", { className: "mono" }, e.from),
-                    h("td", { className: "mono" }, e.to),
-                  ),
-                ),
-            ),
-          )
-        : h(
-            "div",
-            null,
-            h("div", { ref: containerRef, className: "graph-canvas" }),
-            graphData.hasMore && nodeCap < MAX_GRAPH_NODE_CAP
-              ? h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn-secondary",
-                    style: { marginTop: "8px" },
-                    onClick: () =>
-                      setNodeCap((prev) =>
-                        Math.min(MAX_GRAPH_NODE_CAP, prev + 25),
-                      ),
-                  },
-                  "Show more",
-                )
-              : null,
-          ),
   );
 }

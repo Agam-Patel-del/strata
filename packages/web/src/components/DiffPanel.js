@@ -1,283 +1,292 @@
 // @ts-check
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
+import { classInfo } from "../classes.js";
 import { computeLineDiff } from "../diff.js";
+import { formatDate, shortOid, subjectOf } from "../format.js";
 import { tokenizeCodeLine } from "../highlight.js";
-import { ChangeBadge } from "./ChangeBadge.js";
 
 const h = React.createElement;
 
+/** Unchanged runs longer than this fold to a "N unchanged lines" row. */
+const FOLD_AFTER = 8;
+/** Context lines kept on each side of a fold. */
+const FOLD_CONTEXT = 3;
+
 /**
- * Symbol-only diff viewer with arbitrary two-version comparison (Version A -> Version B),
- * header strip, copy-hash button, formatting-only filter, and layout-matching skeleton state.
+ * One line of code with syntax colors.
+ * @param {{ text: string }} props
+ */
+export function CodeText({ text }) {
+  const tokens = tokenizeCodeLine(text);
+  if (tokens.length === 0) return h("span", null, text || " ");
+  return h(
+    React.Fragment,
+    null,
+    tokens.map((t, i) =>
+      t.type === "plain"
+        ? t.text
+        : h("span", { key: i, className: `tok-${t.type}` }, t.text),
+    ),
+  );
+}
+
+/**
+ * @typedef {{ id: number, commit_oid: string, commit_seq: number, change_class: string|null, authored_at?: number, author_name?: string|null, message?: string|null }} DiffVersion
+ */
+
+/**
+ * The symbol's source between two versions (A, B), as a unified diff with the
+ * file's line numbers. Long unchanged runs fold; whitespace-only differences
+ * can be hidden.
  * @param {{
- *   versions?: Array<{ id: number, commit_oid: string, commit_seq: number, change_class: string|null, message: string|null }>,
- *   compareFromId?: number|null,
- *   compareToId?: number|null,
- *   onChangeCompare?: (fromId: number|null, toId: number) => void,
- *   diffData: {
- *     fromVersion: { id?: number, commit_oid: string, path: string, start_line: number, end_line: number }|null,
- *     toVersion: { id?: number, commit_oid: string, path: string, start_line: number, end_line: number, change_class: string|null },
- *     beforeSource: string|null,
- *     afterSource: string|null,
- *   }|null,
- *   edgeReason?: string|null,
- *   loading: boolean,
+ *   versions: DiffVersion[],
+ *   compareFromId: number|null,
+ *   compareToId: number|null,
+ *   onChangeCompare: (fromId: number|null, toId: number) => void,
+ *   diffData: any,
+ *   loading?: boolean,
  * }} props
  */
 export function DiffPanel({
-  versions = [],
-  compareFromId = null,
-  compareToId = null,
+  versions,
+  compareFromId,
+  compareToId,
   onChangeCompare,
   diffData,
-  edgeReason = null,
-  loading,
+  loading = false,
 }) {
-  const [hideWhitespace, setHideWhitespace] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [ignoreWhitespace, setIgnoreWhitespace] = useState(false);
+  const [unfolded, setUnfolded] = useState(
+    /** @type {Set<number>} */ (new Set()),
+  );
 
-  useEffect(() => {
-    const isFormat = diffData?.toVersion?.change_class === "format";
-    setHideWhitespace(isFormat);
-    setCopied(false);
-  }, [diffData?.toVersion?.commit_oid, diffData?.toVersion?.change_class]);
+  const before = diffData?.beforeSource ?? "";
+  const after = diffData?.afterSource ?? "";
+  const lines = useMemo(() => {
+    if (!ignoreWhitespace) return computeLineDiff(before, after);
+    const norm = (/** @type {string} */ s) =>
+      s
+        .split(/\r?\n/)
+        .map((l) => l.trim().replace(/\s+/g, " "))
+        .join("\n");
+    // Diff the normalized text, then show each line as it is in B (or A).
+    const a = before.split(/\r?\n/);
+    const b = after.split(/\r?\n/);
+    return computeLineDiff(norm(before), norm(after)).map((d) => ({
+      ...d,
+      text:
+        d.kind === "remove"
+          ? (a[(d.oldLine ?? 1) - 1] ?? d.text)
+          : (b[(d.newLine ?? 1) - 1] ?? d.text),
+    }));
+  }, [before, after, ignoreWhitespace]);
 
-  const diffLines = useMemo(() => {
-    if (!diffData) return [];
-    const before =
-      hideWhitespace && diffData.beforeSource
-        ? diffData.beforeSource
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .join("\n")
-        : diffData.beforeSource;
-    const after =
-      hideWhitespace && diffData.afterSource
-        ? diffData.afterSource
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .join("\n")
-        : diffData.afterSource;
-    return computeLineDiff(before, after);
-  }, [diffData, hideWhitespace]);
+  const added = lines.filter((l) => l.kind === "add").length;
+  const removed = lines.filter((l) => l.kind === "remove").length;
+  const whitespaceOnly =
+    before !== after &&
+    before.replace(/\s+/g, "") === after.replace(/\s+/g, "");
 
-  const handleCopyHash = async () => {
-    if (!diffData) return;
-    try {
-      await navigator.clipboard.writeText(diffData.toVersion.commit_oid);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // clipboard unavailable
+  const fromStart = diffData?.fromVersion?.start_line ?? 1;
+  const toStart = diffData?.toVersion?.start_line ?? 1;
+
+  // Fold long runs of context.
+  /** @type {Array<{ type: 'line', line: import("../diff.js").DiffLine } | { type: 'fold', id: number, count: number, lines: import("../diff.js").DiffLine[] }>} */
+  const blocks = [];
+  for (let i = 0; i < lines.length;) {
+    if (lines[i].kind !== "context") {
+      blocks.push({ type: "line", line: lines[i] });
+      i += 1;
+      continue;
     }
-  };
+    let j = i;
+    while (j < lines.length && lines[j].kind === "context") j += 1;
+    const run = lines.slice(i, j);
+    const atStart = i === 0;
+    const atEnd = j === lines.length;
+    const keepHead = atStart ? 0 : FOLD_CONTEXT;
+    const keepTail = atEnd ? 0 : FOLD_CONTEXT;
+    if (
+      run.length > FOLD_AFTER + keepHead + keepTail &&
+      !unfolded.has(i) &&
+      lines.length > 1
+    ) {
+      for (const l of run.slice(0, keepHead))
+        blocks.push({ type: "line", line: l });
+      const hidden = run.slice(keepHead, run.length - keepTail);
+      blocks.push({ type: "fold", id: i, count: hidden.length, lines: hidden });
+      for (const l of run.slice(run.length - keepTail))
+        blocks.push({ type: "line", line: l });
+    } else {
+      for (const l of run) blocks.push({ type: "line", line: l });
+    }
+    i = j;
+  }
+
+  // Indentation every visible non-empty line shares (method bodies sit two or
+  // three levels deep); dropped so the code starts near the left edge.
+  let commonIndent = Infinity;
+  for (const b of blocks) {
+    if (b.type !== "line" || !b.line.text.trim()) continue;
+    commonIndent = Math.min(
+      commonIndent,
+      b.line.text.length - b.line.text.trimStart().length,
+    );
+  }
+  if (!Number.isFinite(commonIndent)) commonIndent = 0;
+
+  const newestFirst = [...versions].reverse();
+  const versionLabel = (/** @type {DiffVersion} */ v) =>
+    `${shortOid(v.commit_oid)} · ${formatDate(v.authored_at)} · ${classInfo(v.change_class).label} · ${subjectOf(v.message).slice(0, 48)}`;
+
+  const renderLine = (
+    /** @type {import("../diff.js").DiffLine} */ l,
+    /** @type {string|number} */ key,
+  ) =>
+    h(
+      "div",
+      { key, className: `diff-line is-${l.kind}` },
+      h(
+        "span",
+        { className: "diff-num mono" },
+        l.oldLine !== null ? String(fromStart + l.oldLine - 1) : "",
+      ),
+      h(
+        "span",
+        { className: "diff-num mono" },
+        l.newLine !== null ? String(toStart + l.newLine - 1) : "",
+      ),
+      h(
+        "span",
+        { className: "diff-sign mono", "aria-hidden": "true" },
+        l.kind === "add" ? "+" : l.kind === "remove" ? "−" : " ",
+      ),
+      h(
+        "code",
+        { className: "diff-code" },
+        h(CodeText, {
+          text: l.text.slice(
+            Math.min(commonIndent, l.text.length - l.text.trimStart().length),
+          ),
+        }),
+      ),
+    );
 
   return h(
     "section",
-    { "data-testid": "diff-panel" },
+    { className: "diff", "aria-label": "Symbol-Only Diff" },
     h(
-      "div",
-      { className: "section-head" },
-      h("h2", { className: "section-title" }, "Symbol-Only Diff"),
+      "header",
+      { className: "diff-head" },
       h(
         "div",
-        {
-          style: {
-            display: "flex",
-            flexWrap: "wrap",
-            gap: "12px",
-            alignItems: "center",
-          },
-        },
-        versions.length >= 2 && onChangeCompare
-          ? h(
-              "div",
-              { style: { display: "flex", gap: "8px", alignItems: "center" } },
-              h(
-                "label",
-                { className: "field-label", htmlFor: "diff-from-select" },
-                "From (A)",
-              ),
-              h(
-                "select",
-                {
-                  id: "diff-from-select",
-                  className: "input mono",
-                  value: String(
-                    compareFromId ?? diffData?.fromVersion?.id ?? "",
-                  ),
-                  onChange: (/** @type {any} */ e) => {
-                    const nextFrom = e.target.value
-                      ? Number.parseInt(e.target.value, 10)
-                      : 0;
-                    const targetTo =
-                      compareToId ??
-                      diffData?.toVersion?.id ??
-                      versions[versions.length - 1].id;
-                    onChangeCompare(nextFrom, targetTo);
-                  },
-                },
-                h("option", { value: "0" }, "(empty)"),
-                versions.map((v) =>
-                  h(
-                    "option",
-                    { key: v.id, value: String(v.id) },
-                    `#${v.commit_seq} ${v.commit_oid.slice(0, 7)} (${v.change_class ?? "unknown"})`,
-                  ),
-                ),
-              ),
-              h(
-                "label",
-                { className: "field-label", htmlFor: "diff-to-select" },
-                "To (B)",
-              ),
-              h(
-                "select",
-                {
-                  id: "diff-to-select",
-                  className: "input mono",
-                  value: String(compareToId ?? diffData?.toVersion?.id ?? ""),
-                  onChange: (/** @type {any} */ e) => {
-                    const nextTo = Number.parseInt(e.target.value, 10);
-                    onChangeCompare(
-                      compareFromId ?? diffData?.fromVersion?.id ?? null,
-                      nextTo,
-                    );
-                  },
-                },
-                versions.map((v) =>
-                  h(
-                    "option",
-                    { key: v.id, value: String(v.id) },
-                    `#${v.commit_seq} ${v.commit_oid.slice(0, 7)} (${v.change_class ?? "unknown"})`,
-                  ),
-                ),
-              ),
-            )
-          : null,
-        diffData
-          ? h(
-              "label",
-              {
-                className: "muted",
-                style: {
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                },
-              },
-              h("input", {
-                type: "checkbox",
-                checked: hideWhitespace,
-                onChange: (/** @type {any} */ e) =>
-                  setHideWhitespace(e.target.checked),
-              }),
-              "Hide whitespace and formatting changes",
-            )
+        { className: "diff-title" },
+        h("h3", null, "Symbol-Only Diff"),
+        h(
+          "span",
+          { className: "diff-stat mono" },
+          h("span", { className: "stat-add" }, `+${added}`),
+          h("span", { className: "stat-del" }, `−${removed}`),
+        ),
+        whitespaceOnly
+          ? h("span", { className: "diff-note" }, "whitespace only")
           : null,
       ),
-    ),
-    loading
-      ? h(
-          "div",
-          null,
-          h("div", { className: "skeleton-line", style: { width: "45%" } }),
-          h("div", {
-            className: "skeleton-line",
-            style: { width: "100%", height: "140px" },
+      h(
+        "div",
+        { className: "diff-pickers" },
+        h(
+          "label",
+          { className: "picker" },
+          h("span", { className: "picker-label" }, "From (A)"),
+          h(
+            "select",
+            {
+              value: compareFromId === null ? "" : String(compareFromId),
+              onChange: (/** @type {any} */ e) =>
+                compareToId !== null &&
+                onChangeCompare(
+                  e.target.value === "" ? 0 : Number(e.target.value),
+                  compareToId,
+                ),
+            },
+            h("option", { value: "0" }, "∅ nothing (before it existed)"),
+            newestFirst.map((v) =>
+              h("option", { key: v.id, value: String(v.id) }, versionLabel(v)),
+            ),
+          ),
+        ),
+        h("span", { className: "picker-arrow", "aria-hidden": "true" }, "→"),
+        h(
+          "label",
+          { className: "picker" },
+          h("span", { className: "picker-label" }, "To (B)"),
+          h(
+            "select",
+            {
+              value: compareToId === null ? "" : String(compareToId),
+              onChange: (/** @type {any} */ e) =>
+                onChangeCompare(compareFromId, Number(e.target.value)),
+            },
+            newestFirst.map((v) =>
+              h("option", { key: v.id, value: String(v.id) }, versionLabel(v)),
+            ),
+          ),
+        ),
+        h(
+          "label",
+          { className: "toggle" },
+          h("input", {
+            type: "checkbox",
+            checked: ignoreWhitespace,
+            onChange: (/** @type {any} */ e) =>
+              setIgnoreWhitespace(e.target.checked),
           }),
-        )
-      : !diffData
+          h("span", null, "Ignore whitespace"),
+        ),
+      ),
+    ),
+    h(
+      "div",
+      {
+        className: `diff-body${loading ? " is-loading" : ""}`,
+        "aria-busy": loading ? "true" : "false",
+      },
+      !diffData && !loading
         ? h(
             "p",
-            { className: "empty-prose" },
-            "Select a commit on the timeline to inspect the symbol-only diff.",
+            { className: "diff-empty" },
+            "Select a layer to see what changed.",
           )
-        : h(
-            "div",
-            null,
-            h(
-              "div",
-              { className: "diff-header" },
-              h(
-                "div",
-                {
-                  style: { display: "flex", alignItems: "center", gap: "8px" },
-                },
-                h(ChangeBadge, {
-                  changeClass: diffData.toVersion.change_class ?? "unknown",
-                }),
-                h(
-                  "span",
-                  { className: "mono" },
-                  `${diffData.fromVersion ? diffData.fromVersion.commit_oid.slice(0, 7) : "root"} -> ${diffData.toVersion.commit_oid.slice(0, 7)}`,
-                ),
-                h(
-                  "span",
-                  { className: "mono muted" },
-                  `${diffData.toVersion.path}:${diffData.toVersion.start_line}-${diffData.toVersion.end_line}`,
-                ),
-              ),
-              h(
-                "div",
-                {
-                  style: { display: "flex", alignItems: "center", gap: "8px" },
-                },
-                edgeReason
-                  ? h("span", { className: "mono muted" }, edgeReason)
-                  : null,
-                h(
-                  "button",
-                  {
-                    type: "button",
-                    className: "btn-secondary btn-compact",
-                    onClick: () => void handleCopyHash(),
-                  },
-                  copied ? "Copied" : "Copy hash",
-                ),
-              ),
-            ),
-            diffLines.length === 0
-              ? h(
-                  "p",
-                  { className: "empty-prose" },
-                  "Source unavailable. Serve with a repository path to stream git blob slices.",
-                )
-              : h(
-                  "div",
-                  { className: "diff-view" },
-                  diffLines.map((line, idx) =>
-                    h(
-                      "div",
-                      { key: idx, className: `diff-line diff-${line.kind}` },
-                      h("span", { className: "diff-ln" }, line.oldLine ?? ""),
-                      h("span", { className: "diff-ln" }, line.newLine ?? ""),
-                      h(
-                        "span",
-                        null,
-                        line.kind === "add"
-                          ? "+"
-                          : line.kind === "remove"
-                            ? "-"
-                            : " ",
-                      ),
-                      h(
-                        "code",
-                        null,
-                        tokenizeCodeLine(line.text).map((tok, tIdx) =>
-                          tok.type === "plain"
-                            ? tok.text
-                            : h(
-                                "span",
-                                { key: tIdx, className: `tok-${tok.type}` },
-                                tok.text,
-                              ),
-                        ),
-                      ),
-                    ),
+        : lines.length === 0
+          ? h(
+              "p",
+              { className: "diff-empty" },
+              loading ? "Loading…" : "No source for these versions.",
+            )
+          : blocks.map((b, i) =>
+              b.type === "line"
+                ? renderLine(b.line, i)
+                : h(
+                    "button",
+                    {
+                      key: `fold-${b.id}`,
+                      type: "button",
+                      className: "diff-fold mono",
+                      onClick: () =>
+                        setUnfolded((prev) => new Set(prev).add(b.id)),
+                    },
+                    `⋯ ${b.count} unchanged lines`,
                   ),
-                ),
-          ),
+            ),
+      diffData?.partial
+        ? h(
+            "p",
+            { className: "diff-partial" },
+            "Source unavailable for part of this range (partial data).",
+          )
+        : null,
+    ),
   );
 }

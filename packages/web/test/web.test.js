@@ -16,7 +16,10 @@ import { analyzeRepository } from "../../analysis/src/index.js";
 import { startServer } from "@strata/server";
 import { App } from "../src/App.js";
 import { FileViewerPanel } from "../src/components/FileViewerPanel.js";
-import { TimelinePanel } from "../src/components/TimelinePanel.js";
+import { CoreSample, LAYER_HEIGHT } from "../src/components/CoreSample.js";
+import { DependencyExplorerPanel } from "../src/components/DependencyExplorerPanel.js";
+import { Overview } from "../src/components/Overview.js";
+import { RepoSwitcher } from "../src/components/RepoSwitcher.js";
 import { StatusBadge } from "../src/components/StatusBadge.js";
 import { FileRail } from "../src/components/FileRail.js";
 import { CommandPalette } from "../src/components/CommandPalette.js";
@@ -74,16 +77,11 @@ afterEach(() => {
 });
 
 describe("web UI virtualization, graph caps, and diff", () => {
-  it("virtualizes 10,000-commit histories cleanly in constant window size", () => {
-    // Virtualization is asserted by the row counts below; the clock limits only catch
-    // gross regressions (e.g. rendering every row), after a warm-up, with headroom for
-    // slow CI runners.
+  it("renders only the layers in view of a 10,000-version core sample", () => {
     computeVisibleWindow(10_000, 280_000, 360, 56, 6);
     const t0 = performance.now();
     const win = computeVisibleWindow(10_000, 280_000, 360, 56, 6);
-    const elapsed = performance.now() - t0;
-
-    expect(elapsed).toBeLessThan(50);
+    expect(performance.now() - t0).toBeLessThan(50);
     expect(win.totalHeight).toBe(560_000);
     expect(win.endIndex - win.startIndex).toBeLessThanOrEqual(20);
 
@@ -94,33 +92,33 @@ describe("web UI virtualization, graph caps, and diff", () => {
       path: "src/app.js",
       qualified_name: "run",
       start_line: 1,
-      end_line: 5,
+      end_line: 5 + (i % 40),
       change_class: i === 0 ? "add" : "behavior",
       author_name: "Dev",
-      authored_at: 1_700_000_000 + i,
+      authored_at: 1_700_000_000 + i * 3600,
       message: `commit ${i + 1}`,
     }));
-
-    const timeline = React.createElement(TimelinePanel, {
+    const element = React.createElement(CoreSample, {
       versions,
-      selectedVersionId: 1,
+      selectedVersionId: 10_000,
       onSelectVersion: () => {},
+      suspectRanks: new Map([[versions[9_999].commit_oid, 1]]),
     });
-    renderToStaticMarkup(timeline);
-    const renderStart = performance.now();
-    const html = renderToStaticMarkup(
-      React.createElement(TimelinePanel, {
-        versions,
-        selectedVersionId: 1,
-        onSelectVersion: () => {},
-      }),
-    );
-    const renderElapsed = performance.now() - renderStart;
-
-    expect(renderElapsed).toBeLessThan(1_000);
+    renderToStaticMarkup(element);
+    const start = performance.now();
+    const html = renderToStaticMarkup(element);
+    expect(performance.now() - start).toBeLessThan(1_000);
     expect(html).toContain("Symbol Timeline (10000)");
-    const renderedButtons = html.match(/class="timeline-row/g) ?? [];
-    expect(renderedButtons.length).toBeLessThanOrEqual(20);
+    expect(html).toContain("10000 layers");
+    // A 560 px viewport of 30 px layers plus 6 rows of overscan below.
+    const rows = html.match(/class="timeline-row/g) ?? [];
+    expect(rows.length).toBeLessThanOrEqual(Math.ceil(560 / LAYER_HEIGHT) + 6);
+    // Newest on top: the first row is the last version, and it is a suspect.
+    expect(html.indexOf("commit 10000")).toBeLessThan(
+      html.indexOf("commit 9999"),
+    );
+    expect(html).toContain('class="layer-suspect">1<');
+    expect(html).toContain("is-selected");
   });
 
   it("enforces co-change and dependency graph node caps with hasMore indicators", () => {
@@ -134,7 +132,6 @@ describe("web UI virtualization, graph caps, and diff", () => {
       reverseConfidence: 0.7,
       weight: 4,
     }));
-
     const coDefault = buildCochangeGraphElements(
       { symbolId: 1, qualifiedName: "rootFn", path: "src/root.js" },
       partners,
@@ -142,7 +139,6 @@ describe("web UI virtualization, graph caps, and diff", () => {
     expect(coDefault.renderedNodes).toBe(DEFAULT_GRAPH_NODE_CAP);
     expect(coDefault.hasMore).toBe(true);
     expect(coDefault.hiddenCount).toBe(500 - (DEFAULT_GRAPH_NODE_CAP - 1));
-
     const coMax = buildCochangeGraphElements(
       { symbolId: 1, qualifiedName: "rootFn", path: "src/root.js" },
       partners,
@@ -158,6 +154,25 @@ describe("web UI virtualization, graph caps, and diff", () => {
     const depGraph = buildDependencyGraphElements(nodes, edges);
     expect(depGraph.renderedNodes).toBe(DEFAULT_GRAPH_NODE_CAP);
     expect(depGraph.hasMore).toBe(true);
+  });
+
+  it("caps each side of a file's import neighborhood", () => {
+    const importers = Array.from({ length: 30 }, (_, i) => ({
+      from: `src/user${String(i).padStart(2, "0")}.js`,
+      to: "src/core.js",
+    }));
+    const html = renderToStaticMarkup(
+      React.createElement(DependencyExplorerPanel, {
+        path: "src/core.js",
+        edges: [...importers, { from: "src/core.js", to: "src/util.js" }],
+        commit: null,
+      }),
+    );
+    expect(html).toContain("Imported by · 30");
+    expect(html).toContain("Imports · 1");
+    expect(html).toContain("and 12 more");
+    expect(html).toContain("util.js");
+    expect(html).not.toContain("user29.js");
   });
 
   it("computes symbol-only line diffs accurately", () => {
@@ -189,7 +204,7 @@ describe("web UI virtualization, graph caps, and diff", () => {
           openSymbols: [
             {
               symbolId: 7,
-              qualifiedName: "beta",
+              qualifiedName: "Beta.prototype.run",
               kind: "function",
               startLine: 3,
             },
@@ -203,11 +218,11 @@ describe("web UI virtualization, graph caps, and diff", () => {
         }),
       );
     const html = render({});
-    expect(html).toContain("src/a.js");
-    expect(html).toContain("src/b.js");
-    // Only the open file lists its symbols.
-    expect(html.match(/rail-item /g)?.length).toBe(1);
-    expect(html).toContain("beta");
+    expect(html).toContain("a.js");
+    expect(html).toContain("b.js");
+    // Only the open file lists its symbols, by their leaf name.
+    expect(html.match(/class="rail-item[ "]/g)?.length).toBe(1);
+    expect(html).toContain(">run<");
     expect(html).toContain("rail-item selected");
     expect(html).toContain("Load more files");
     expect(render({ hasMore: false })).not.toContain("Load more files");
@@ -216,7 +231,7 @@ describe("web UI virtualization, graph caps, and diff", () => {
     );
   });
 
-  it("renders partial-data badge when partial or index issues are present", () => {
+  it("says when data is partial and why", () => {
     const okHtml = renderToStaticMarkup(
       React.createElement(StatusBadge, { partial: false, issueCount: 0 }),
     );
@@ -257,7 +272,34 @@ describe("web UI virtualization, graph caps, and diff", () => {
     ).toContain("Complete history");
   });
 
-  it("renders end-to-end symbol history, diff, evidence, suspects, and graphs from live API data", async () => {
+  it("shows the current repository and lists unavailable ones as such", () => {
+    const html = renderToStaticMarkup(
+      React.createElement(RepoSwitcher, {
+        repos: [
+          {
+            id: "a",
+            name: "alpha",
+            path: "/w/alpha",
+            available: true,
+            commitCount: 1200,
+          },
+          {
+            id: "b",
+            name: "beta",
+            path: "/w/beta",
+            available: false,
+            error: "Index file not found",
+          },
+        ],
+        currentId: "a",
+        onSelect: () => {},
+      }),
+    );
+    expect(html).toContain("alpha");
+    expect(html).toContain('aria-expanded="false"');
+  });
+
+  it("renders a repository overview, and a symbol's history, diff, evidence and suspects from live API data", async () => {
     const repoDir = makeTempDir("strata-web-repo-");
     const dbDir = makeTempDir("strata-web-db-");
     const dbPath = join(dbDir, "index.db");
@@ -272,7 +314,8 @@ describe("web UI virtualization, graph caps, and diff", () => {
     commitFiles(
       repoDir,
       {
-        "src/calc.js": "export function total(x) {\n  return x + 1;\n}\n",
+        "src/calc.js":
+          "import { tax } from './tax.js';\nexport function total(x) {\n  return x + 1;\n}\n",
         "src/tax.js": "export function tax(x) {\n  return x * 0.1;\n}\n",
       },
       "feat: init",
@@ -281,7 +324,8 @@ describe("web UI virtualization, graph caps, and diff", () => {
     commitFiles(
       repoDir,
       {
-        "src/calc.js": "export function total(x) {\n  return x - 1;\n}\n",
+        "src/calc.js":
+          "import { tax } from './tax.js';\nexport function total(x) {\n  return x - 1;\n}\n",
         "src/tax.js": "export function tax(x) {\n  return x * 0.2;\n}\n",
       },
       "feat: introduce bug",
@@ -290,7 +334,8 @@ describe("web UI virtualization, graph caps, and diff", () => {
     const fixOid = commitFiles(
       repoDir,
       {
-        "src/calc.js": "export function total(x) {\n  return x + 2;\n}\n",
+        "src/calc.js":
+          "import { tax } from './tax.js';\nexport function total(x) {\n  return x + 2;\n}\n",
         "src/tax.js": "export function tax(x) {\n  return x * 0.25;\n}\n",
       },
       "fix: restore addition (#5)",
@@ -310,36 +355,56 @@ describe("web UI virtualization, graph caps, and diff", () => {
 
     const handle = await startServer({ dbPath, repoPath: repoDir, port: 0 });
     const baseUrl = `http://127.0.0.1:${handle.port}`;
+    /** @param {string} path */
+    const get = (path) => fetch(`${baseUrl}${path}`).then((r) => r.json());
 
     try {
-      const [status, symRes, commitsRes, symsRes] = await Promise.all([
-        fetch(`${baseUrl}/api/status`).then((r) => r.json()),
-        fetch(
-          `${baseUrl}/api/symbol?path=${encodeURIComponent("src/calc.js")}&line=1`,
-        ).then((r) => r.json()),
-        fetch(`${baseUrl}/api/commits`).then((r) => r.json()),
-        fetch(`${baseUrl}/api/symbols`).then((r) => r.json()),
+      const [repos, status, overview, symRes] = await Promise.all([
+        get("/api/repos"),
+        get("/api/status"),
+        get("/api/overview"),
+        get(`/api/symbol?path=${encodeURIComponent("src/calc.js")}&line=3`),
       ]);
+      expect(overview.totals.commits).toBe(3);
+      expect(overview.months.length).toBeGreaterThan(0);
+      expect(
+        overview.hotSymbols.map((/** @type {any} */ s) => s.qualifiedName),
+      ).toContain("total");
+
+      const overviewHtml = renderToStaticMarkup(
+        React.createElement(Overview, {
+          repoName: repos.repos[0].name,
+          data: overview,
+          onOpenSymbol: () => {},
+        }),
+      );
+      expect(overviewHtml).toContain(repos.repos[0].name);
+      expect(overviewHtml).toContain("Most reworked");
+      expect(overviewHtml).toContain("sediment-svg");
+      expect(overviewHtml).toContain("total");
+
       const symId = symRes.symbol.symbolId;
       const [history, cochange, suspects, deps] = await Promise.all([
-        fetch(`${baseUrl}/api/symbol/${symId}/history`).then((r) => r.json()),
-        fetch(`${baseUrl}/api/symbol/${symId}/cochange`).then((r) => r.json()),
-        fetch(`${baseUrl}/api/symbol/${symId}/suspects`).then((r) => r.json()),
-        fetch(`${baseUrl}/api/graph/dependencies?commit=${fixOid}`).then((r) =>
-          r.json(),
+        get(`/api/symbol/${symId}/history`),
+        get(`/api/symbol/${symId}/cochange`),
+        get(`/api/symbol/${symId}/suspects`),
+        get(
+          `/api/graph/dependencies?commit=${fixOid}&path=${encodeURIComponent("src/calc.js")}`,
         ),
       ]);
+      expect(deps.edges).toEqual([
+        expect.objectContaining({ from: "src/calc.js", to: "src/tax.js" }),
+      ]);
       const latestVersion = history.versions[history.versions.length - 1];
-      const diffData = await fetch(
-        `${baseUrl}/api/symbol/${symId}/diff?toVersion=${latestVersion.id}`,
-      ).then((r) => r.json());
+      const diffData = await get(
+        `/api/symbol/${symId}/diff?toVersion=${latestVersion.id}`,
+      );
 
       const html = renderToStaticMarkup(
         React.createElement(App, {
           initialData: {
-            pathInput: "src/calc.js",
-            lineInput: 1,
-            indexedSymbols: symsRes.items,
+            repos: repos.repos,
+            repoId: repos.defaultRepoId,
             status,
             symbol: symRes.symbol,
             history,
@@ -347,36 +412,41 @@ describe("web UI virtualization, graph caps, and diff", () => {
             suspects: suspects.suspects,
             selectedVersionId: latestVersion.id,
             diffData,
-            commits: commitsRes.commits,
-            depGraph: deps,
           },
         }),
       );
 
       expect(html).toContain("total");
+      expect(html).toContain("Core sample");
       expect(html).toContain("Symbol Timeline (3)");
       expect(html).toContain("Symbol-Only Diff");
       expect(html).toContain("tok-keyword");
       expect(html).toContain("return");
       expect(html).toContain("Suspects");
       expect(html).toContain("Ranked by evidence. Not proof of cause.");
-      expect(html).toContain("suspect");
-      expect(html).toContain("System");
-      expect(html).toContain("Light");
-      expect(html).toContain("Dark");
-      expect(html).toContain("Browse file");
+      expect(html).toContain("fix: restore addition (#5)");
       expect(html).toContain("From (A)");
       expect(html).toContain("To (B)");
+      for (const label of [
+        "Auto",
+        "Dark",
+        "Light",
+        "History",
+        "Source",
+        "Co-change",
+        "Imports",
+      ]) {
+        expect(html).toContain(label);
+      }
 
-      // FileViewerPanel renders clickable lines and symbol chips
-      const fileRes = await fetch(
-        `${baseUrl}/api/file?path=${encodeURIComponent("src/calc.js")}`,
-      ).then((r) => r.json());
+      const fileRes = await get(
+        `/api/file?path=${encodeURIComponent("src/calc.js")}`,
+      );
       const fileHtml = renderToStaticMarkup(
         React.createElement(FileViewerPanel, {
           fileData: fileRes,
           selectedSymbolId: symId,
-          selectedLine: 2,
+          selectedLine: 3,
           lineNotice: null,
           loading: false,
           onSelectLine: () => {},
@@ -475,7 +545,9 @@ describe("command palette search", () => {
       vi.useRealTimers();
     }
   });
+});
 
+describe("command palette rendering", () => {
   it("lists the given symbols for an empty query and renders nothing when closed", () => {
     const symbols = Array.from({ length: 40 }, (_, i) => ({
       symbolId: i + 1,
@@ -495,9 +567,10 @@ describe("command palette search", () => {
         search,
       }),
     );
-    expect(html).toContain("fn0 · src/f0.js");
-    expect(html).toContain("fn29 · src/f29.js");
-    expect(html).not.toContain("fn30 · ");
+    expect(html).toContain('class="palette-name">fn0<');
+    expect(html).toContain('class="palette-name">fn29<');
+    expect(html).toContain("f29.js");
+    expect(html).not.toContain('class="palette-name">fn30<');
     expect(search).not.toHaveBeenCalled();
 
     const closed = renderToStaticMarkup(

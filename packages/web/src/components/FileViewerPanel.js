@@ -1,13 +1,15 @@
 // @ts-check
 
-import React, { useMemo } from "react";
-import { tokenizeCodeLine } from "../highlight.js";
+import React, { useEffect, useMemo, useRef } from "react";
+import { leafName, shortOid } from "../format.js";
+import { CodeText } from "./DiffPanel.js";
 
 const h = React.createElement;
 
 /**
- * Interactive repository file viewer with clickable line numbers that resolve
- * to enclosing symbols, plus symbol jump chips.
+ * The file at the indexed HEAD. The gutter marks where each symbol starts and
+ * how far it reaches; the open symbol is lit. Clicking a line opens the
+ * innermost symbol around it.
  * @param {{
  *   fileData: {
  *     path: string,
@@ -30,118 +32,105 @@ export function FileViewerPanel({
   loading,
   onSelectLine,
 }) {
-  const lines = useMemo(() => {
-    if (!fileData?.content) return [];
-    return fileData.content.split(/\r?\n/);
-  }, [fileData?.content]);
+  const scrollRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const lines = useMemo(
+    () => (fileData?.content ?? "").split(/\r?\n/),
+    [fileData],
+  );
+  const selected =
+    fileData?.symbols.find((s) => s.symbolId === selectedSymbolId) ?? null;
 
-  if (loading) {
-    return h(
-      "section",
-      { "data-testid": "file-viewer-panel" },
-      h("div", { className: "skeleton-line", style: { width: "40%" } }),
-      h("div", {
-        className: "skeleton-line",
-        style: { width: "100%", height: "220px" },
-      }),
-    );
-  }
+  // Symbol starting on each line (the outermost, for its label).
+  const startsAt = useMemo(() => {
+    /** @type {Map<number, { qualifiedName: string, kind: string }>} */
+    const m = new Map();
+    for (const s of [...(fileData?.symbols ?? [])].sort(
+      (a, b) => b.endLine - b.startLine - (a.endLine - a.startLine),
+    )) {
+      if (!m.has(s.startLine)) m.set(s.startLine, s);
+    }
+    return m;
+  }, [fileData]);
+  // Nesting depth of each line, for the gutter's shading.
+  const depth = useMemo(() => {
+    const d = new Uint8Array(lines.length + 2);
+    for (const s of fileData?.symbols ?? []) {
+      for (let l = s.startLine; l <= Math.min(s.endLine, lines.length); l += 1)
+        d[l] = Math.min(255, d[l] + 1);
+    }
+    return d;
+  }, [fileData, lines.length]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !selected) return;
+    const row = el.querySelector(`[data-line="${selected.startLine}"]`);
+    if (row && "scrollIntoView" in row) row.scrollIntoView({ block: "center" });
+  }, [selected?.symbolId, fileData?.path]);
 
   if (!fileData) {
     return h(
-      "p",
-      { className: "empty-prose", "data-testid": "file-viewer-panel" },
-      "Select a file from the left rail to browse its source and click any line to inspect its symbol history.",
+      "section",
+      { className: "source is-empty" },
+      h(
+        "p",
+        null,
+        loading
+          ? "Opening file…"
+          : "Open a file from the left to read it here.",
+      ),
     );
   }
 
-  const activeSym =
-    fileData.symbols.find((s) => s.symbolId === selectedSymbolId) ?? null;
-
   return h(
     "section",
-    { "data-testid": "file-viewer-panel" },
+    { className: "source", "aria-label": `Source of ${fileData.path}` },
     h(
-      "div",
-      { className: "section-head" },
-      h("h2", { className: "section-title mono" }, fileData.path),
+      "header",
+      { className: "source-head" },
+      h("span", { className: "mono source-path" }, fileData.path),
       h(
         "span",
-        { className: "muted mono" },
-        `${fileData.commitOid.slice(0, 7)} · ${fileData.symbols.length} symbol(s)`,
+        { className: "mono muted" },
+        `${lines.length} lines · ${fileData.symbols.length} symbols · at ${shortOid(fileData.commitOid)}`,
       ),
     ),
-    fileData.symbols.length > 0
-      ? h(
-          "div",
-          {
-            className: "chip-row",
-            role: "group",
-            "aria-label": "Symbols in file",
-          },
-          fileData.symbols.map((s) =>
-            h(
-              "button",
-              {
-                key: s.symbolId,
-                type: "button",
-                className: "filter-chip",
-                "aria-pressed":
-                  selectedSymbolId === s.symbolId ? "true" : "false",
-                onClick: () => onSelectLine(fileData.path, s.startLine),
-              },
-              h("span", { className: "mono" }, s.qualifiedName),
-              h("span", { className: "muted tabular" }, `:${s.startLine}`),
-            ),
-          ),
-        )
-      : null,
     lineNotice
-      ? h("div", { className: "banner" }, h("span", null, lineNotice))
+      ? h("p", { className: "source-notice", role: "status" }, lineNotice)
       : null,
-    lines.length === 0
-      ? h(
-          "p",
-          { className: "empty-prose" },
-          "File source unavailable. Serve with a repository path to stream git file contents.",
-        )
-      : h(
-          "div",
-          { className: "diff-view code-browser" },
-          lines.map((text, idx) => {
-            const lineNum = idx + 1;
-            const enclosing = fileData.symbols.some(
-              (s) => lineNum >= s.startLine && lineNum <= s.endLine,
-            );
-            const inSelected =
-              activeSym !== null &&
-              lineNum >= activeSym.startLine &&
-              lineNum <= activeSym.endLine;
-            const isClicked = selectedLine === lineNum;
-            return h(
-              "button",
-              {
-                key: lineNum,
-                type: "button",
-                className: `code-line-btn ${enclosing ? "in-symbol" : ""} ${inSelected ? "in-selected-symbol" : ""} ${isClicked ? "is-clicked-line" : ""}`,
-                onClick: () => onSelectLine(fileData.path, lineNum),
-              },
-              h("span", { className: "diff-ln" }, lineNum),
-              h(
-                "code",
-                null,
-                tokenizeCodeLine(text).map((tok, tIdx) =>
-                  tok.type === "plain"
-                    ? tok.text
-                    : h(
-                        "span",
-                        { key: tIdx, className: `tok-${tok.type}` },
-                        tok.text,
-                      ),
-                ),
-              ),
-            );
-          }),
-        ),
+    h(
+      "div",
+      {
+        className: `source-body${loading ? " is-loading" : ""}`,
+        ref: scrollRef,
+      },
+      lines.map((text, i) => {
+        const n = i + 1;
+        const inSel =
+          selected && n >= selected.startLine && n <= selected.endLine;
+        const label = startsAt.get(n);
+        return h(
+          "button",
+          {
+            key: n,
+            type: "button",
+            "data-line": n,
+            className: `code-line-btn${inSel ? " in-selected-symbol" : ""}${n === selectedLine ? " is-clicked" : ""}`,
+            style: { "--depth": String(depth[n]) },
+            onClick: () => onSelectLine(fileData.path, n),
+          },
+          h("span", { className: "code-ln mono" }, String(n)),
+          h("span", { className: "code-gutter", "aria-hidden": "true" }),
+          h("code", { className: "code-text" }, h(CodeText, { text })),
+          label
+            ? h(
+                "span",
+                { className: `code-label kind-${label.kind}` },
+                leafName(label.qualifiedName),
+              )
+            : null,
+        );
+      }),
+    ),
   );
 }

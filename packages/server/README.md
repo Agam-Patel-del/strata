@@ -11,6 +11,7 @@ Express + Zod HTTP query API for Strata:
 `startServer` serves one index (`dbPath`) or several (`repos`, `defaultRepoId`). `GET /api/repos` lists them; every endpoint below is also served per repository under `/api/r/<repoId>/...` (for example `/api/r/3f2a9c1b7d04/status`), and plain `/api/...` answers for the default repository.
 
 - `GET /api/status`
+- `GET /api/overview`: totals, symbol changes per month by class, most reworked live symbols, latest changes, top authors (cached per indexed HEAD)
 - `GET /api/symbols?q=&cursor=&limit=`
 - `GET /api/files?q=&cursor=&limit=`
 - `GET /api/file?path=&commit=`
@@ -21,4 +22,4 @@ Express + Zod HTTP query API for Strata:
 - `GET /api/symbol/:id/suspects?since=&cursor=&limit=`
 - `GET /api/commit/:oid`
 - `GET /api/commits?cursor=&limit=`
-- `GET /api/graph/dependencies?commit=&cursor=&limit=`
+- `GET /api/graph/dependencies?commit=&cursor=&limit=&path=` (with `path`: only the edges into and out of that file)

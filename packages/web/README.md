@@ -1,11 +1,51 @@
 # @strata/web
 
-Plain-ESM React + Vite + Cytoscape UI for Strata, built to [DESIGN.md](../../DESIGN.md):
+Plain-ESM React + Vite UI for Strata, served by `strata serve`. Build it with
+`pnpm build` (or run `pnpm --filter @strata/web dev` against a running
+`strata serve` on port 3141).
 
-- **Left Rail & File Browser** (`FileRail`, `FileViewerPanel`): indexed files paged from `/api/files` and filtered by path on the server, with the open file expanded to its symbols; view syntax-highlighted source lines, and click any line to resolve its enclosing symbol and open its timeline.
-- **Virtualized Symbol Timeline** (`TimelinePanel`): renders 10k+ commit histories smoothly with O(1) windowing, Strata alternating horizontal bands, shape+color+text class filters, author filter, suspect ring overlay, and accessible table toggle.
-- **Symbol-Only Diff** (`DiffPanel`): line-by-line syntax-highlighted diff between **any two selected versions** (`From (A)` -> `To (B)`), with formatting-only filter and copy-hash action.
-- **Co-Change Graph** (`CochangeGraphPanel`): token-themed Cytoscape.js graph capped at `DEFAULT_GRAPH_NODE_CAP` (25) with incremental "Show more" expansion up to `MAX_GRAPH_NODE_CAP` (150) and table toggle.
-- **Dependency Explorer** (`DependencyExplorerPanel`): token-themed Cytoscape.js import graph with a commit time slider and table toggle.
-- **Evidence & Suspects** (`EvidencePanel`): displays lineage edge `reason`/`score`, refactor attribution, and ranked suspects explicitly labeled `"suspect"` with `"Ranked by evidence. Not proof of cause."`
-- **Partial-Data Indicator** (`StatusBadge` & `StatusPanel`): surfaces index issues (those touching the open symbol's history, by kind, or the index's when none is open), stages behind the indexed history, query budget caps, or response truncation.
+## Layout
+
+- **Top bar**: repository switcher (every repository `strata index` recorded),
+  symbol search (Ctrl/Cmd-K), data-completeness badge (opens the index health
+  drawer), theme (Auto, Dark, Light).
+- **File rail**: indexed files, filtered on the server by path; the open file
+  expands to its symbols.
+- **Overview** (no symbol open): the repository's totals, its _sediment
+  record_ (symbol changes per month stacked by change class), the most reworked
+  live symbols, the latest changes and the most active authors.
+- **Symbol** views:
+  - **History**: the _core sample_, one layer per version, newest on top. A
+    layer's width is the symbol's size at that version (scaled between its own
+    smallest and largest size) and its color the change class; suspects carry a
+    red mark (numbered for the top five), renames, moves, splits and merges a
+    tag. Virtualized, so 10,000-version histories stay responsive; filter by
+    class or author; arrow keys or j/k move between layers. The selected layer
+    shows its commit, lineage evidence (edge type, score, reason) and a
+    symbol-only diff between any two versions (From A, To B), with file line
+    numbers, folded unchanged runs and a whitespace toggle.
+  - **Source**: the file at the indexed HEAD with symbol extents in the gutter;
+    click a line to open the symbol around it.
+  - **Co-change**: a constellation (closer = changes together more often,
+    larger = more shared commits; capped at 25 nodes, "Show more" up to 150)
+    beside the ranked partner list.
+  - **Imports**: the file's importers and imports as of the selected layer's
+    commit, so it moves through time with the history.
+- **Suspects** (right column): ranked commits with a stacked bar of the
+  evidence behind each score and the evidence itself on demand, labelled
+  "Ranked by evidence. Not proof of cause."; below, structural events
+  (renames, moves, splits, merges) from refactor attribution.
+
+The URL carries the repository, symbol and view (`?repo=&symbol=&view=`), so
+links and the browser's back button work.
+
+## Code
+
+- `src/api.js`: API client; requests go to `/api/r/<repoId>/...` for the chosen
+  repository.
+- `src/App.js`: state, URL sync and layout. `initialData` renders preloaded
+  data without fetching (used by tests).
+- `src/components/`: one file per panel. `src/styles/tokens.css` holds the two
+  themes (Basalt dark, Limestone light) and the change-class colors.
+- `src/virtualize.js`, `src/graph.js` (graph node caps), `src/diff.js`,
+  `src/highlight.js`, `src/search.js`: logic with unit tests in `test/`.

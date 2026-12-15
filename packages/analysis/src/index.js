@@ -19,6 +19,7 @@ import {
   buildImportGraph,
   buildImportGraphSteps,
   importEdgesAtSeq,
+  importEdgesOfPathAtSeq,
   resolveImport,
 } from "./imports.js";
 import { getRefactorAttribution } from "./refactor.js";
@@ -130,6 +131,7 @@ export {
   buildImportGraph,
   buildImportGraphSteps,
   importEdgesAtSeq,
+  importEdgesOfPathAtSeq,
   resolveImport,
   classifyChanges,
   classifySymbolVersion,

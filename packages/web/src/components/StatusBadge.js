@@ -5,11 +5,10 @@ import React from "react";
 const h = React.createElement;
 
 /**
- * Display index completeness or partial-data warning badge. With `scope`
- * "symbol" the issues are those touching the open symbol's history; otherwise
- * they are the whole index's. `behind` is how many indexed commits the slowest
- * stage has yet to process (an SZZ run stopped by its per-run limits, say).
- * @param {{ partial: boolean, issueCount?: number, issueKinds?: Array<{ kind: string, count: number }>, truncated?: boolean, behind?: number, scope?: "symbol"|"index" }} props
+ * Data completeness for what is on screen: the open symbol's history, or the
+ * whole index when no symbol is open. Partial data is never hidden: the badge
+ * says what is missing and why.
+ * @param {{ partial: boolean, issueCount?: number, issueKinds?: Array<{ kind: string, count: number }>, truncated?: boolean, behind?: number, scope?: 'symbol'|'index', onClick?: () => void }} props
  */
 export function StatusBadge({
   partial,
@@ -18,15 +17,8 @@ export function StatusBadge({
   truncated = false,
   behind = 0,
   scope = "index",
+  onClick,
 }) {
-  if (!partial && issueCount === 0 && !truncated && behind === 0) {
-    return h(
-      "span",
-      { className: "status-badge", "data-testid": "status-badge-ok" },
-      scope === "symbol" ? "Complete history" : "Complete index",
-    );
-  }
-
   const reasons = [];
   if (issueCount > 0) {
     reasons.push(
@@ -35,20 +27,30 @@ export function StatusBadge({
         : `${issueCount} index issue(s)`,
     );
   }
+  if (truncated) reasons.push("response truncated");
   if (behind > 0) reasons.push(`analysis ${behind} commit(s) behind`);
-  if (truncated) reasons.push("truncated");
-  if (partial && reasons.length === 0) reasons.push("query budget reached");
+  const isPartial = partial || reasons.length > 0;
+  const label = isPartial
+    ? `Partial data${reasons.length > 0 ? ` (${reasons.join(", ")})` : ""}`
+    : scope === "symbol"
+      ? "Complete history"
+      : "Complete index";
+  const kinds = issueKinds.map((k) => `${k.kind}: ${k.count}`).join(", ");
 
   return h(
-    "span",
+    "button",
     {
-      className: "status-badge is-partial",
-      "data-testid": "partial-data-badge",
-      title: [
-        reasons.join(", "),
-        ...issueKinds.map((k) => `${k.kind}: ${k.count}`),
-      ].join("\n"),
+      type: "button",
+      className: `health${isPartial ? " is-partial" : " is-ok"}`,
+      title: kinds ? `${label}. ${kinds}` : label,
+      onClick,
     },
-    `Partial data (${reasons.join(" · ")})`,
+    h("span", { className: "health-dot", "aria-hidden": "true" }),
+    h("span", { className: "health-text" }, isPartial ? "Partial" : "Complete"),
+    h(
+      "span",
+      { className: "visually-hidden" },
+      `${label}${kinds ? `. ${kinds}` : ""}`,
+    ),
   );
 }
