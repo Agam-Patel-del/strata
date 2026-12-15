@@ -37,7 +37,7 @@ Known limits are listed [below](#known-limits).
 ## Install
 
 ```sh
-git clone <this repository> strata
+git clone https://github.com/Agam-Patel-del/strata strata
 cd strata
 pnpm install
 pnpm build          # builds the web UI; needed only for `strata serve`
