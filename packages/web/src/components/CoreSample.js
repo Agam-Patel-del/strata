@@ -2,13 +2,20 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { CHANGE_CLASSES, classInfo } from "../classes.js";
-import { formatDate, formatMonth, shortOid, subjectOf } from "../format.js";
+import {
+  formatDate,
+  formatDayMonth,
+  formatYear,
+  shortOid,
+  subjectOf,
+} from "../format.js";
+import { Icon } from "./Icon.js";
 import { computeVisibleWindow } from "../virtualize.js";
 
 const h = React.createElement;
 
 /** Height of one layer row in pixels (fixed, for virtualization). */
-export const LAYER_HEIGHT = 30;
+export const LAYER_HEIGHT = 60;
 /** Viewport height assumed before the panel is measured (and when rendered on a server). */
 const DEFAULT_VIEWPORT = 560;
 
@@ -17,10 +24,10 @@ const DEFAULT_VIEWPORT = 560;
  */
 
 /**
- * The symbol's history as a core sample: one layer per version, newest on top.
- * A layer's width is the symbol's size at that version, its color the change
- * class. Only the layers in view are rendered, so 10,000-version histories stay
- * responsive.
+ * The symbol's history as a timeline: one row per version, newest on top, on a
+ * rail whose nodes are colored by change class. Each row says what changed, in
+ * which commit, by whom, and how the symbol's size moved. Only the rows in view
+ * are rendered, so 10,000-version histories stay responsive.
  * @param {{
  *   versions: Version[],
  *   totalVersions?: number,
@@ -97,18 +104,11 @@ export function CoreSample({
       ),
     [newestFirst, hiddenClasses, author],
   );
-  // Widths span the symbol's own range of sizes, so growth and shrinkage show
-  // even when it only ever varied between, say, 80 and 110 lines.
-  const sizeRange = useMemo(() => {
-    const sizes = versions.map((v) => v.end_line - v.start_line + 1);
-    return { min: Math.min(...sizes, 1), max: Math.max(...sizes, 1) };
-  }, [versions]);
-  /** @param {number} size */
-  const widthOf = (size) => {
-    const span = sizeRange.max - sizeRange.min;
-    if (span <= 0) return 70;
-    return 22 + 78 * Math.sqrt((size - sizeRange.min) / span);
-  };
+  // Position of each version in chronological order, for its size change.
+  const indexOf = useMemo(
+    () => new Map(versions.map((v, i) => [v.id, i])),
+    [versions],
+  );
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -174,6 +174,13 @@ export function CoreSample({
 
   const total = totalVersions ?? versions.length;
 
+  const sizeDelta = (/** @type {Version} */ v) => {
+    const i = indexOf.get(v.id) ?? 0;
+    const prev = i > 0 ? versions[i - 1] : null;
+    if (!prev) return null;
+    return v.end_line - v.start_line - (prev.end_line - prev.start_line);
+  };
+
   return h(
     "section",
     { className: "core", "aria-label": `Symbol Timeline (${total})` },
@@ -183,11 +190,11 @@ export function CoreSample({
       h(
         "div",
         { className: "core-title" },
-        h("h2", null, "Core sample"),
+        h("h2", null, "Timeline"),
         h(
           "span",
           { className: "core-count mono" },
-          `${total} ${total === 1 ? "layer" : "layers"}`,
+          `${total} ${total === 1 ? "version" : "versions"}`,
           versions.length < total ? ` · ${versions.length} loaded` : "",
         ),
         h(
@@ -200,6 +207,26 @@ export function CoreSample({
               "div",
               { className: `replay${replaying ? " is-playing" : ""}` },
               h(
+                "span",
+                {
+                  className: "replay-speed",
+                  role: "group",
+                  "aria-label": "Replay speed",
+                },
+                [0.5, 1, 2, 4].map((sp) =>
+                  h(
+                    "button",
+                    {
+                      key: sp,
+                      type: "button",
+                      "aria-pressed": replaySpeed === sp ? "true" : "false",
+                      onClick: () => onReplaySpeed?.(sp),
+                    },
+                    sp === 0.5 ? "½×" : `${sp}×`,
+                  ),
+                ),
+              ),
+              h(
                 "button",
                 {
                   type: "button",
@@ -209,56 +236,13 @@ export function CoreSample({
                     ? "Pause (p)"
                     : "Replay this symbol's history from its birth (p)",
                 },
-                h(
-                  "svg",
-                  {
-                    width: 10,
-                    height: 10,
-                    viewBox: "0 0 10 10",
-                    "aria-hidden": "true",
-                  },
-                  replaying
-                    ? [
-                        h("rect", {
-                          key: "a",
-                          x: 1.5,
-                          y: 1,
-                          width: 2.4,
-                          height: 8,
-                          fill: "currentColor",
-                        }),
-                        h("rect", {
-                          key: "b",
-                          x: 6.1,
-                          y: 1,
-                          width: 2.4,
-                          height: 8,
-                          fill: "currentColor",
-                        }),
-                      ]
-                    : h("path", { d: "M2 1 9 5 2 9Z", fill: "currentColor" }),
-                ),
+                h(Icon, {
+                  name: replaying ? "pause" : "play",
+                  size: 13,
+                  fill: !replaying,
+                  strokeWidth: replaying ? 2 : 1.5,
+                }),
                 replaying ? "Pause" : "Replay",
-              ),
-              h(
-                "span",
-                {
-                  className: "replay-speed",
-                  role: "group",
-                  "aria-label": "Replay speed",
-                },
-                [0.5, 1, 2, 4].map((s) =>
-                  h(
-                    "button",
-                    {
-                      key: s,
-                      type: "button",
-                      "aria-pressed": replaySpeed === s ? "true" : "false",
-                      onClick: () => onReplaySpeed?.(s),
-                    },
-                    s === 0.5 ? "½×" : `${s}×`,
-                  ),
-                ),
               ),
             )
           : null,
@@ -288,17 +272,26 @@ export function CoreSample({
         ),
         authors.length > 1
           ? h(
-              "select",
-              {
-                className: "core-author",
-                "aria-label": "Filter by author",
-                value: author,
-                onChange: (/** @type {any} */ e) => setAuthor(e.target.value),
-              },
-              h("option", { value: "" }, `All authors (${authors.length})`),
-              authors.map(([name, n]) =>
-                h("option", { key: name, value: name }, `${name} · ${n}`),
+              "span",
+              { className: "select select-s core-author" },
+              h(Icon, { name: "user", size: 13 }),
+              h(
+                "select",
+                {
+                  "aria-label": "Filter by author",
+                  value: author,
+                  onChange: (/** @type {any} */ e) => setAuthor(e.target.value),
+                },
+                h("option", { value: "" }, `All authors (${authors.length})`),
+                authors.map(([name, n]) =>
+                  h("option", { key: name, value: name }, `${name} · ${n}`),
+                ),
               ),
+              h(Icon, {
+                name: "chevronDown",
+                size: 12,
+                className: "select-caret",
+              }),
             )
           : null,
       ),
@@ -324,7 +317,7 @@ export function CoreSample({
             { className: "core-empty" },
             versions.length === 0
               ? "No versions loaded."
-              : "No layers match these filters.",
+              : "No versions match these filters.",
           )
         : h(
             "div",
@@ -341,12 +334,13 @@ export function CoreSample({
               rows.map((v, i) => {
                 const index = win.startIndex + i;
                 const newer = index > 0 ? shown[index - 1] : null;
-                const monthLabel = formatMonth(v.authored_at);
-                const showMonth =
-                  !newer || formatMonth(newer.authored_at) !== monthLabel;
+                const year = formatYear(v.authored_at);
+                const showYear =
+                  !newer || formatYear(newer.authored_at) !== year;
                 const size = v.end_line - v.start_line + 1;
-                const width = widthOf(size);
+                const delta = sizeDelta(v);
                 const cls = v.change_class ?? "unknown";
+                const info = classInfo(cls);
                 const rank = suspectRanks.get(v.commit_oid);
                 const edge = edgesByTo.get(v.id);
                 const selected = v.id === selectedVersionId;
@@ -357,9 +351,9 @@ export function CoreSample({
                     edge.type === "split" ||
                     edge.type === "merged")
                     ? edge.type
-                    : cls === "add"
-                      ? "born"
-                      : null;
+                    : null;
+                const isFirst = index === 0;
+                const isLast = index === shown.length - 1 && !hasOlder;
                 return h(
                   "div",
                   {
@@ -367,20 +361,82 @@ export function CoreSample({
                     id: `layer-${v.id}`,
                     role: "option",
                     "aria-selected": selected ? "true" : "false",
-                    className: `timeline-row layer cls-${cls}${selected ? " is-selected" : ""}${rank ? " is-suspect" : ""}`,
+                    className: `timeline-row layer cls-${cls}${selected ? " is-selected" : ""}${rank ? " is-suspect" : ""}${isFirst ? " is-first" : ""}${isLast ? " is-last" : ""}`,
                     style: {
                       height: `${LAYER_HEIGHT}px`,
                       "--i": String(Math.min(i, 30)),
                     },
-                    title: `${classInfo(cls).label} · ${shortOid(v.commit_oid)} · ${formatDate(v.authored_at)} · ${v.author_name ?? ""}\n${subjectOf(v.message)}`,
+                    title: `${info.label} · ${shortOid(v.commit_oid)} · ${formatDate(v.authored_at)} · ${v.author_name ?? ""}\n${subjectOf(v.message)}`,
                     onClick: () => onSelectVersion(v.id),
                   },
                   h(
                     "span",
-                    {
-                      className: `layer-month mono${showMonth ? "" : " is-repeat"}`,
-                    },
-                    monthLabel,
+                    { className: "layer-date" },
+                    h(
+                      "span",
+                      { className: "layer-day" },
+                      formatDayMonth(v.authored_at),
+                    ),
+                    h(
+                      "span",
+                      {
+                        className: `layer-year mono${showYear ? "" : " is-repeat"}`,
+                      },
+                      year,
+                    ),
+                  ),
+                  h(
+                    "span",
+                    { className: "layer-rail", "aria-hidden": "true" },
+                    h("span", { className: "layer-node" }),
+                  ),
+                  h(
+                    "span",
+                    { className: "layer-body" },
+                    h(
+                      "span",
+                      { className: "layer-line1" },
+                      tag
+                        ? h("span", { className: `layer-tag tag-${tag}` }, tag)
+                        : null,
+                      h(
+                        "span",
+                        { className: "layer-subject" },
+                        subjectOf(v.message) || shortOid(v.commit_oid),
+                      ),
+                    ),
+                    h(
+                      "span",
+                      { className: "layer-line2" },
+                      h("span", { className: "layer-cls" }, info.label),
+                      h(
+                        "span",
+                        { className: "layer-oid mono" },
+                        shortOid(v.commit_oid).slice(0, 7),
+                      ),
+                      v.author_name && authors.length > 1
+                        ? h(
+                            "span",
+                            { className: "layer-author" },
+                            v.author_name,
+                          )
+                        : null,
+                      h(
+                        "span",
+                        {
+                          className: "layer-size mono",
+                          title: `${size} lines`,
+                        },
+                        `${size}L`,
+                        delta
+                          ? h(
+                              "span",
+                              { className: delta > 0 ? "is-up" : "is-down" },
+                              delta > 0 ? ` +${delta}` : ` −${-delta}`,
+                            )
+                          : null,
+                      ),
+                    ),
                   ),
                   h(
                     "span",
@@ -392,36 +448,16 @@ export function CoreSample({
                       ? rank <= 5
                         ? h(
                             "span",
-                            { className: "layer-suspect" },
+                            {
+                              className:
+                                rank === 1
+                                  ? "layer-suspect"
+                                  : "layer-suspect is-soft",
+                            },
                             String(rank),
                           )
                         : h("span", { className: "layer-suspect-tick" })
                       : null,
-                  ),
-                  h(
-                    "span",
-                    { className: "layer-core" },
-                    h("span", {
-                      className: "layer-bar",
-                      style: { width: `${width}%` },
-                    }),
-                  ),
-                  h(
-                    "span",
-                    { className: "layer-text" },
-                    tag
-                      ? h("span", { className: `layer-tag tag-${tag}` }, tag)
-                      : null,
-                    h(
-                      "span",
-                      { className: "layer-subject" },
-                      subjectOf(v.message) || shortOid(v.commit_oid),
-                    ),
-                    h(
-                      "span",
-                      { className: "layer-author" },
-                      v.author_name ?? "",
-                    ),
                   ),
                 );
               }),
@@ -436,15 +472,26 @@ export function CoreSample({
               disabled: loadingOlder,
               onClick: onLoadOlder,
             },
+            h(Icon, { name: "chevronDown", size: 14 }),
             loadingOlder
-              ? "Drilling…"
-              : `Drill deeper · ${Math.max(0, total - versions.length)} older layers`,
+              ? "Loading older versions…"
+              : `Load ${Math.max(0, total - versions.length)} older versions`,
           )
         : versions.length > 0
           ? h(
               "div",
-              { className: "core-bedrock mono" },
-              `bedrock · born ${formatDate(versions[0].authored_at)} in ${shortOid(versions[0].commit_oid)}`,
+              { className: "core-bedrock" },
+              h(Icon, { name: "sprout", size: 14 }),
+              h(
+                "span",
+                null,
+                `Born ${formatDate(versions[0].authored_at)} in `,
+                h(
+                  "span",
+                  { className: "mono" },
+                  shortOid(versions[0].commit_oid),
+                ),
+              ),
             )
           : null,
     ),

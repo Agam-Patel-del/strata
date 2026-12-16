@@ -1,6 +1,7 @@
 // @ts-check
 
 import React from "react";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -34,20 +35,12 @@ export function PanelStrip({
       "aria-label": `Show ${label.toLowerCase()}`,
     },
     h(
-      "svg",
-      {
-        className: "strip-chevron",
-        width: 12,
-        height: 12,
-        viewBox: "0 0 12 12",
-        "aria-hidden": "true",
-      },
-      h("path", {
-        d: side === "left" ? "M4.5 2.5 8 6l-3.5 3.5" : "M7.5 2.5 4 6l3.5 3.5",
-        fill: "none",
-        stroke: "currentColor",
-        strokeWidth: 1.5,
-      }),
+      "span",
+      { className: "strip-icon" },
+      h(Icon, { name: side === "left" ? "sidebarLeft" : "sidebarRight" }),
+      alert
+        ? h("span", { className: "strip-alert", "aria-hidden": "true" })
+        : null,
     ),
     h(
       "span",
@@ -55,9 +48,6 @@ export function PanelStrip({
       h("span", { className: "strip-label" }, label),
       detail ? h("span", { className: "strip-detail" }, detail) : null,
     ),
-    alert
-      ? h("span", { className: "strip-alert", "aria-hidden": "true" })
-      : null,
     h("kbd", { className: "strip-key" }, shortcut),
   );
 }
@@ -71,20 +61,11 @@ export function CollapseButton({ side, label, shortcut, onClick }) {
     "button",
     {
       type: "button",
-      className: `collapse collapse-${side}`,
+      className: `icon-btn collapse collapse-${side}`,
       onClick,
       title: `Hide ${label} (${shortcut})`,
       "aria-label": `Hide ${label}`,
     },
-    h(
-      "svg",
-      { width: 12, height: 12, viewBox: "0 0 12 12", "aria-hidden": "true" },
-      h("path", {
-        d: side === "left" ? "M7.5 2.5 4 6l3.5 3.5" : "M4.5 2.5 8 6l-3.5 3.5",
-        fill: "none",
-        stroke: "currentColor",
-        strokeWidth: 1.5,
-      }),
-    ),
+    h(Icon, { name: side === "left" ? "sidebarLeft" : "sidebarRight" }),
   );
 }

@@ -5,6 +5,7 @@ import { classInfo } from "../classes.js";
 import { computeLineDiff } from "../diff.js";
 import { formatDate, shortOid, subjectOf } from "../format.js";
 import { tokenizeCodeLine } from "../highlight.js";
+import { Icon } from "./Icon.js";
 import { TypingView } from "./TypingView.js";
 
 const h = React.createElement;
@@ -13,6 +14,21 @@ const h = React.createElement;
 const FOLD_AFTER = 8;
 /** Context lines kept on each side of a fold. */
 const FOLD_CONTEXT = 3;
+
+/**
+ * Five blocks in proportion of added to removed lines, as code hosts show.
+ * @param {number} added
+ * @param {number} removed
+ * @returns {Array<'add'|'del'|'none'>}
+ */
+function statBlocks(added, removed) {
+  const total = added + removed;
+  if (total === 0) return ["none", "none", "none", "none", "none"];
+  let a = Math.round((added / total) * 5);
+  if (added > 0 && a === 0) a = 1;
+  if (removed > 0 && a === 5) a = 4;
+  return Array.from({ length: 5 }, (_, i) => (i < a ? "add" : "del"));
+}
 
 /**
  * One line of code with syntax colors.
@@ -149,7 +165,7 @@ export function DiffPanel({
 
   const newestFirst = [...versions].reverse();
   const versionLabel = (/** @type {DiffVersion} */ v) =>
-    `${shortOid(v.commit_oid)} · ${formatDate(v.authored_at)} · ${classInfo(v.change_class).label} · ${subjectOf(v.message).slice(0, 48)}`;
+    `${shortOid(v.commit_oid).slice(0, 7)} · ${formatDate(v.authored_at)} · ${classInfo(v.change_class).label} — ${subjectOf(v.message).slice(0, 48)}`;
 
   const renderLine = (
     /** @type {import("../diff.js").DiffLine} */ l,
@@ -194,18 +210,34 @@ export function DiffPanel({
         "div",
         { className: "diff-title" },
         h("h3", null, "Symbol-Only Diff"),
+        h(
+          "span",
+          { className: "diff-stat mono" },
+          h("span", { className: "stat-add" }, `+${added}`),
+          h("span", { className: "stat-del" }, `−${removed}`),
+          h(
+            "span",
+            { className: "stat-blocks", "aria-hidden": "true" },
+            statBlocks(added, removed).map((k, i) =>
+              h("span", { key: i, className: `stat-block is-${k}` }),
+            ),
+          ),
+        ),
+        whitespaceOnly
+          ? h("span", { className: "pill diff-note" }, "whitespace only")
+          : null,
         onMode
           ? h(
               "span",
               {
-                className: "diff-mode",
+                className: "segmented diff-mode",
                 role: "group",
                 "aria-label": "Show the change as",
               },
               [
-                ["diff", "Diff"],
-                ["typing", "Typing"],
-              ].map(([id, label]) =>
+                ["diff", "Diff", "diff"],
+                ["typing", "Typing", "type"],
+              ].map(([id, label, icon]) =>
                 h(
                   "button",
                   {
@@ -216,21 +248,13 @@ export function DiffPanel({
                     title:
                       id === "typing"
                         ? "Watch the change being typed"
-                        : "Side-by-side lines",
+                        : "Changed lines, marked",
                   },
+                  h(Icon, { name: icon, size: 13 }),
                   label,
                 ),
               ),
             )
-          : null,
-        h(
-          "span",
-          { className: "diff-stat mono" },
-          h("span", { className: "stat-add" }, `+${added}`),
-          h("span", { className: "stat-del" }, `−${removed}`),
-        ),
-        whitespaceOnly
-          ? h("span", { className: "diff-note" }, "whitespace only")
           : null,
       ),
       h(
@@ -241,108 +265,160 @@ export function DiffPanel({
           { className: "picker" },
           h("span", { className: "picker-label" }, "From (A)"),
           h(
-            "select",
-            {
-              value: compareFromId === null ? "" : String(compareFromId),
-              onChange: (/** @type {any} */ e) =>
-                compareToId !== null &&
-                onChangeCompare(
-                  e.target.value === "" ? 0 : Number(e.target.value),
-                  compareToId,
+            "span",
+            { className: "select" },
+            h(
+              "select",
+              {
+                value: compareFromId === null ? "" : String(compareFromId),
+                onChange: (/** @type {any} */ e) =>
+                  compareToId !== null &&
+                  onChangeCompare(
+                    e.target.value === "" ? 0 : Number(e.target.value),
+                    compareToId,
+                  ),
+              },
+              h("option", { value: "0" }, "∅ nothing (before it existed)"),
+              newestFirst.map((v) =>
+                h(
+                  "option",
+                  { key: v.id, value: String(v.id) },
+                  versionLabel(v),
                 ),
-            },
-            h("option", { value: "0" }, "∅ nothing (before it existed)"),
-            newestFirst.map((v) =>
-              h("option", { key: v.id, value: String(v.id) }, versionLabel(v)),
+              ),
             ),
+            h(Icon, {
+              name: "chevronDown",
+              size: 12,
+              className: "select-caret",
+            }),
           ),
         ),
-        h("span", { className: "picker-arrow", "aria-hidden": "true" }, "→"),
+        h(Icon, { name: "arrowRight", size: 14, className: "picker-arrow" }),
         h(
           "label",
           { className: "picker" },
           h("span", { className: "picker-label" }, "To (B)"),
           h(
-            "select",
-            {
-              value: compareToId === null ? "" : String(compareToId),
-              onChange: (/** @type {any} */ e) =>
-                onChangeCompare(compareFromId, Number(e.target.value)),
-            },
-            newestFirst.map((v) =>
-              h("option", { key: v.id, value: String(v.id) }, versionLabel(v)),
+            "span",
+            { className: "select" },
+            h(
+              "select",
+              {
+                value: compareToId === null ? "" : String(compareToId),
+                onChange: (/** @type {any} */ e) =>
+                  onChangeCompare(compareFromId, Number(e.target.value)),
+              },
+              newestFirst.map((v) =>
+                h(
+                  "option",
+                  { key: v.id, value: String(v.id) },
+                  versionLabel(v),
+                ),
+              ),
             ),
+            h(Icon, {
+              name: "chevronDown",
+              size: 12,
+              className: "select-caret",
+            }),
           ),
-        ),
-        h(
-          "label",
-          { className: "toggle" },
-          h("input", {
-            type: "checkbox",
-            checked: ignoreWhitespace,
-            onChange: (/** @type {any} */ e) =>
-              setIgnoreWhitespace(e.target.checked),
-          }),
-          h("span", null, "Ignore whitespace"),
         ),
       ),
     ),
-    mode === "typing" && diffData && lines.length > 0
-      ? h(
-          "div",
-          { className: "diff-body is-typing-host" },
-          h(TypingView, {
-            // A new pair of versions starts a new playback.
-            key: `${diffData.fromVersion?.id ?? 0}-${diffData.toVersion?.id ?? 0}`,
-            before: diffData.beforeSource ?? null,
-            after: diffData.afterSource ?? null,
-            startLine: diffData.toVersion?.start_line ?? 1,
-            speed,
-            onDone: () => onTypingDone?.(diffData.toVersion?.id ?? null),
-          }),
-        )
-      : h(
-          "div",
-          {
-            // Remounted per version, so changed lines play their entrance again.
-            key: diffData?.toVersion?.id ?? "none",
-            className: `diff-body${loading ? " is-loading" : ""}${animate ? " is-replay" : ""}`,
-            "aria-busy": loading ? "true" : "false",
-          },
-          !diffData && !loading
-            ? h(
-                "p",
-                { className: "diff-empty" },
-                "Select a layer to see what changed.",
-              )
-            : lines.length === 0
+    h(
+      "div",
+      { className: "diff-frame" },
+      !(mode === "typing" && diffData && lines.length > 0)
+        ? h(
+            "div",
+            { className: "diff-frame-head" },
+            h(
+              "span",
+              { className: "diff-frame-path mono" },
+              h(Icon, { name: "file", size: 13 }),
+              diffData?.toVersion?.path ?? "",
+              diffData?.toVersion
+                ? h(
+                    "span",
+                    { className: "dim" },
+                    `:${diffData.toVersion.start_line}–${diffData.toVersion.end_line}`,
+                  )
+                : null,
+            ),
+            h(
+              "label",
+              { className: "switch" },
+              h("input", {
+                type: "checkbox",
+                role: "switch",
+                checked: ignoreWhitespace,
+                onChange: (/** @type {any} */ e) =>
+                  setIgnoreWhitespace(e.target.checked),
+              }),
+              h("span", { className: "switch-track", "aria-hidden": "true" }),
+              h("span", null, "Ignore whitespace"),
+            ),
+          )
+        : null,
+      mode === "typing" && diffData && lines.length > 0
+        ? h(
+            "div",
+            { className: "diff-body is-typing-host" },
+            h(TypingView, {
+              // A new pair of versions starts a new playback.
+              key: `${diffData.fromVersion?.id ?? 0}-${diffData.toVersion?.id ?? 0}`,
+              before: diffData.beforeSource ?? null,
+              after: diffData.afterSource ?? null,
+              startLine: diffData.toVersion?.start_line ?? 1,
+              speed,
+              onDone: () => onTypingDone?.(diffData.toVersion?.id ?? null),
+            }),
+          )
+        : h(
+            "div",
+            {
+              // Remounted per version, so changed lines play their entrance again.
+              key: diffData?.toVersion?.id ?? "none",
+              className: `diff-body${loading ? " is-loading" : ""}${animate ? " is-replay" : ""}`,
+              "aria-busy": loading ? "true" : "false",
+            },
+            !diffData && !loading
               ? h(
                   "p",
                   { className: "diff-empty" },
-                  loading ? "Loading…" : "No source for these versions.",
+                  "Select a version to see what changed.",
                 )
-              : blocks.map((b, i) =>
-                  b.type === "line"
-                    ? renderLine(b.line, i)
-                    : h(
-                        "button",
-                        {
-                          key: `fold-${b.id}`,
-                          type: "button",
-                          className: "diff-fold mono",
-                          onClick: () =>
-                            setUnfolded((prev) => new Set(prev).add(b.id)),
-                        },
-                        `⋯ ${b.count} unchanged lines`,
-                      ),
-                ),
-          diffData?.partial
-            ? h(
-                "p",
-                { className: "diff-partial" },
-                "Source unavailable for part of this range (partial data).",
-              )
-            : null,
-        ),
+              : lines.length === 0
+                ? h(
+                    "p",
+                    { className: "diff-empty" },
+                    loading ? "Loading…" : "No source for these versions.",
+                  )
+                : blocks.map((b, i) =>
+                    b.type === "line"
+                      ? renderLine(b.line, i)
+                      : h(
+                          "button",
+                          {
+                            key: `fold-${b.id}`,
+                            type: "button",
+                            className: "diff-fold mono",
+                            onClick: () =>
+                              setUnfolded((prev) => new Set(prev).add(b.id)),
+                          },
+                          h(Icon, { name: "chevronsUpDown", size: 12 }),
+                          `${b.count} unchanged ${b.count === 1 ? "line" : "lines"}`,
+                        ),
+                  ),
+            diffData?.partial
+              ? h(
+                  "p",
+                  { className: "diff-partial" },
+                  "Source unavailable for part of this range (partial data).",
+                )
+              : null,
+          ),
+    ),
   );
 }

@@ -2,6 +2,7 @@
 
 import React from "react";
 import { formatInt, shortOid } from "../format.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -45,17 +46,31 @@ export function StatusPanel({ status, onClose }) {
     h(
       "header",
       { className: "drawer-head" },
-      h("h2", null, "Index health"),
+      h(
+        "div",
+        { className: "drawer-title" },
+        h(
+          "span",
+          {
+            className: `drawer-icon${status && status.issueCount > 0 ? " is-warn" : ""}`,
+          },
+          h(Icon, {
+            name: status && status.issueCount > 0 ? "alert" : "shield",
+            size: 18,
+          }),
+        ),
+        h("h2", null, "Index health"),
+      ),
       onClose
         ? h(
             "button",
             {
               type: "button",
-              className: "drawer-close",
+              className: "icon-btn drawer-close",
               onClick: onClose,
               "aria-label": "Close",
             },
-            "×",
+            h(Icon, { name: "x" }),
           )
         : null,
     ),
@@ -92,8 +107,12 @@ export function StatusPanel({ status, onClose }) {
                 { className: "mono" },
                 shortOid(status.headOid),
                 upToDate
-                  ? h("span", { className: "ok" }, " up to date")
-                  : h("span", { className: "warn" }, " run strata index"),
+                  ? h("span", { className: "pill is-ok" }, "up to date")
+                  : h(
+                      "span",
+                      { className: "pill is-warn" },
+                      "run strata index",
+                    ),
               ),
             ),
           ),

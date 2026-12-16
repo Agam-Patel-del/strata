@@ -8,6 +8,7 @@ import {
   MAX_GRAPH_NODE_CAP,
 } from "../graph.js";
 import { leafName, splitPath } from "../format.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -109,7 +110,7 @@ export function CochangeGraphPanel({
       boxSelectionEnabled: false,
       autoungrabify: true,
       minZoom: 0.4,
-      maxZoom: 2.5,
+      maxZoom: 2.2,
       style: [
         {
           selector: "node",
@@ -138,8 +139,11 @@ export function CochangeGraphPanel({
             width: 38,
             height: 38,
             color: ink,
-            "font-family": "Newsreader Variable, Georgia, serif",
-            "font-size": 15,
+            "font-family": "Inter Variable, system-ui, sans-serif",
+            "font-size": 13,
+            "font-weight": 600,
+            "text-valign": "top",
+            "text-margin-y": -8,
             "text-opacity": 1,
             "border-width": 6,
             "border-color": accent,
@@ -179,6 +183,21 @@ export function CochangeGraphPanel({
         padding: 36,
       },
     });
+    // A handful of partners would be fitted at a huge zoom; keep a calm scale
+    // and keep the symbol in the middle, where the distance rings are drawn.
+    const root = cy.nodes("[?isRoot]").first();
+    cy.zoom(Math.min(cy.zoom(), 1.15));
+    cy.center(root);
+    // The distance rings behind the graph follow its zoom and pan.
+    const stage = containerRef.current.parentElement;
+    const syncRings = () => {
+      const p = root.renderedPosition();
+      stage?.style.setProperty("--z", String(cy.zoom()));
+      stage?.style.setProperty("--cx", `${p.x}px`);
+      stage?.style.setProperty("--cy", `${p.y}px`);
+    };
+    syncRings();
+    cy.on("viewport", syncRings);
     // Partners fly out from the symbol to their places (skipped with reduced motion).
     const still =
       typeof window.matchMedia === "function" &&
@@ -211,7 +230,19 @@ export function CochangeGraphPanel({
         onOpenSymbol?.(Number(id.slice(4)));
     });
     cyRef.current = cy;
+    // Panels can be resized without the window changing; keep the symbol
+    // centred in whatever room the graph has.
+    /** @type {ResizeObserver|null} */
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined" && containerRef.current) {
+      ro = new ResizeObserver(() => {
+        cy.resize();
+        cy.center(root);
+      });
+      ro.observe(containerRef.current);
+    }
     return () => {
+      ro?.disconnect();
       cy.destroy();
       cyRef.current = null;
     };
@@ -245,7 +276,12 @@ export function CochangeGraphPanel({
     partners.length === 0
       ? h(
           "div",
-          { className: "cochange-none" },
+          { className: "empty-state cochange-none" },
+          h(
+            "span",
+            { className: "empty-icon" },
+            h(Icon, { name: "graph", size: 22 }),
+          ),
           h("h3", null, "Changes alone"),
           h(
             "p",
@@ -268,8 +304,13 @@ export function CochangeGraphPanel({
             h(
               "div",
               { className: "cochange-key" },
-              h("span", null, "closer = changes together more often"),
-              h("span", null, "larger = more shared commits"),
+              h(
+                "span",
+                null,
+                h("b", null, "Closer"),
+                " changes together more often",
+              ),
+              h("span", null, h("b", null, "Larger"), " more shared commits"),
             ),
             graphData && graphData.hasMore && nodeCap < MAX_GRAPH_NODE_CAP
               ? h(

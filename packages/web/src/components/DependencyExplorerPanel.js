@@ -2,6 +2,7 @@
 
 import React from "react";
 import { formatDate, shortOid, splitPath } from "../format.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -103,15 +104,26 @@ export function DependencyExplorerPanel({
       { className: "imports-head" },
       h(
         "span",
-        null,
+        { className: "pill imports-asof" },
+        h(Icon, { name: "commit", size: 13 }),
         commit
-          ? `As of ${shortOid(commit.oid)} · ${formatDate(commit.authoredAt)}`
+          ? h(
+              React.Fragment,
+              null,
+              "As of ",
+              h(
+                "span",
+                { className: "mono" },
+                shortOid(commit.oid).slice(0, 7),
+              ),
+              ` · ${formatDate(commit.authoredAt)}`,
+            )
           : "At the indexed HEAD",
       ),
       h(
         "span",
         { className: "muted" },
-        "Select a layer in History to travel in time",
+        "Select a version in History to travel in time",
       ),
       partial
         ? h(
@@ -164,7 +176,12 @@ export function DependencyExplorerPanel({
       h(
         "div",
         { className: "imp-center", style: { marginTop: `${mid - 28}px` } },
-        h("span", { className: "imp-center-base" }, base),
+        h(
+          "span",
+          { className: "imp-center-base" },
+          h(Icon, { name: "file", size: 14 }),
+          base,
+        ),
         h("span", { className: "imp-center-dir mono" }, dir || "./"),
       ),
       h(

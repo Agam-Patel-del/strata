@@ -1,13 +1,15 @@
 // @ts-check
 
 import React from "react";
+import { modKeyLabel } from "../format.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
 /** @type {Array<[string[], string]>} */
 const SHORTCUTS = [
   [["Ctrl", "K"], "Find a function, class or file"],
-  [["↑", "↓"], "Previous / next layer (also j and k)"],
+  [["↑", "↓"], "Previous / next version (also j and k)"],
   [["p"], "Replay the symbol's history, or pause"],
   [["["], "Show or hide the files"],
   [["]"], "Show or hide the suspects"],
@@ -34,7 +36,22 @@ export function ShortcutSheet({ onClose }) {
     h(
       "div",
       { className: "sheet" },
-      h("h2", null, "Keys"),
+      h(
+        "header",
+        { className: "sheet-head" },
+        h(Icon, { name: "keyboard", size: 18 }),
+        h("h2", null, "Keyboard shortcuts"),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "icon-btn",
+            onClick: onClose,
+            "aria-label": "Close",
+          },
+          h(Icon, { name: "x" }),
+        ),
+      ),
       h(
         "dl",
         null,
@@ -45,13 +62,14 @@ export function ShortcutSheet({ onClose }) {
             h(
               "dt",
               null,
-              keys.map((k) => h("kbd", { key: k }, k)),
+              keys.map((k) =>
+                h("kbd", { key: k }, k === "Ctrl" ? modKeyLabel() : k),
+              ),
             ),
             h("dd", null, what),
           ),
         ),
       ),
-      h("p", { className: "sheet-foot" }, "Cmd replaces Ctrl on macOS."),
     ),
   );
 }

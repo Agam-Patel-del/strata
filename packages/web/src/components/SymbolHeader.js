@@ -2,6 +2,8 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { formatAge, formatDate, leafName } from "../format.js";
+import { KIND_GLYPH } from "./FileRail.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -55,12 +57,27 @@ export function SymbolHeader({
     return () => io.disconnect();
   }, [symbol.symbolId]);
 
-  /** @type {Array<[SymbolView, string, string|null]>} */
+  /** @type {Array<[SymbolView, string, string, string|null]>} */
   const tabs = [
-    ["history", "History", String(totalVersions)],
-    ["source", "Source", null],
-    ["cochange", "Co-change", partnerCount > 0 ? String(partnerCount) : null],
-    ["imports", "Imports", null],
+    ["history", "History", "history", String(totalVersions)],
+    ["source", "Source", "code", null],
+    [
+      "cochange",
+      "Co-change",
+      "graph",
+      partnerCount > 0 ? String(partnerCount) : null,
+    ],
+    ["imports", "Imports", "imports", null],
+  ];
+
+  /** @type {Array<[string, string, string|undefined]>} */
+  const vitals = [
+    ["Born", first ? formatDate(first.authored_at) : "–", undefined],
+    ["Last change", last ? formatAge(last.authored_at) : "–", undefined],
+    ["Versions", String(totalVersions), undefined],
+    ["Behavior changes", String(behavior), undefined],
+    ["Authors", String(authors), undefined],
+    ["Suspects", String(suspectCount), suspectCount > 0 ? "is-hot" : undefined],
   ];
 
   return h(
@@ -80,19 +97,37 @@ export function SymbolHeader({
             onClick: onBack,
             title: "Repository overview",
           },
-          "← overview",
+          h(Icon, { name: "arrowLeft", size: 14 }),
+          "Overview",
         ),
-        h("span", { className: "crumb-sep" }, "/"),
+        h(Icon, { name: "chevronRight", size: 12, className: "crumb-sep" }),
         h(
           "span",
-          { className: "mono crumb-path" },
-          `${symbol.path}:${symbol.startLine}–${symbol.endLine}`,
+          { className: "mono crumb-path", title: symbol.path },
+          symbol.path,
+          h(
+            "span",
+            { className: "crumb-lines" },
+            `:${symbol.startLine}–${symbol.endLine}`,
+          ),
         ),
       ),
       h(
         "div",
         { className: "sym-title" },
-        h("span", { className: `sym-kind kind-${symbol.kind}` }, symbol.kind),
+        h(
+          "span",
+          { className: `sym-kind kind-${symbol.kind}` },
+          h(
+            "span",
+            {
+              className: `kind-glyph kind-${symbol.kind}`,
+              "aria-hidden": "true",
+            },
+            KIND_GLYPH[symbol.kind] ?? "·",
+          ),
+          symbol.kind,
+        ),
         h(
           "h1",
           { className: "sym-name", title: symbol.qualifiedName, ref: titleRef },
@@ -103,44 +138,12 @@ export function SymbolHeader({
       h(
         "dl",
         { className: "sym-vitals" },
-        h(
-          "div",
-          null,
-          h("dt", null, "born"),
-          h("dd", null, first ? formatDate(first.authored_at) : "–"),
-        ),
-        h(
-          "div",
-          null,
-          h("dt", null, "last change"),
-          h("dd", null, last ? formatAge(last.authored_at) : "–"),
-        ),
-        h(
-          "div",
-          null,
-          h("dt", null, "versions"),
-          h("dd", null, String(totalVersions)),
-        ),
-        h(
-          "div",
-          null,
-          h("dt", null, "behavior changes"),
-          h("dd", null, String(behavior)),
-        ),
-        h(
-          "div",
-          null,
-          h("dt", null, "authors"),
-          h("dd", null, String(authors)),
-        ),
-        h(
-          "div",
-          null,
-          h("dt", null, "suspects"),
+        vitals.map(([label, value, cls]) =>
           h(
-            "dd",
-            { className: suspectCount > 0 ? "is-hot" : undefined },
-            String(suspectCount),
+            "div",
+            { key: label, className: cls },
+            h("dt", null, label),
+            h("dd", null, value),
           ),
         ),
       ),
@@ -156,15 +159,15 @@ export function SymbolHeader({
         },
         h(
           "span",
-          { className: `sym-bar-kind kind-${symbol.kind}` },
-          symbol.kind,
+          { className: `kind-glyph kind-${symbol.kind}` },
+          KIND_GLYPH[symbol.kind] ?? "·",
         ),
         leaf,
       ),
       h(
         "nav",
         { className: "sym-tabs", role: "tablist", "aria-label": "Views" },
-        tabs.map(([id, label, n]) =>
+        tabs.map(([id, label, icon, n]) =>
           h(
             "button",
             {
@@ -175,6 +178,7 @@ export function SymbolHeader({
               "aria-selected": view === id ? "true" : "false",
               onClick: () => onView(id),
             },
+            h(Icon, { name: icon, size: 15 }),
             label,
             n ? h("span", { className: "sym-tab-n mono" }, n) : null,
           ),

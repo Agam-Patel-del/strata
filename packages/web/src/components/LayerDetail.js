@@ -1,8 +1,9 @@
 // @ts-check
 
-import React from "react";
+import React, { useState } from "react";
 import { classInfo } from "../classes.js";
 import { formatAge, formatDate, shortOid } from "../format.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -17,6 +18,7 @@ const h = React.createElement;
  * }} props
  */
 export function LayerDetail({ version, edges, suspectRank = null, onCopy }) {
+  const [copied, setCopied] = useState(false);
   if (!version) {
     return h(
       "section",
@@ -31,6 +33,8 @@ export function LayerDetail({ version, edges, suspectRank = null, onCopy }) {
   const body = nl === -1 ? "" : message.slice(nl + 1).trim();
   const incoming = edges.filter((e) => e.to_version === version.id);
 
+  const size = version.end_line - version.start_line + 1;
+
   return h(
     "section",
     { className: "layer-detail", "aria-label": "Selected version" },
@@ -39,30 +43,50 @@ export function LayerDetail({ version, edges, suspectRank = null, onCopy }) {
       { className: "ld-top" },
       h(
         "span",
-        { className: `ld-class cls-${info.id}`, title: info.meaning },
+        { className: `pill ld-class cls-${info.id}`, title: info.meaning },
         h("span", { className: "chip-swatch", "aria-hidden": "true" }),
         info.label,
       ),
       suspectRank
-        ? h("span", { className: "ld-suspect" }, `Suspect #${suspectRank}`)
+        ? h(
+            "span",
+            { className: "pill ld-suspect" },
+            h(Icon, { name: "target", size: 12 }),
+            `Suspect #${suspectRank}`,
+          )
         : null,
+      h("span", { className: "ld-spacer" }),
+      h(
+        "span",
+        { className: "ld-when", title: formatDate(version.authored_at) },
+        h(Icon, { name: "calendar", size: 13 }),
+        `${formatDate(version.authored_at)}`,
+        h(
+          "span",
+          { className: "ld-age" },
+          ` · ${formatAge(version.authored_at)}`,
+        ),
+      ),
       h(
         "button",
         {
           type: "button",
-          className: "ld-oid mono",
+          className: `ld-oid mono${copied ? " is-copied" : ""}`,
           title: "Copy full commit hash",
           onClick: () => {
             void navigator.clipboard?.writeText(version.commit_oid);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1400);
             onCopy?.(version.commit_oid);
           },
         },
+        h(Icon, { name: "commit", size: 13 }),
         shortOid(version.commit_oid),
-      ),
-      h(
-        "span",
-        { className: "ld-when" },
-        `${formatDate(version.authored_at)} · ${formatAge(version.authored_at)}`,
+        h(Icon, {
+          name: copied ? "check" : "copy",
+          size: 12,
+          className: "ld-copy",
+        }),
       ),
     ),
     h("h3", { className: "ld-subject" }, subject || "(no message)"),
@@ -76,22 +100,30 @@ export function LayerDetail({ version, edges, suspectRank = null, onCopy }) {
     h(
       "div",
       { className: "ld-meta" },
-      h("span", null, version.author_name ?? "unknown author"),
+      h(
+        "span",
+        null,
+        h(Icon, { name: "user", size: 13 }),
+        version.author_name ?? "unknown author",
+      ),
       h(
         "span",
         { className: "mono" },
+        h(Icon, { name: "file", size: 13 }),
         `${version.path}:${version.start_line}–${version.end_line}`,
       ),
       h(
         "span",
         { className: "mono" },
-        `${version.end_line - version.start_line + 1} lines`,
+        h(Icon, { name: "lines", size: 13 }),
+        `${size} ${size === 1 ? "line" : "lines"}`,
       ),
     ),
     incoming.length > 0
       ? h(
           "div",
           { className: "ld-lineage" },
+          h("span", { className: "ld-lineage-label" }, "Lineage"),
           incoming.map((e, i) =>
             h(
               "div",
@@ -99,8 +131,18 @@ export function LayerDetail({ version, edges, suspectRank = null, onCopy }) {
               h("span", { className: `ld-edge-type tag-${e.type}` }, e.type),
               h(
                 "span",
-                { className: "ld-edge-score mono", title: "Match score" },
-                e.score.toFixed(2),
+                { className: "ld-edge-score", title: "Match score" },
+                h(
+                  "span",
+                  { className: "ld-score-track", "aria-hidden": "true" },
+                  h("span", {
+                    className: "ld-score-fill",
+                    style: {
+                      width: `${Math.max(0, Math.min(1, e.score)) * 100}%`,
+                    },
+                  }),
+                ),
+                h("span", { className: "mono" }, e.score.toFixed(2)),
               ),
               h("span", { className: "ld-edge-reason" }, e.reason),
             ),
@@ -110,6 +152,7 @@ export function LayerDetail({ version, edges, suspectRank = null, onCopy }) {
         ? h(
             "div",
             { className: "ld-lineage" },
+            h("span", { className: "ld-lineage-label" }, "Lineage"),
             h(
               "div",
               { className: "ld-edge" },

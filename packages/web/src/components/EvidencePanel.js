@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { EVIDENCE_LABELS, classInfo } from "../classes.js";
 import { formatDate, shortOid, subjectOf } from "../format.js";
+import { Icon } from "./Icon.js";
 import { CollapseButton } from "./PanelStrip.js";
 
 const h = React.createElement;
@@ -45,8 +46,14 @@ export function EvidencePanel({
       h(
         "header",
         { className: "side-head" },
-        h("h2", null, "Suspects"),
-        h("span", { className: "side-count mono" }, String(suspects.length)),
+        h("h2", { className: "panel-title" }, "Suspects"),
+        h(
+          "span",
+          {
+            className: `panel-count mono${suspects.length > 0 ? " is-hot" : ""}`,
+          },
+          String(suspects.length),
+        ),
         onCollapse
           ? h(CollapseButton, {
               side: "right",
@@ -59,16 +66,26 @@ export function EvidencePanel({
       h(
         "p",
         { className: "side-honesty" },
-        "Ranked by evidence. Not proof of cause.",
-        h("span", null, " Confirm with "),
-        h("code", null, "strata bisect"),
-        ".",
+        h(Icon, { name: "info", size: 14 }),
+        h(
+          "span",
+          null,
+          "Ranked by evidence. Not proof of cause.",
+          h("span", null, " Confirm with "),
+          h("code", null, "strata bisect"),
+          ".",
+        ),
       ),
       suspects.length === 0
         ? h(
-            "p",
+            "div",
             { className: "side-empty" },
-            "No suspects: no change to this symbol carries regression evidence.",
+            h(Icon, { name: "shield", size: 20 }),
+            h(
+              "p",
+              null,
+              "No suspects: no change to this symbol carries regression evidence.",
+            ),
           )
         : h(
             "ol",
@@ -80,7 +97,7 @@ export function EvidencePanel({
                 "li",
                 {
                   key: s.commitOid,
-                  className: `suspect${s.commitOid === selectedOid ? " is-selected" : ""}${open ? " is-open" : ""}`,
+                  className: `suspect${s.commitOid === selectedOid ? " is-selected" : ""}${open ? " is-open" : ""}${s.rank === 1 ? " is-top" : ""}`,
                   style: { "--i": String(Math.min(idx, 12)) },
                 },
                 h(
@@ -89,9 +106,9 @@ export function EvidencePanel({
                     type: "button",
                     className: "suspect-main",
                     onClick: () => onSelectCommit?.(s.commitOid),
-                    title: "Show this layer",
+                    title: "Show this version in the timeline",
                   },
-                  h("span", { className: "suspect-rank" }, String(s.rank)),
+                  h("span", { className: "suspect-rank mono" }, String(s.rank)),
                   h(
                     "span",
                     { className: "suspect-body" },
@@ -102,20 +119,43 @@ export function EvidencePanel({
                     ),
                     h(
                       "span",
-                      { className: "suspect-meta mono" },
+                      { className: "suspect-meta" },
                       h(
                         "span",
                         { className: `suspect-cls cls-${info.id}` },
-                        info.label.toLowerCase(),
+                        h("span", {
+                          className: "chip-swatch",
+                          "aria-hidden": "true",
+                        }),
+                        info.label,
                       ),
-                      ` ${shortOid(s.commitOid)} · ${formatDate(s.authoredAt)} · ${s.authorName ?? ""}`,
+                      h(
+                        "span",
+                        { className: "mono" },
+                        shortOid(s.commitOid).slice(0, 7),
+                      ),
+                      h("span", null, formatDate(s.authoredAt)),
+                      s.authorName
+                        ? h(
+                            "span",
+                            { className: "suspect-author" },
+                            s.authorName,
+                          )
+                        : null,
                     ),
+                  ),
+                ),
+                h(
+                  "div",
+                  { className: "suspect-score-row" },
+                  h(
+                    "span",
+                    { className: "evtrack", "aria-hidden": "true" },
                     h(
                       "span",
                       {
                         className: "evbar",
                         style: { width: `${(s.score / maxScore) * 100}%` },
-                        "aria-hidden": "true",
                       },
                       s.evidence.map((e, i) =>
                         h("span", {
@@ -128,7 +168,7 @@ export function EvidencePanel({
                   ),
                   h(
                     "span",
-                    { className: "suspect-score mono" },
+                    { className: "suspect-score mono", title: "Suspect score" },
                     s.score.toFixed(2),
                   ),
                 ),
@@ -140,6 +180,11 @@ export function EvidencePanel({
                     "aria-expanded": open ? "true" : "false",
                     onClick: () => setExpanded(open ? null : s.commitOid),
                   },
+                  h(Icon, {
+                    name: "chevronRight",
+                    size: 12,
+                    className: "suspect-why-chev",
+                  }),
                   open
                     ? "Hide evidence"
                     : `Why? · ${s.evidence.length} signals`,
@@ -193,10 +238,10 @@ export function EvidencePanel({
           h(
             "header",
             { className: "side-head" },
-            h("h2", null, "Structural events"),
+            h("h2", { className: "panel-title" }, "Structural events"),
             h(
               "span",
-              { className: "side-count mono" },
+              { className: "panel-count mono" },
               String(refactors.length),
             ),
           ),
@@ -216,6 +261,11 @@ export function EvidencePanel({
                   },
                   h(
                     "span",
+                    { className: "refactor-subject" },
+                    subjectOf(r.message) || shortOid(r.commitOid),
+                  ),
+                  h(
+                    "span",
                     { className: "refactor-types" },
                     r.edgeTypes.map((t) =>
                       h("span", { key: t, className: `layer-tag tag-${t}` }, t),
@@ -223,13 +273,13 @@ export function EvidencePanel({
                   ),
                   h(
                     "span",
-                    { className: "refactor-subject" },
-                    subjectOf(r.message) || shortOid(r.commitOid),
-                  ),
-                  h(
-                    "span",
-                    { className: "refactor-meta mono" },
-                    `${shortOid(r.commitOid)} · ${formatDate(r.authoredAt)} · ${r.symbolsTouched} symbols in ${r.filesTouched} files`,
+                    { className: "refactor-meta" },
+                    h(
+                      "span",
+                      { className: "mono" },
+                      shortOid(r.commitOid).slice(0, 7),
+                    ),
+                    ` · ${formatDate(r.authoredAt)} · ${r.symbolsTouched} symbols in ${r.filesTouched} files`,
                   ),
                 ),
               ),

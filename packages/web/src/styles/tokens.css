@@ -1,115 +1,167 @@
-/* Strata design tokens. Two themes: Basalt (dark) and Limestone (light). */
+/* Strata design tokens. Two designed themes: Graphite (dark) and Paper (light).
+   Text tokens meet WCAG AA on every surface they are used on: --ink, --ink-2
+   and --ink-3 are text; --ink-4 is for decoration (rules, disabled glyphs). */
 
 :root {
-  --font-display: "Newsreader Variable", "Newsreader", Georgia, serif;
-  --font-ui: "IBM Plex Sans", system-ui, sans-serif;
+  --font-ui:
+    "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: var(--font-ui);
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
-  --radius-s: 3px;
-  --radius-m: 6px;
-  --radius-l: 10px;
+  --radius-xs: 4px;
+  --radius-s: 6px;
+  --radius-m: 8px;
+  --radius-l: 12px;
+  --radius-xl: 16px;
 
-  --rail-w: 276px;
-  --side-w: 372px;
-  --strip-w: 40px;
+  --rail-w: 272px;
+  --side-w: 360px;
+  --strip-w: 44px;
   --bar-h: 52px;
 
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #12110f;
-  --bg-raised: #1a1916;
-  --bg-hover: #22201c;
-  --bg-sunken: #0b0a09;
-  --bg-code: #0e0d0b;
-  --line: #2a2723;
-  --line-strong: #3d3a34;
-  --ink: #ede7dc;
-  --ink-2: #b7afa2;
-  --ink-3: #807a6f;
-  --ink-4: #57524a;
+  --bg: #0e0f11;
+  --bg-panel: #121316;
+  --bg-raised: #17181c;
+  --bg-overlay: #1b1c21;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.08);
+  --bg-sunken: #0a0b0c;
+  --bg-code: #0b0c0e;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --line-hard: rgba(255, 255, 255, 0.2);
+  --ink: #ededf0;
+  --ink-2: #b3b4bc;
+  --ink-3: #8b8c96;
+  --ink-4: #55565f;
 
-  --accent: #ff5b2e;
-  --accent-soft: rgba(255, 91, 46, 0.14);
-  --accent-ink: #1b0a04;
-  --focus: #ffb36b;
-  --danger: #ff4a3d;
-  --ok: #8fbf6a;
+  --accent: #ff6a3d;
+  --accent-hover: #ff8259;
+  --accent-text: #ff8a62;
+  --accent-soft: rgba(255, 106, 61, 0.12);
+  --accent-line: rgba(255, 106, 61, 0.42);
+  --accent-ink: #170802;
+  --focus: #ff9d78;
+  --danger: #ff5c57;
+  --danger-text: #ff7b76;
+  --danger-soft: rgba(255, 92, 87, 0.13);
+  --ok: #4fd18b;
+  --ok-soft: rgba(79, 209, 139, 0.13);
+  --warn: #f6b94c;
+  --warn-soft: rgba(246, 185, 76, 0.13);
 
-  --cls-behavior: #e5a53c;
-  --cls-signature: #e27b4f;
-  --cls-add: #8fbf6a;
-  --cls-refactor: #7f9fd9;
-  --cls-rename: #b597d8;
-  --cls-move: #5fbab2;
-  --cls-format: #5d5850;
-  --cls-delete: #d2553f;
-  --cls-unknown: #46423c;
+  --cls-behavior: #f6b94c;
+  --cls-signature: #ff8f5a;
+  --cls-add: #4fd18b;
+  --cls-refactor: #7ea6ff;
+  --cls-rename: #c39bff;
+  --cls-move: #45cfc2;
+  --cls-format: #7c7f8a;
+  --cls-delete: #ff6b6b;
+  --cls-unknown: #4a4d56;
 
-  --diff-add-bg: rgba(143, 191, 106, 0.11);
-  --diff-add-ink: #b6dc97;
-  --diff-del-bg: rgba(210, 85, 63, 0.13);
-  --diff-del-ink: #f0a092;
+  --kind-function: #f6b94c;
+  --kind-method: #45cfc2;
+  --kind-class: #7ea6ff;
+  --kind-other: #c39bff;
 
-  --tok-keyword: #ff8a5c;
-  --tok-string: #c9d97e;
-  --tok-number: #e5a53c;
-  --tok-comment: #6d675e;
-  --tok-fn: #8fc4ff;
-  --tok-punct: #8e877c;
+  --diff-add-bg: rgba(79, 209, 139, 0.085);
+  --diff-add-gutter: rgba(79, 209, 139, 0.12);
+  --diff-add-ink: #7ee2a8;
+  --diff-del-bg: rgba(255, 92, 87, 0.08);
+  --diff-del-gutter: rgba(255, 92, 87, 0.12);
+  --diff-del-ink: #ff9a95;
 
-  --shadow-pop: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--line-strong);
-  --grain-opacity: 0.05;
+  --tok-keyword: #ff7b72;
+  --tok-string: #a5d6ff;
+  --tok-number: #79c0ff;
+  --tok-comment: #6e7681;
+  --tok-fn: #d2a8ff;
+  --tok-punct: #8b949e;
+
+  --shadow-s: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-m: 0 8px 24px -8px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--line);
+  --shadow-pop:
+    0 28px 70px -14px rgba(0, 0, 0, 0.75), 0 0 0 1px var(--line-strong),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --scrim: rgba(5, 5, 7, 0.62);
+  --glow: 0 0 0 4px var(--accent-soft);
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f3efe7;
-  --bg-raised: #faf7f1;
-  --bg-hover: #ece6db;
-  --bg-sunken: #e8e1d4;
-  --bg-code: #fbf9f4;
-  --line: #ddd5c6;
-  --line-strong: #c7bdab;
-  --ink: #1d1a16;
-  --ink-2: #554e45;
-  --ink-3: #857d71;
-  --ink-4: #b0a796;
+  --bg: #fbfbfa;
+  --bg-panel: #f6f6f4;
+  --bg-raised: #ffffff;
+  --bg-overlay: #ffffff;
+  --bg-hover: rgba(24, 24, 18, 0.045);
+  --bg-active: rgba(24, 24, 18, 0.075);
+  --bg-sunken: #f1f1ee;
+  --bg-code: #ffffff;
+  --line: rgba(24, 24, 12, 0.085);
+  --line-strong: rgba(24, 24, 12, 0.15);
+  --line-hard: rgba(24, 24, 12, 0.24);
+  --ink: #17171a;
+  --ink-2: #4b4b53;
+  --ink-3: #6c6c75;
+  --ink-4: #a6a6ae;
 
-  --accent: #d63c14;
-  --accent-soft: rgba(214, 60, 20, 0.1);
-  --accent-ink: #fff6f1;
-  --focus: #b6460f;
-  --danger: #c6281c;
-  --ok: #4f7d2e;
+  --accent: #ea5a1c;
+  --accent-hover: #d44d12;
+  --accent-text: #c2410c;
+  --accent-soft: rgba(234, 90, 28, 0.09);
+  --accent-line: rgba(234, 90, 28, 0.4);
+  --accent-ink: #ffffff;
+  --focus: #c2410c;
+  --danger: #dc2626;
+  --danger-text: #c81e1e;
+  --danger-soft: rgba(220, 38, 38, 0.08);
+  --ok: #16a34a;
+  --ok-soft: rgba(22, 163, 74, 0.1);
+  --warn: #c27803;
+  --warn-soft: rgba(217, 119, 6, 0.1);
 
-  --cls-behavior: #c4831a;
-  --cls-signature: #c25a2f;
-  --cls-add: #5f8f3c;
-  --cls-refactor: #4d6fae;
-  --cls-rename: #8461ad;
-  --cls-move: #2e8a83;
-  --cls-format: #b3aa99;
-  --cls-delete: #b13b27;
-  --cls-unknown: #cfc6b6;
+  --cls-behavior: #d98a06;
+  --cls-signature: #ea6a1c;
+  --cls-add: #18a957;
+  --cls-refactor: #3366e6;
+  --cls-rename: #8b4fd8;
+  --cls-move: #0e9488;
+  --cls-format: #a1a1aa;
+  --cls-delete: #dc2f2f;
+  --cls-unknown: #d4d4d8;
 
-  --diff-add-bg: rgba(95, 143, 60, 0.12);
-  --diff-add-ink: #3d6a1f;
-  --diff-del-bg: rgba(177, 59, 39, 0.1);
-  --diff-del-ink: #9b2e1c;
+  --kind-function: #c27803;
+  --kind-method: #0e8a7f;
+  --kind-class: #2f5fd6;
+  --kind-other: #8b4fd8;
 
-  --tok-keyword: #b8400f;
-  --tok-string: #5c7a12;
-  --tok-number: #a8650b;
-  --tok-comment: #a39a89;
-  --tok-fn: #2b5ea8;
-  --tok-punct: #7d7468;
+  --diff-add-bg: rgba(24, 169, 87, 0.08);
+  --diff-add-gutter: rgba(24, 169, 87, 0.12);
+  --diff-add-ink: #137a3f;
+  --diff-del-bg: rgba(220, 47, 47, 0.07);
+  --diff-del-gutter: rgba(220, 47, 47, 0.11);
+  --diff-del-ink: #b42020;
 
+  --tok-keyword: #cf222e;
+  --tok-string: #0a3069;
+  --tok-number: #0550ae;
+  --tok-comment: #6e7781;
+  --tok-fn: #8250df;
+  --tok-punct: #57606a;
+
+  --shadow-s: 0 1px 2px rgba(20, 20, 10, 0.06);
+  --shadow-m: 0 6px 20px -8px rgba(20, 20, 10, 0.14), 0 0 0 1px var(--line);
   --shadow-pop:
-    0 18px 50px rgba(60, 45, 20, 0.18), 0 0 0 1px var(--line-strong);
-  --grain-opacity: 0.035;
+    0 28px 60px -14px rgba(20, 20, 10, 0.24), 0 0 0 1px var(--line-strong);
+  --scrim: rgba(250, 250, 248, 0.6);
+  --glow: 0 0 0 4px var(--accent-soft);
 }

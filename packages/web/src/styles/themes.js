@@ -31,6 +31,14 @@ export function writeStoredTheme(choice) {
 }
 
 /**
+ * The theme the operating system asks for.
+ * @returns {'light'|'dark'}
+ */
+export function systemTheme() {
+  return resolveTheme("system");
+}
+
+/**
  * Resolve `system` to `light` or `dark` using `prefers-color-scheme`.
  * @param {ThemeChoice} choice
  * @returns {'light'|'dark'}

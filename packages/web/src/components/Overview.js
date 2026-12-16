@@ -8,10 +8,13 @@ import {
   formatInt,
   formatYearMonth,
   leafName,
+  modKeyLabel,
   splitPath,
   subjectOf,
 } from "../format.js";
 import { CountUp } from "./CountUp.js";
+import { KIND_GLYPH } from "./FileRail.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -32,97 +35,105 @@ const STACK = [
   "unclassified",
 ];
 
+const MONTH_SHORT = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+
 /**
- * Monthly symbol changes as stacked columns: the repository's sediment record.
+ * Monthly symbol changes as stacked columns: the repository's activity, by kind.
  * @param {{ months: OverviewData["months"] }} props
  */
 function SedimentChart({ months }) {
   const [hover, setHover] = useState(/** @type {number|null} */ (null));
-  const W = 1000;
-  const H = 180;
   const totals = months.map((m) =>
     Object.values(m.changes).reduce((a, b) => a + b, 0),
   );
   const max = Math.max(1, ...totals);
-  const colW = months.length > 0 ? W / months.length : W;
   // Square root keeps quiet months visible next to a mass refactor.
   const scale = (/** @type {number} */ n) =>
-    (Math.sqrt(n) / Math.sqrt(max)) * (H - 6);
-  const years = months
-    .map((m, i) => ({
-      i,
-      year: m.month.slice(0, 4),
-      first: i === 0 || months[i - 1].month.slice(0, 4) !== m.month.slice(0, 4),
-    }))
-    .filter((y) => y.first);
-  const yearStep = Math.max(1, Math.ceil(years.length / 12));
+    n === 0 ? 0 : Math.max(2, (Math.sqrt(n) / Math.sqrt(max)) * 100);
+  const dense = months.length > 18;
+  const labelEvery = dense ? Math.max(1, Math.ceil(months.length / 14)) : 1;
   const hovered = hover === null ? null : months[hover];
+  const present = new Set(
+    months.flatMap((m) => Object.keys(m.changes).filter((k) => m.changes[k])),
+  );
 
   return h(
     "figure",
     { className: "sediment" },
     h(
       "div",
-      { className: "sediment-frame", onMouseLeave: () => setHover(null) },
+      {
+        className: `sediment-plot${dense ? " is-dense" : ""}`,
+        role: "img",
+        "aria-label": `Symbol changes per month over ${months.length} months`,
+        onMouseLeave: () => setHover(null),
+      },
       h(
-        "svg",
-        {
-          viewBox: `0 0 ${W} ${H}`,
-          preserveAspectRatio: "none",
-          className: "sediment-svg",
-          role: "img",
-          "aria-label": `Symbol changes per month over ${months.length} months`,
-        },
-        months.map((m, i) => {
-          let y = H;
-          const total = totals[i];
-          const colH = scale(total);
-          return h(
-            "g",
-            { key: m.month, className: hover === i ? "is-hover" : undefined },
+        "div",
+        { className: "sediment-grid", "aria-hidden": "true" },
+        h("span", null),
+        h("span", null),
+        h("span", null),
+      ),
+      months.map((m, i) => {
+        const total = totals[i];
+        return h(
+          "div",
+          {
+            key: m.month,
+            className: `sed-col${hover === i ? " is-hover" : ""}`,
+            onMouseEnter: () => setHover(i),
+          },
+          h(
+            "div",
+            {
+              className: "sed-bar",
+              style: {
+                height: `${scale(total)}%`,
+                // Columns settle left to right, oldest month first.
+                animationDelay: `${Math.round((i / Math.max(1, months.length)) * 600)}ms`,
+              },
+            },
             STACK.map((cls) => {
               const n = m.changes[cls] ?? 0;
               if (n === 0 || total === 0) return null;
-              const segH = (n / total) * colH;
-              y -= segH;
-              return h("rect", {
+              return h("span", {
                 key: cls,
-                x: i * colW,
-                y,
-                width: Math.max(colW - (colW > 4 ? 0.6 : 0), 0.5),
-                height: segH,
                 className: `sed cls-${cls}`,
-                // Columns settle left to right, oldest month first.
-                style: {
-                  animationDelay: `${Math.round((i / Math.max(1, months.length)) * 700)}ms`,
-                },
+                style: { flexGrow: n },
               });
             }),
-            h("rect", {
-              x: i * colW,
-              y: 0,
-              width: colW,
-              height: H,
-              fill: "transparent",
-              onMouseEnter: () => setHover(i),
-            }),
-          );
-        }),
-      ),
+          ),
+        );
+      }),
       hovered
         ? h(
             "div",
             {
               className: "sediment-tip",
               style: {
-                left: `${Math.min(86, Math.max(2, ((hover ?? 0) / Math.max(1, months.length)) * 100))}%`,
+                left: `${((hover ?? 0) + 0.5) * (100 / Math.max(1, months.length))}%`,
+                bottom: `${scale(totals[hover ?? 0])}%`,
               },
             },
             h("strong", null, formatYearMonth(hovered.month)),
             h(
               "span",
-              { className: "mono" },
-              `${hovered.commits} commits · ${totals[hover ?? 0]} symbol changes`,
+              { className: "sediment-tip-sub" },
+              `${formatInt(totals[hover ?? 0])} symbol changes · ${formatInt(hovered.commits)} commits`,
             ),
             h(
               "span",
@@ -135,7 +146,12 @@ function SedimentChart({ months }) {
                     className: "chip-swatch",
                     "aria-hidden": "true",
                   }),
-                  `${classInfo(c === "unclassified" ? null : c).label} ${hovered.changes[c]}`,
+                  h(
+                    "span",
+                    null,
+                    classInfo(c === "unclassified" ? null : c).label,
+                  ),
+                  h("span", { className: "mono" }, String(hovered.changes[c])),
                 ),
               ),
             ),
@@ -145,37 +161,42 @@ function SedimentChart({ months }) {
     h(
       "div",
       { className: "sediment-axis mono", "aria-hidden": "true" },
-      years
-        .filter((_, k) => k % yearStep === 0)
-        .map((y) =>
-          h(
-            "span",
-            {
-              key: y.year,
-              style: { left: `${(y.i / Math.max(1, months.length)) * 100}%` },
-            },
-            y.year,
-          ),
-        ),
+      months.map((m, i) => {
+        const [y, mo] = m.month.split("-");
+        const monthIdx = Number(mo) - 1;
+        const show = i % labelEvery === 0;
+        const yearMark = i === 0 || monthIdx === 0;
+        return h(
+          "span",
+          { key: m.month, className: hover === i ? "is-hover" : undefined },
+          show ? (dense && !yearMark ? "" : (MONTH_SHORT[monthIdx] ?? mo)) : "",
+          show && yearMark ? h("em", null, y) : null,
+        );
+      }),
     ),
     h(
       "figcaption",
       { className: "sediment-legend" },
-      CHANGE_CLASSES.filter((c) => c.id !== "delete").map((c) =>
-        h(
-          "span",
-          { key: c.id, className: `legend-item cls-${c.id}`, title: c.meaning },
-          h("span", { className: "chip-swatch", "aria-hidden": "true" }),
-          c.label,
-        ),
+      CHANGE_CLASSES.filter((c) => c.id !== "delete" && present.has(c.id)).map(
+        (c) =>
+          h(
+            "span",
+            {
+              key: c.id,
+              className: `legend-item cls-${c.id}`,
+              title: c.meaning,
+            },
+            h("span", { className: "chip-swatch", "aria-hidden": "true" }),
+            c.label,
+          ),
       ),
     ),
   );
 }
 
 /**
- * A repository at a glance: totals, the sediment record of changes, the most
- * reworked symbols and the latest changes. Clicking a symbol opens it.
+ * A repository at a glance: totals, monthly activity, the most reworked
+ * symbols and the latest changes. Clicking a symbol opens it.
  * @param {{ repoName: string, repoPath?: string|null, data: OverviewData|null, error?: string|null, onOpenSymbol: (path: string, line: number) => void }} props
  */
 export function Overview({
@@ -188,9 +209,13 @@ export function Overview({
   const span = useMemo(() => {
     if (!data?.totals.firstAt || !data.totals.lastAt) return null;
     const years = (data.totals.lastAt - data.totals.firstAt) / (365.25 * 86400);
+    const month = (/** @type {number} */ ts) => {
+      const d = new Date(ts * 1000);
+      return `${MONTH_SHORT[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+    };
     return {
-      from: new Date(data.totals.firstAt * 1000).getUTCFullYear(),
-      to: new Date(data.totals.lastAt * 1000).getUTCFullYear(),
+      from: month(data.totals.firstAt),
+      to: month(data.totals.lastAt),
       years:
         years >= 1
           ? `${years.toFixed(1)} years`
@@ -206,66 +231,122 @@ export function Overview({
     ...(data?.topAuthors ?? []).map((a) => a.commits),
   );
 
+  /** @type {Array<[string, string, number|string, string|null]>} */
+  const stats = data
+    ? [
+        ["Commits", "commit", data.totals.commits, "indexed"],
+        [
+          "Live symbols",
+          "layers",
+          data.totals.liveSymbols,
+          `in ${formatInt(data.totals.files)} files`,
+        ],
+        ["Files", "file", data.totals.files, "with symbols"],
+        ["Authors", "users", data.totals.authors, "committed"],
+        [
+          "History",
+          "calendar",
+          span?.years ?? "–",
+          span ? `${span.from} → ${span.to}` : null,
+        ],
+      ]
+    : [];
+
   return h(
     "div",
     { className: "overview" },
     h(
       "header",
       { className: "ov-hero" },
-      h("span", { className: "eyebrow" }, "repository"),
+      h(
+        "span",
+        { className: "eyebrow" },
+        h(Icon, { name: "repo", size: 13 }),
+        "Repository",
+      ),
       h("h1", { className: "ov-name" }, repoName),
-      repoPath ? h("p", { className: "ov-path mono" }, repoPath) : null,
-      error ? h("p", { className: "ov-error" }, error) : null,
-      data
+      repoPath
         ? h(
-            "dl",
-            { className: "ov-stats" },
-            [
-              ["commits", data.totals.commits],
-              ["authors", data.totals.authors],
-              ["live symbols", data.totals.liveSymbols],
-              ["files", data.totals.files],
-              ["history", span ? `${span.from}–${span.to}` : "–"],
-            ].map(([label, value], i) =>
-              h(
-                "div",
-                {
-                  key: label,
-                  className: "ov-stat",
-                  style: { "--i": String(i) },
-                },
-                h("dt", null, label),
-                h(
-                  "dd",
-                  null,
-                  typeof value === "number"
-                    ? h(CountUp, { value, format: formatInt })
-                    : value,
-                ),
-              ),
-            ),
+            "p",
+            { className: "ov-path mono" },
+            h(Icon, { name: "folder", size: 13 }),
+            repoPath,
           )
-        : !error
-          ? h(
-              "div",
-              { className: "ov-stats is-loading", "aria-busy": "true" },
-              "Reading the record…",
-            )
-          : null,
+        : null,
+      error
+        ? h(
+            "p",
+            { className: "ov-error", role: "alert" },
+            h(Icon, { name: "alert", size: 14 }),
+            error,
+          )
+        : null,
       span && data
         ? h(
             "p",
             { className: "ov-lede" },
-            `${span.years} of history. Last commit ${formatAge(data.totals.lastAt)}. Pick a symbol from the files on the left, press `,
-            h("kbd", null, "Ctrl"),
-            " ",
+            `${span.years} of history, last commit ${formatAge(data.totals.lastAt)}. Open a file on the left, press `,
+            h("kbd", null, modKeyLabel()),
             h("kbd", null, "K"),
             " to search, or start with what changed most.",
           )
         : null,
     ),
+    data
+      ? h(
+          "dl",
+          { className: "ov-stats" },
+          stats.map(([label, icon, value, sub], i) =>
+            h(
+              "div",
+              {
+                key: label,
+                className: "ov-stat",
+                style: { "--i": String(i) },
+              },
+              h("dt", null, h(Icon, { name: icon, size: 14 }), label),
+              h(
+                "dd",
+                null,
+                typeof value === "number"
+                  ? h(CountUp, { value, format: formatInt })
+                  : value,
+              ),
+              sub ? h("dd", { className: "ov-stat-sub" }, sub) : null,
+            ),
+          ),
+        )
+      : !error
+        ? h(
+            "div",
+            { className: "ov-stats is-loading", "aria-busy": "true" },
+            [0, 1, 2, 3, 4].map((i) =>
+              h(
+                "div",
+                { key: i, className: "ov-stat" },
+                h("span", { className: "skeleton skeleton-s" }),
+                h("span", { className: "skeleton skeleton-l" }),
+              ),
+            ),
+            h("span", { className: "visually-hidden" }, "Reading the record…"),
+          )
+        : null,
     data && data.months.length > 0
-      ? h(SedimentChart, { months: data.months })
+      ? h(
+          "section",
+          { className: "ov-panel ov-activity" },
+          h(
+            "header",
+            { className: "ov-panel-head" },
+            h("h2", null, "Activity"),
+            h(
+              "p",
+              { className: "ov-sub" },
+              "Symbol changes per month, by kind of change",
+            ),
+          ),
+          h(SedimentChart, { months: data.months }),
+        )
       : null,
     data
       ? h(
@@ -273,12 +354,16 @@ export function Overview({
           { className: "ov-columns" },
           h(
             "section",
-            { className: "ov-block" },
-            h("h2", null, "Most reworked"),
+            { className: "ov-panel" },
             h(
-              "p",
-              { className: "ov-sub" },
-              "Live symbols with the most versions",
+              "header",
+              { className: "ov-panel-head" },
+              h("h2", null, "Most reworked"),
+              h(
+                "p",
+                { className: "ov-sub" },
+                "Live symbols with the most versions",
+              ),
             ),
             h(
               "ol",
@@ -303,6 +388,14 @@ export function Overview({
                     ),
                     h(
                       "span",
+                      {
+                        className: `kind-glyph kind-${s.kind}`,
+                        "aria-hidden": "true",
+                      },
+                      KIND_GLYPH[s.kind] ?? "·",
+                    ),
+                    h(
+                      "span",
                       { className: "hot-body" },
                       h(
                         "span",
@@ -319,95 +412,144 @@ export function Overview({
                     h(
                       "span",
                       { className: "hot-meter" },
-                      h("span", {
-                        className: "hot-bar",
-                        style: {
-                          width: `${(s.versions / maxHot) * 100}%`,
-                          "--i": String(i),
-                        },
-                      }),
                       h(
                         "span",
-                        { className: "hot-n mono" },
-                        `${s.versions} v · ${s.authors} ppl`,
+                        { className: "hot-n" },
+                        h("strong", { className: "mono" }, String(s.versions)),
+                        ` versions · ${s.authors} ${s.authors === 1 ? "author" : "authors"}`,
+                      ),
+                      h(
+                        "span",
+                        { className: "hot-track" },
+                        h("span", {
+                          className: "hot-bar",
+                          style: {
+                            width: `${(s.versions / maxHot) * 100}%`,
+                            "--i": String(i),
+                          },
+                        }),
                       ),
                     ),
+                    h(Icon, {
+                      name: "chevronRight",
+                      size: 14,
+                      className: "row-go",
+                    }),
                   ),
                 );
               }),
             ),
           ),
           h(
-            "section",
-            { className: "ov-block" },
-            h("h2", null, "Latest changes"),
-            h("p", { className: "ov-sub" }, "Newest changes to live symbols"),
+            "div",
+            { className: "ov-stack" },
             h(
-              "ul",
-              { className: "recent" },
-              data.recentChanges.map((c, i) => {
-                const info = classInfo(c.changeClass);
-                return h(
-                  "li",
-                  { key: `${c.symbolId}-${c.commitOid}-${i}` },
-                  h(
-                    "button",
-                    {
-                      type: "button",
-                      className: "recent-item",
-                      onClick: () => onOpenSymbol(c.path, c.startLine),
-                    },
-                    h(
-                      "span",
-                      {
-                        className: `recent-cls cls-${info.id}`,
-                        title: info.meaning,
-                      },
-                      h("span", { className: "chip-swatch" }),
-                    ),
-                    h(
-                      "span",
-                      { className: "recent-body" },
-                      h(
-                        "span",
-                        { className: "recent-name" },
-                        leafName(c.qualifiedName),
-                      ),
-                      h(
-                        "span",
-                        { className: "recent-msg" },
-                        subjectOf(c.message),
-                      ),
-                    ),
-                    h(
-                      "span",
-                      { className: "recent-age mono" },
-                      formatAge(c.authoredAt),
-                    ),
-                  ),
-                );
-              }),
-            ),
-            h("h2", { className: "ov-authors-title" }, "Most commits"),
-            h(
-              "ul",
-              { className: "authors" },
-              data.topAuthors.map((a, i) =>
+              "section",
+              { className: "ov-panel" },
+              h(
+                "header",
+                { className: "ov-panel-head" },
+                h("h2", null, "Latest changes"),
                 h(
-                  "li",
-                  { key: a.name },
-                  h("span", { className: "author-name" }, a.name),
-                  h("span", {
-                    className: "author-bar",
-                    style: {
-                      width: `${(a.commits / maxAuthor) * 100}%`,
-                      "--i": String(i),
-                    },
-                  }),
+                  "p",
+                  { className: "ov-sub" },
+                  "Newest changes to live symbols",
+                ),
+              ),
+              h(
+                "ul",
+                { className: "recent" },
+                data.recentChanges.map((c, i) => {
+                  const info = classInfo(c.changeClass);
+                  return h(
+                    "li",
+                    { key: `${c.symbolId}-${c.commitOid}-${i}` },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        className: "recent-item",
+                        onClick: () => onOpenSymbol(c.path, c.startLine),
+                      },
+                      h(
+                        "span",
+                        {
+                          className: `recent-cls cls-${info.id}`,
+                          title: info.meaning,
+                        },
+                        h("span", { className: "recent-dot" }),
+                      ),
+                      h(
+                        "span",
+                        { className: "recent-body" },
+                        h(
+                          "span",
+                          { className: "recent-top" },
+                          h(
+                            "span",
+                            { className: "recent-name" },
+                            leafName(c.qualifiedName),
+                          ),
+                          h(
+                            "span",
+                            { className: `recent-label cls-${info.id}` },
+                            info.label,
+                          ),
+                        ),
+                        h(
+                          "span",
+                          { className: "recent-msg" },
+                          subjectOf(c.message),
+                        ),
+                      ),
+                      h(
+                        "span",
+                        { className: "recent-age" },
+                        formatAge(c.authoredAt),
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ),
+            h(
+              "section",
+              { className: "ov-panel" },
+              h(
+                "header",
+                { className: "ov-panel-head" },
+                h("h2", { className: "ov-authors-title" }, "Most commits"),
+                h("p", { className: "ov-sub" }, "Authors by commit count"),
+              ),
+              h(
+                "ul",
+                { className: "authors" },
+                data.topAuthors.map((a, i) =>
                   h(
-                    "span",
-                    { className: "author-n mono" },
-                    formatCount(a.commits),
+                    "li",
+                    { key: a.name },
+                    h(
+                      "span",
+                      { className: "author-avatar", "aria-hidden": "true" },
+                      a.name.slice(0, 1).toUpperCase(),
+                    ),
+                    h("span", { className: "author-name" }, a.name),
+                    h(
+                      "span",
+                      { className: "author-track" },
+                      h("span", {
+                        className: "author-bar",
+                        style: {
+                          width: `${(a.commits / maxAuthor) * 100}%`,
+                          "--i": String(i),
+                        },
+                      }),
+                    ),
+                    h(
+                      "span",
+                      { className: "author-n mono" },
+                      formatCount(a.commits),
+                    ),
                   ),
                 ),
               ),

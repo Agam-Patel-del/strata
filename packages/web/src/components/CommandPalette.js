@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { fetchSymbols } from "../api.js";
 import { splitPath } from "../format.js";
 import { createLatestSearch } from "../search.js";
+import { KIND_GLYPH } from "./FileRail.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -137,11 +139,7 @@ export function CommandPalette({
       h(
         "div",
         { className: "palette-field" },
-        h(
-          "span",
-          { className: "palette-prompt mono", "aria-hidden": "true" },
-          "›",
-        ),
+        h(Icon, { name: "search", size: 18, className: "palette-prompt" }),
         h("input", {
           ref: inputRef,
           className: "palette-input",
@@ -167,7 +165,11 @@ export function CommandPalette({
         h(
           "span",
           { className: "palette-state mono" },
-          pending ? "searching" : trimmed ? `${matches.length}` : "recent",
+          pending
+            ? "searching…"
+            : trimmed
+              ? `${matches.length} ${matches.length === 1 ? "result" : "results"}`
+              : "most reworked",
         ),
       ),
       h(
@@ -211,6 +213,14 @@ export function CommandPalette({
                   onMouseEnter: () => setActive(i),
                   onClick: () => choose(s),
                 },
+                h(
+                  "span",
+                  {
+                    className: `kind-glyph kind-${s.kind}`,
+                    "aria-hidden": "true",
+                  },
+                  KIND_GLYPH[s.kind] ?? "·",
+                ),
                 h("span", { className: `palette-kind kind-${s.kind}` }, s.kind),
                 h(
                   "span",

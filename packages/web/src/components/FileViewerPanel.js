@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef } from "react";
 import { leafName, shortOid } from "../format.js";
 import { CodeText } from "./DiffPanel.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -88,15 +89,32 @@ export function FileViewerPanel({
     h(
       "header",
       { className: "source-head" },
-      h("span", { className: "mono source-path" }, fileData.path),
       h(
         "span",
-        { className: "mono muted" },
-        `${lines.length} lines · ${fileData.symbols.length} symbols · at ${shortOid(fileData.commitOid)}`,
+        { className: "source-path mono" },
+        h(Icon, { name: "file", size: 14 }),
+        fileData.path,
+      ),
+      h(
+        "span",
+        { className: "source-meta" },
+        h("span", null, `${lines.length} lines`),
+        h("span", null, `${fileData.symbols.length} symbols`),
+        h(
+          "span",
+          { className: "mono", title: "Indexed HEAD" },
+          h(Icon, { name: "commit", size: 13 }),
+          shortOid(fileData.commitOid).slice(0, 7),
+        ),
       ),
     ),
     lineNotice
-      ? h("p", { className: "source-notice", role: "status" }, lineNotice)
+      ? h(
+          "p",
+          { className: "source-notice", role: "status" },
+          h(Icon, { name: "info", size: 14 }),
+          lineNotice,
+        )
       : null,
     h(
       "div",

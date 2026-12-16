@@ -186,18 +186,18 @@ Open `http://127.0.0.1:3141` after `strata serve`:
   changes. Click any symbol to open it.
 - **Search**: press Ctrl-K (Cmd-K on macOS) to find any function, class or
   file.
-- **History**: the symbol as a _core sample_: one layer per version, newest on
-  top, colored by change class, as wide as the symbol was at that version.
-  Suspects are marked in red; renames, moves, splits and merges are tagged.
-  Pick a layer (or use arrow keys / j and k) to see its commit, why Strata
+- **History**: the symbol's _timeline_: one row per version, newest on top,
+  each marked with its change class and size change. The top suspects carry a
+  numbered badge; renames, moves, splits and merges are tagged.
+  Pick a version (or use arrow keys / j and k) to see its commit, why Strata
   linked it to the previous version, and a diff between any two versions.
-- **Replay**: press the Replay button in the core sample (or `p`) to watch
+- **Replay**: press the Replay button in the timeline (or `p`) to watch
   the function evolve from its birth to today, one version at a time, at ½× to
   4× speed. Switch the diff to **Typing** to watch each change being typed:
   the cursor moves to it, selects and deletes what went away and types what
   came in. Press `?` for every keyboard shortcut.
 - **Source**, **Co-change** (what changes with it) and **Imports** (its file's
-  importers and imports, as of the selected layer's commit).
+  importers and imports, as of the selected version's commit).
 - **Suspects** (right column): ranked commits, each with the evidence behind
   its score.
 - **More room**: hide the files panel with `[` and the suspects with `]` (or

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { formatAge, formatCount } from "../format.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -88,28 +89,17 @@ export function RepoSwitcher({ repos, currentId, onSelect }) {
           );
         },
       },
-      h("span", { className: "repo-current-label" }, "repository"),
+      h(
+        "span",
+        { className: "repo-avatar", "aria-hidden": "true" },
+        (current?.name ?? "?").slice(0, 1).toUpperCase(),
+      ),
       h(
         "span",
         { className: "repo-current-name" },
         current?.name ?? "No repository",
       ),
-      h(
-        "svg",
-        {
-          width: 10,
-          height: 10,
-          viewBox: "0 0 10 10",
-          "aria-hidden": "true",
-          className: "repo-caret",
-        },
-        h("path", {
-          d: "M1.5 3.5 5 7l3.5-3.5",
-          fill: "none",
-          stroke: "currentColor",
-          strokeWidth: 1.4,
-        }),
-      ),
+      h(Icon, { name: "chevronsUpDown", size: 14, className: "repo-caret" }),
     ),
     open
       ? h(
@@ -124,13 +114,14 @@ export function RepoSwitcher({ repos, currentId, onSelect }) {
             { className: "repo-menu-head" },
             h(
               "span",
-              null,
+              { className: "repo-menu-title" },
               `${repos.length} indexed ${repos.length === 1 ? "repository" : "repositories"}`,
             ),
             h(
               "span",
-              { className: "mono muted" },
-              "strata index <repo> adds one",
+              { className: "repo-menu-hint" },
+              "Add one with ",
+              h("code", null, "strata index <repo>"),
             ),
           ),
           repos.map((repo, i) =>
@@ -150,6 +141,14 @@ export function RepoSwitcher({ repos, currentId, onSelect }) {
                 onMouseEnter: () => setActive(i),
                 onClick: () => choose(repo),
               },
+              h(
+                "span",
+                { className: "repo-avatar", "aria-hidden": "true" },
+                repo.name.slice(0, 1).toUpperCase(),
+              ),
+              repo.id === currentId
+                ? h(Icon, { name: "check", size: 14, className: "repo-check" })
+                : null,
               h(
                 "div",
                 { className: "repo-option-main" },

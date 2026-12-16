@@ -79,7 +79,7 @@ afterEach(() => {
 });
 
 describe("web UI virtualization, graph caps, and diff", () => {
-  it("renders only the layers in view of a 10,000-version core sample", () => {
+  it("renders only the rows in view of a 10,000-version timeline", () => {
     computeVisibleWindow(10_000, 280_000, 360, 56, 6);
     const t0 = performance.now();
     const win = computeVisibleWindow(10_000, 280_000, 360, 56, 6);
@@ -111,8 +111,8 @@ describe("web UI virtualization, graph caps, and diff", () => {
     const html = renderToStaticMarkup(element);
     expect(performance.now() - start).toBeLessThan(1_000);
     expect(html).toContain("Symbol Timeline (10000)");
-    expect(html).toContain("10000 layers");
-    // A 560 px viewport of 30 px layers plus 6 rows of overscan below.
+    expect(html).toContain("10000 versions");
+    // A 560 px viewport of fixed-height rows plus 6 rows of overscan below.
     const rows = html.match(/class="timeline-row/g) ?? [];
     expect(rows.length).toBeLessThanOrEqual(Math.ceil(560 / LAYER_HEIGHT) + 6);
     // Newest on top: the first row is the last version, and it is a suspect.
@@ -462,7 +462,7 @@ describe("web UI virtualization, graph caps, and diff", () => {
       );
       expect(overviewHtml).toContain(repos.repos[0].name);
       expect(overviewHtml).toContain("Most reworked");
-      expect(overviewHtml).toContain("sediment-svg");
+      expect(overviewHtml).toContain("sediment-plot");
       expect(overviewHtml).toContain("total");
 
       const symId = symRes.symbol.symbolId;
@@ -499,7 +499,7 @@ describe("web UI virtualization, graph caps, and diff", () => {
       );
 
       expect(html).toContain("total");
-      expect(html).toContain("Core sample");
+      expect(html).toContain("Timeline");
       expect(html).toContain("Symbol Timeline (3)");
       expect(html).toContain("Symbol-Only Diff");
       expect(html).toContain("tok-keyword");
@@ -509,15 +509,9 @@ describe("web UI virtualization, graph caps, and diff", () => {
       expect(html).toContain("fix: restore addition (#5)");
       expect(html).toContain("From (A)");
       expect(html).toContain("To (B)");
-      for (const label of [
-        "Auto",
-        "Dark",
-        "Light",
-        "History",
-        "Source",
-        "Co-change",
-        "Imports",
-      ]) {
+      // One theme toggle names the theme it switches to.
+      expect(html).toMatch(/aria-label="Switch to (light|dark) theme"/);
+      for (const label of ["History", "Source", "Co-change", "Imports"]) {
         expect(html).toContain(label);
       }
 

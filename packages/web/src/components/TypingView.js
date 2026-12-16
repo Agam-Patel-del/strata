@@ -3,6 +3,7 @@
 import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import { tokenizeCodeLine } from "../highlight.js";
 import { splitLines, typingFrames } from "../typing.js";
+import { Icon } from "./Icon.js";
 
 const h = React.createElement;
 
@@ -255,7 +256,8 @@ export function TypingView({ before, after, startLine, speed = 1, onDone }) {
           onClick: () => setRun((r) => r + 1),
           title: "Play this change again",
         },
-        "↻ Again",
+        h(Icon, { name: "rotate", size: 12 }),
+        "Again",
       ),
       h(
         "button",

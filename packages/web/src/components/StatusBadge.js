@@ -42,11 +42,19 @@ export function StatusBadge({
     {
       type: "button",
       className: `health${isPartial ? " is-partial" : " is-ok"}`,
-      title: kinds ? `${label}. ${kinds}` : label,
+      title: `${kinds ? `${label}. ${kinds}` : label}. Open index health.`,
       onClick,
     },
     h("span", { className: "health-dot", "aria-hidden": "true" }),
-    h("span", { className: "health-text" }, isPartial ? "Partial" : "Complete"),
+    h(
+      "span",
+      { className: "health-text" },
+      isPartial
+        ? "Partial data"
+        : scope === "symbol"
+          ? "Complete history"
+          : "Index complete",
+    ),
     h(
       "span",
       { className: "visually-hidden" },

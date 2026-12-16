@@ -32,18 +32,22 @@ import { FileViewerPanel } from "./components/FileViewerPanel.js";
 import { LayerDetail } from "./components/LayerDetail.js";
 import { PanelStrip } from "./components/PanelStrip.js";
 import { ShortcutSheet } from "./components/ShortcutSheet.js";
-import { formatMonth } from "./format.js";
+import { readPaneSizes, writePaneSizes } from "./layout.js";
+import { Resizer } from "./components/Resizer.js";
+import { formatMonth, leafName, modKeyLabel } from "./format.js";
 import { Overview } from "./components/Overview.js";
 import { RepoSwitcher } from "./components/RepoSwitcher.js";
 import { StatusBadge } from "./components/StatusBadge.js";
 import { StatusPanel } from "./components/StatusPanel.js";
 import { StrataMark } from "./components/StrataMark.js";
 import { SymbolHeader } from "./components/SymbolHeader.js";
+import { Icon } from "./components/Icon.js";
+import { ThemeToggle } from "./components/ThemeToggle.js";
 import {
   applyTheme,
   readStoredTheme,
   subscribeSystemTheme,
-  writeStoredTheme,
+  systemTheme,
 } from "./styles/themes.js";
 
 const h = React.createElement;
@@ -64,7 +68,7 @@ const PANELS_KEY = "strata.panels";
  * @returns {{ rail: boolean, side: boolean }}
  */
 function readPanels() {
-  const wide = typeof window === "undefined" || window.innerWidth >= 1100;
+  const wide = typeof window === "undefined" || window.innerWidth >= 1400;
   try {
     const stored = JSON.parse(
       window.localStorage.getItem(PANELS_KEY) ?? "null",
@@ -145,7 +149,11 @@ export function App(props) {
 
   const [themeChoice, setThemeChoice] = useState(() => readStoredTheme());
   const [resolvedTheme, setResolvedTheme] = useState(
-    /** @type {'light'|'dark'} */ ("dark"),
+    /** @returns {'light'|'dark'} */ () =>
+      typeof document !== "undefined" &&
+      document.documentElement.getAttribute("data-theme") === "light"
+        ? "light"
+        : "dark",
   );
 
   const [repos, setRepos] = useState(
@@ -217,6 +225,27 @@ export function App(props) {
       return next;
     });
   }, []);
+  // Widths the person dragged the panes to (null: the stylesheet's default).
+  const [paneSizes, setPaneSizes] = useState(() => readPaneSizes());
+  const bodyRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const historyRef = useRef(/** @type {HTMLDivElement|null} */ (null));
+  const commitPane = useCallback(
+    (
+      /** @type {import("./layout.js").PaneId} */ pane,
+      /** @type {number|null} */ width,
+    ) => {
+      setPaneSizes((prev) => {
+        const next = { ...prev, [pane]: width };
+        writePaneSizes(next);
+        return next;
+      });
+    },
+    [],
+  );
+  /** @param {string} selector */
+  const widthOf = (selector) =>
+    bodyRef.current?.querySelector(selector)?.getBoundingClientRect().width ??
+    0;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   // Replay: step through the versions from the oldest loaded to the newest.
@@ -728,6 +757,17 @@ export function App(props) {
   }, [history]);
 
   const currentRepo = repos.find((r) => r.id === repoId) ?? null;
+
+  // The tab names what is open.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const repoName = currentRepo?.name;
+    document.title = symbol
+      ? `${leafName(symbol.qualifiedName)} · ${repoName ?? "Strata"}`
+      : repoName
+        ? `${repoName} · Strata`
+        : "Strata";
+  }, [symbol?.symbolId, currentRepo?.name]);
   const symbolScope = Boolean(history);
   const behind = Math.max(
     0,
@@ -743,13 +783,6 @@ export function App(props) {
       endLine: s.endLine,
     }),
   );
-
-  const themeButtons =
-    /** @type {Array<['system'|'light'|'dark', string]>} */ ([
-      ["system", "Auto"],
-      ["dark", "Dark"],
-      ["light", "Light"],
-    ]);
 
   let stage;
   if (!symbol) {
@@ -797,7 +830,31 @@ export function App(props) {
     } else {
       body = h(
         "div",
-        { className: "history" },
+        {
+          className: `history${paneSizes.timeline !== null ? " has-timeline-w" : ""}`,
+          ref: historyRef,
+          style: /** @type {any} */ (
+            paneSizes.timeline !== null
+              ? { "--timeline-w": `${paneSizes.timeline}px` }
+              : undefined
+          ),
+        },
+        h(Resizer, {
+          pane: "timeline",
+          label: "Resize the timeline",
+          cssVar: "--timeline-w",
+          direction: 1,
+          value: paneSizes.timeline,
+          className: "resizer-timeline",
+          getTarget: () => historyRef.current,
+          measure: () =>
+            historyRef.current?.querySelector(".core")?.getBoundingClientRect()
+              .width ?? 0,
+          // The change keeps at least 420px (the stylesheet enforces it too).
+          room: () =>
+            (historyRef.current?.getBoundingClientRect().width ?? 0) - 420,
+          onCommit: (w) => commitPane("timeline", w),
+        }),
         h(CoreSample, {
           versions,
           totalVersions: history?.totalVersions ?? versions.length,
@@ -830,8 +887,17 @@ export function App(props) {
                 ),
                 h(
                   "span",
-                  { className: "replay-hud-step mono" },
-                  `version ${replayIndex + 1} of ${versions.length}`,
+                  { className: "replay-hud-step" },
+                  h("span", {
+                    className: "replay-hud-live",
+                    "aria-hidden": "true",
+                  }),
+                  "Replaying · ",
+                  h(
+                    "span",
+                    { className: "mono" },
+                    `${replayIndex + 1} / ${versions.length}`,
+                  ),
                 ),
                 h(
                   "span",
@@ -904,21 +970,26 @@ export function App(props) {
       "header",
       { className: "bar" },
       h(
-        "button",
-        {
-          type: "button",
-          className: "brand",
-          onClick: backToOverview,
-          title: "Repository overview",
-        },
-        h(StrataMark, { size: 20 }),
-        h("span", { className: "brand-word" }, "strata"),
+        "div",
+        { className: "bar-left" },
+        h(
+          "button",
+          {
+            type: "button",
+            className: "brand",
+            onClick: backToOverview,
+            title: "Repository overview",
+          },
+          h(StrataMark, { size: 20 }),
+          h("span", { className: "brand-word" }, "strata"),
+        ),
+        h("span", { className: "bar-slash", "aria-hidden": "true" }, "/"),
+        h(RepoSwitcher, {
+          repos,
+          currentId: repoId,
+          onSelect: (id) => setRepoId(id),
+        }),
       ),
-      h(RepoSwitcher, {
-        repos,
-        currentId: repoId,
-        onSelect: (id) => setRepoId(id),
-      }),
       h(
         "button",
         {
@@ -926,90 +997,63 @@ export function App(props) {
           className: "bar-search",
           onClick: () => setPaletteOpen(true),
         },
-        h(
-          "svg",
-          {
-            width: 13,
-            height: 13,
-            viewBox: "0 0 16 16",
-            "aria-hidden": "true",
-          },
-          h("circle", {
-            cx: 7,
-            cy: 7,
-            r: 5,
-            fill: "none",
-            stroke: "currentColor",
-            strokeWidth: 1.5,
-          }),
-          h("path", {
-            d: "m11 11 3.5 3.5",
-            stroke: "currentColor",
-            strokeWidth: 1.5,
-          }),
-        ),
-        h("span", null, "Find a symbol"),
+        h(Icon, { name: "search", size: 15 }),
+        h("span", { className: "bar-search-text" }, "Search symbols and files"),
         h(
           "span",
           { className: "bar-keys" },
-          h("kbd", null, "Ctrl"),
+          h("kbd", null, modKeyLabel()),
           h("kbd", null, "K"),
         ),
       ),
-      h("div", { className: "bar-spacer" }),
-      h("div", { className: "bar-progress", "aria-hidden": "true" }),
-      h(
-        "button",
-        {
-          type: "button",
-          className: "bar-help",
-          onClick: () => setSheetOpen(true),
-          title: "Keyboard shortcuts (?)",
-          "aria-label": "Keyboard shortcuts",
-        },
-        "?",
-      ),
-      h(StatusBadge, {
-        partial: Boolean(
-          (symbolScope ? history?.partial : status?.partial) ||
-          diffData?.partial,
-        ),
-        issueCount: symbolScope
-          ? (history?.issueCount ?? 0)
-          : (status?.issueCount ?? 0),
-        issueKinds: symbolScope ? (history?.issueKinds ?? []) : [],
-        truncated: Boolean(history?.truncated),
-        behind,
-        scope: symbolScope ? "symbol" : "index",
-        onClick: () => setDrawerOpen(true),
-      }),
       h(
         "div",
-        { className: "theme", role: "group", "aria-label": "Theme" },
-        themeButtons.map(([id, label]) =>
-          h(
-            "button",
-            {
-              key: id,
-              type: "button",
-              "aria-pressed": themeChoice === id ? "true" : "false",
-              onClick: () => {
-                // Cross-fade colors for a moment instead of snapping.
-                const root = document.documentElement;
-                root.classList.add("theme-fade");
-                setTimeout(() => root.classList.remove("theme-fade"), 450);
-                setThemeChoice(id);
-                writeStoredTheme(id);
-              },
-            },
-            label,
+        { className: "bar-right" },
+        h(StatusBadge, {
+          partial: Boolean(
+            (symbolScope ? history?.partial : status?.partial) ||
+            diffData?.partial,
           ),
+          issueCount: symbolScope
+            ? (history?.issueCount ?? 0)
+            : (status?.issueCount ?? 0),
+          issueKinds: symbolScope ? (history?.issueKinds ?? []) : [],
+          truncated: Boolean(history?.truncated),
+          behind,
+          scope: symbolScope ? "symbol" : "index",
+          onClick: () => setDrawerOpen(true),
+        }),
+        h("span", { className: "bar-divider", "aria-hidden": "true" }),
+        h(
+          "button",
+          {
+            type: "button",
+            className: "icon-btn",
+            onClick: () => setSheetOpen(true),
+            title: "Keyboard shortcuts (?)",
+            "aria-label": "Keyboard shortcuts",
+          },
+          h(Icon, { name: "keyboard" }),
         ),
+        h(ThemeToggle, {
+          choice: themeChoice,
+          resolved: resolvedTheme,
+          onChange: (c) => {
+            setThemeChoice(c);
+            setResolvedTheme(c === "system" ? systemTheme() : c);
+          },
+        }),
       ),
+      h("div", { className: "bar-progress", "aria-hidden": "true" }),
     ),
     h(
       "div",
       {
+        ref: bodyRef,
+        style: /** @type {any} */ ({
+          ...(paneSizes.rail !== null && { "--rail-w": `${paneSizes.rail}px` }),
+          ...(paneSizes.side !== null && { "--side-w": `${paneSizes.side}px` }),
+        }),
         className: [
           "body",
           panels.rail ? "rail-open" : "rail-closed",
@@ -1054,7 +1098,42 @@ export function App(props) {
             onSelectSymbol: (path, line) => void openSymbolAt(path, line),
             onLoadMore: () => void loadMoreFiles(),
           }),
+      panels.rail
+        ? h(Resizer, {
+            pane: "rail",
+            label: "Resize the files panel",
+            cssVar: "--rail-w",
+            direction: 1,
+            value: paneSizes.rail,
+            className: "resizer-rail",
+            getTarget: () => bodyRef.current,
+            measure: () => widthOf(":scope > .rail"),
+            // The stage keeps at least 480px.
+            room: () =>
+              (bodyRef.current?.getBoundingClientRect().width ?? 0) -
+              widthOf(":scope > .side, :scope > .strip-right") -
+              480,
+            onCommit: (w) => commitPane("rail", w),
+          })
+        : null,
       h("main", { id: "stage", className: "stage" }, stage),
+      symbol && panels.side
+        ? h(Resizer, {
+            pane: "side",
+            label: "Resize the suspects panel",
+            cssVar: "--side-w",
+            direction: -1,
+            value: paneSizes.side,
+            className: "resizer-side",
+            getTarget: () => bodyRef.current,
+            measure: () => widthOf(":scope > .side"),
+            room: () =>
+              (bodyRef.current?.getBoundingClientRect().width ?? 0) -
+              widthOf(":scope > .rail, :scope > .strip-left") -
+              480,
+            onCommit: (w) => commitPane("side", w),
+          })
+        : null,
       symbol && !panels.side
         ? h(PanelStrip, {
             side: "right",
@@ -1100,15 +1179,21 @@ export function App(props) {
             className: `toast is-${toast.kind}`,
             role: toast.kind === "error" ? "alert" : "status",
           },
-          toast.text,
+          h(Icon, {
+            name: toast.kind === "error" ? "alert" : "check",
+            size: 15,
+            className: "toast-icon",
+          }),
+          h("span", { className: "toast-text" }, toast.text),
           h(
             "button",
             {
               type: "button",
+              className: "icon-btn",
               onClick: () => setToast(null),
               "aria-label": "Dismiss",
             },
-            "×",
+            h(Icon, { name: "x", size: 14 }),
           ),
         )
       : null,

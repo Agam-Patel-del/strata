@@ -51,6 +51,25 @@ export function formatMonth(ts) {
 }
 
 /**
+ * `12 Mar` from unix seconds (UTC).
+ * @param {number|null|undefined} ts
+ */
+export function formatDayMonth(ts) {
+  if (!ts) return "–";
+  const d = new Date(ts * 1000);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+
+/**
+ * `2024` from unix seconds (UTC).
+ * @param {number|null|undefined} ts
+ */
+export function formatYear(ts) {
+  if (!ts) return "";
+  return String(new Date(ts * 1000).getUTCFullYear());
+}
+
+/**
  * `Mar 2024` from `2024-03`.
  * @param {string} ym
  */
@@ -117,4 +136,17 @@ export function leafName(name) {
   if (name.includes("(")) return name;
   const i = name.lastIndexOf(".");
   return i === -1 ? name : name.slice(i + 1);
+}
+
+/**
+ * The label of the shortcut modifier key: `⌘` on Apple platforms, else `Ctrl`.
+ * @returns {string}
+ */
+export function modKeyLabel() {
+  if (typeof navigator === "undefined") return "Ctrl";
+  const platform =
+    /** @type {any} */ (navigator).userAgentData?.platform ??
+    navigator.platform ??
+    "";
+  return /mac|iphone|ipad/i.test(platform) ? "⌘" : "Ctrl";
 }
