@@ -13,17 +13,7 @@ it, and which commits are the likely **suspects** for a regression.
 Strata is usable today on **JavaScript and TypeScript** repositories
 (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`). Indexing,
 incremental re-indexing, every CLI command, the HTTP API and the web UI work
-end to end. Measured on real repositories (8-core laptop):
-
-| Repository | Commits indexed | First index | +100 new commits | Peak memory |
-| ---------- | --------------: | ----------: | ---------------: | ----------: |
-| ky         |             596 |       6.9 s |            6.9 s |      662 MB |
-| express    |           3,916 |        25 s |            0.8 s |      819 MB |
-| zod        |           2,333 |        53 s |            4.9 s |    1,102 MB |
-| React      |          15,095 |     9.6 min |           10.6 s |    1,381 MB |
-
-Queries (symbol history, co-change, suspects) answer in under 3 ms on React.
-Known limits are listed [below](#known-limits).
+end to end. Known limits are listed [below](#known-limits).
 
 ## Requirements
 
@@ -43,13 +33,16 @@ pnpm install
 pnpm build          # builds the web UI; needed only for `strata serve`
 ```
 
-The CLI is `packages/cli/src/bin.js`. There is no global `strata` command after
-install; add an alias (or a shell function) so the commands below work as
-written:
+The CLI is `packages/cli/src/bin.js`. To run it as `strata` from anywhere,
+put a small launcher in a directory on your `PATH` (here `~/.local/bin`):
 
 ```sh
-alias strata="node /path/to/strata/packages/cli/src/bin.js"
+printf '#!/bin/sh\nexec node "%s/packages/cli/src/bin.js" "$@"\n' "$PWD" > ~/.local/bin/strata
+chmod +x ~/.local/bin/strata
 ```
+
+The launcher runs the clone, so `git pull` updates the command; rerun
+`pnpm install` and `pnpm build` after pulling. Delete the file to uninstall.
 
 ## Quick start
 
@@ -285,11 +278,7 @@ re-parsing); changing history settings asks for `--reindex`.
 ## Known limits
 
 - **Languages:** JavaScript and TypeScript only.
-- **Large histories:** React (15k commits) takes about 10 minutes to index the
-  first time. A repository with 100k commits has not been benchmarked; expect
-  over an hour at the measured rate (about 26 commits/s).
-- **Memory:** peak about 1.4 GB on React, under the 2 GB design limit. Lower
-  `limits.memoryBudgetMb` or `--workers` on small machines.
+- **Memory:** on small machines, lower `limits.memoryBudgetMb` or `--workers`.
 - **Skipped input:** files over 1 MiB, binary, minified and vendored files,
   and commits touching over 5,000 files are not parsed. They are recorded as
   issues (`strata status`) and flagged in the UI, never silently dropped.
@@ -326,7 +315,7 @@ pnpm install
 pnpm check          # typecheck, lint, format check, all tests
 pnpm eval:check     # synthetic lineage and analysis evaluation vs baselines
 pnpm eval:real      # real-repository lineage and SZZ evaluations
-node bench/real.js react --write   # real-repository benchmark (10-15 min)
+node bench/real.js react --write   # real-repository benchmark
 ```
 
 The workspace has `core`, `lineage`, `analysis`, `server`, `cli` and `web`
