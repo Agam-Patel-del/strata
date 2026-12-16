@@ -265,7 +265,7 @@ export function TypingView({ before, after, startLine, speed = 1, onDone }) {
           onClick: () => (skipRef.current = true),
           title: "Jump to the result",
         },
-        "Skip ⏭",
+        "Skip",
       ),
     ),
     h(
