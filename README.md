@@ -6,7 +6,8 @@ its history: when it was born, every change to it (and what kind of change),
 renames and moves across files, splits and merges, what tends to change with
 it, and which commits are the likely **suspects** for a regression.
 
-[STRATA.md](./STRATA.md) is the product and engineering source of truth.
+The product and engineering specification, `STRATA.md`, is kept out of version
+control; this README and the package READMEs describe what is built.
 
 ## Status
 
@@ -334,5 +335,6 @@ node bench/real.js react --write   # real-repository benchmark
 The workspace has `core`, `lineage`, `analysis`, `server`, `cli` and `web`
 packages, with dependencies in one direction:
 `web -> server -> analysis -> lineage -> core`. Plain JavaScript (ESM) with
-JSDoc types; no build step except the web UI. Read AGENTS.md and STRATA.md
+JSDoc types; no build step except the web UI. Read
+[IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) and the package READMEs
 before changing anything.
