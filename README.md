@@ -17,7 +17,7 @@ end to end. Known limits are listed [below](#known-limits).
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 22 or newer
 - pnpm 10
 - Git 2.31 or newer on `PATH`
 - Disk for the index: roughly 1-30x the size of the repository's `.git/objects`

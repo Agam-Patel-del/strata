@@ -11,14 +11,14 @@ concurrency:
 
 jobs:
   check:
-    name: Typecheck, lint, format, tests
+    name: Typecheck, lint, format, tests, web build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       # Let every Node version finish, so one failing does not hide the other.
       fail-fast: false
       matrix:
-        node: [20, 22]
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -29,6 +29,7 @@ jobs:
       - run: git config --global user.name "CI" && git config --global user.email "ci@example.invalid"
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+      - run: pnpm build
 
   eval:
     name: Lineage and analysis evaluation
