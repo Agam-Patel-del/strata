@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { indexRepository, openDatabase, parseConfig } from "@strata/core";
+import {
+  indexRepository,
+  openDatabase,
+  openReadOnlyDatabase,
+  parseConfig,
+} from "@strata/core";
 import { buildLineage } from "@strata/lineage";
 import { analyzeRepository } from "@strata/analysis";
 import { FixtureRepoBuilder } from "../../../fixtures/build-lineage-fixtures.js";
@@ -198,6 +203,55 @@ describe("errors are JSON (M17)", () => {
     expect(broken.status).toBe(500);
     expect(broken.headers.get("content-type")).toMatch(/application\/json/);
     expect((await broken.json()).error).toBe("Internal error");
+  });
+});
+
+describe("GET /api/overview off the main thread", () => {
+  it("answers pending within the budget, then the overview once the worker is done", async () => {
+    const { createApp } = await import("../src/index.js");
+    const { computeOverview } = await import("../src/overview.js");
+    const repo = mkdtempSync(join(tmpdir(), "strata-srv-ov-"));
+    const dbDir = mkdtempSync(join(tmpdir(), "strata-srv-ov-db-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    cleanups.push(() => rmSync(dbDir, { recursive: true, force: true }));
+
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("lib.js", "export function f(a) {\n  return a;\n}\n");
+    builder.commit("c1");
+    builder.write("lib.js", "export function f(a) {\n  return a + 1;\n}\n");
+    builder.commit("c2");
+    const dbPath = join(dbDir, "index.db");
+    const rw = openDatabase(dbPath);
+    const config = parseConfig({});
+    await indexRepository(rw, repo, config);
+    buildLineage(rw, config);
+    await analyzeRepository(rw, repo, config);
+    const expected = computeOverview(rw).body;
+    rw.close();
+
+    const db = openReadOnlyDatabase(dbPath);
+    cleanups.push(() => {
+      db.close();
+    });
+    // A zero budget: the first request cannot wait for the worker.
+    const app = createApp({ db, queryBudgetMs: 0 });
+    const server = app.listen(0, "127.0.0.1");
+    await new Promise((r) => server.once("listening", r));
+    cleanups.push(() => new Promise((r) => server.close(() => r(undefined))));
+    const base = `http://127.0.0.1:${/** @type {import("node:net").AddressInfo} */ (server.address()).port}`;
+
+    const first = await fetch(`${base}/api/overview`);
+    expect(first.status).toBe(202);
+    expect(await first.json()).toEqual({ pending: true, partial: true });
+
+    let body = null;
+    for (let i = 0; i < 200 && body === null; i += 1) {
+      const res = await fetch(`${base}/api/overview`);
+      if (res.status === 200) body = await res.json();
+      else await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(body).toEqual(expected);
+    expect(/** @type {any} */ (body).totals.commits).toBe(2);
   });
 });
 

@@ -514,16 +514,27 @@ export function App(props) {
     fetchStatus()
       .then((st) => active && setStatus(st))
       .catch(fail);
-    fetchOverview()
-      .then((ov) => active && setOverview(ov))
-      .catch(
-        (err) =>
-          active &&
-          setOverviewError(err instanceof Error ? err.message : String(err)),
-      );
+    // The server computes the overview off its main thread and answers
+    // `pending` until it is ready; ask again until then.
+    /** @type {ReturnType<typeof setTimeout>|undefined} */
+    let overviewRetry;
+    const loadOverview = () =>
+      fetchOverview()
+        .then((ov) => {
+          if (!active) return;
+          if (ov?.pending) overviewRetry = setTimeout(loadOverview, 500);
+          else setOverview(ov);
+        })
+        .catch(
+          (err) =>
+            active &&
+            setOverviewError(err instanceof Error ? err.message : String(err)),
+        );
+    void loadOverview();
     if (fromUrl) void openSymbolById(fromUrl, { push: false, keepView: true });
     return () => {
       active = false;
+      clearTimeout(overviewRetry);
     };
   }, [repoId, preloaded]);
 
