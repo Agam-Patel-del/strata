@@ -33,6 +33,7 @@ import { LayerDetail } from "./components/LayerDetail.js";
 import { PanelStrip } from "./components/PanelStrip.js";
 import { ShortcutSheet } from "./components/ShortcutSheet.js";
 import { readPaneSizes, writePaneSizes } from "./layout.js";
+import { createRequestGate } from "./latest.js";
 import { Resizer } from "./components/Resizer.js";
 import { formatMonth, leafName, modKeyLabel } from "./format.js";
 import { Overview } from "./components/Overview.js";
@@ -271,7 +272,12 @@ export function App(props) {
     /** @type {{ kind: 'error'|'info', text: string }|null} */ (null),
   );
   const [busy, setBusy] = useState(false);
-  const loadToken = useRef(0);
+  // One gate per loader: a response that is no longer current belongs to an
+  // earlier selection and is dropped.
+  const symbolGate = useRef(createRequestGate()).current;
+  const diffGate = useRef(createRequestGate()).current;
+  const fileGate = useRef(createRequestGate()).current;
+  const railGate = useRef(createRequestGate()).current;
 
   const fail = useCallback((/** @type {unknown} */ err) => {
     setToast({
@@ -330,6 +336,10 @@ export function App(props) {
   }, []);
 
   const resetSymbol = () => {
+    symbolGate.invalidate();
+    diffGate.invalidate();
+    setBusy(false);
+    setDiffLoading(false);
     setSymbol(null);
     setHistory(null);
     setCochange([]);
@@ -343,14 +353,16 @@ export function App(props) {
 
   const loadFile = useCallback(
     async (/** @type {string} */ path) => {
+      const isCurrent = fileGate.next();
       setFileLoading(true);
       setLineNotice(null);
       try {
-        setFileData(await fetchFileContent(path));
+        const data = await fetchFileContent(path);
+        if (isCurrent()) setFileData(data);
       } catch (err) {
-        fail(err);
+        if (isCurrent()) fail(err);
       } finally {
-        setFileLoading(false);
+        if (isCurrent()) setFileLoading(false);
       }
     },
     [fail],
@@ -362,16 +374,18 @@ export function App(props) {
       /** @type {number} */ toId,
       /** @type {number|null} */ fromId,
     ) => {
+      const isCurrent = diffGate.next();
       setCompareFromId(fromId);
       setCompareToId(toId);
       setSelectedVersionId(toId);
       setDiffLoading(true);
       try {
-        setDiffData(await fetchSymbolDiff(symbolId, toId, fromId));
+        const data = await fetchSymbolDiff(symbolId, toId, fromId);
+        if (isCurrent()) setDiffData(data);
       } catch (err) {
-        fail(err);
+        if (isCurrent()) fail(err);
       } finally {
-        setDiffLoading(false);
+        if (isCurrent()) setDiffLoading(false);
       }
     },
     [fail],
@@ -384,7 +398,7 @@ export function App(props) {
       /** @type {number} */ symbolId,
       /** @type {{ page?: any, push?: boolean, keepView?: boolean }} */ opts = {},
     ) => {
-      const token = ++loadToken.current;
+      const isCurrent = symbolGate.next();
       setBusy(true);
       try {
         const [page, co, sus] = await Promise.all([
@@ -396,7 +410,7 @@ export function App(props) {
           fetchCochange(symbolId, 150),
           fetchSuspects(symbolId, 50),
         ]);
-        if (token !== loadToken.current) return;
+        if (!isCurrent()) return;
         const sym = symbolFromHistory(symbolId, page);
         if (!sym) throw new Error(`Symbol #${symbolId} has no versions`);
         const versions = [...(page.versions ?? [])].reverse();
@@ -427,9 +441,9 @@ export function App(props) {
           versions.length >= 2 ? versions[versions.length - 2] : null;
         if (latest) await showDiff(symbolId, latest.id, prev ? prev.id : 0);
       } catch (err) {
-        if (token === loadToken.current) fail(err);
+        if (isCurrent()) fail(err);
       } finally {
-        if (token === loadToken.current) setBusy(false);
+        if (isCurrent()) setBusy(false);
       }
     },
     [repoId, view, fileData, symbol, loadFile, showDiff, fail],
@@ -491,6 +505,8 @@ export function App(props) {
     let active = true;
     setOverview(null);
     setOverviewError(null);
+    fileGate.invalidate();
+    setFileLoading(false);
     setFileData(null);
     resetSymbol();
     const fromUrl = initialUrl.repo === repoId ? initialUrl.symbol : null;
@@ -534,6 +550,8 @@ export function App(props) {
   useEffect(() => {
     if (preloaded || !repoId) return undefined;
     let active = true;
+    // A pending "load more" belongs to the previous filter or repository.
+    railGate.invalidate();
     const timer = setTimeout(() => {
       fetchFiles(railFilter, 0, RAIL_PAGE_SIZE)
         .then(
@@ -554,6 +572,7 @@ export function App(props) {
 
   const loadMoreFiles = async () => {
     if (!railFiles.nextCursor) return;
+    const isCurrent = railGate.peek();
     setRailLoadingMore(true);
     try {
       const page = await fetchFiles(
@@ -561,6 +580,7 @@ export function App(props) {
         railFiles.nextCursor,
         RAIL_PAGE_SIZE,
       );
+      if (!isCurrent()) return;
       setRailFiles((prev) => ({
         items: [...prev.items, ...(page.items ?? [])],
         nextCursor: page.nextCursor ?? null,
@@ -575,6 +595,9 @@ export function App(props) {
   const loadOlderVersions = async () => {
     if (!symbol || !history?.hasMore || !history.nextCursor || loadingOlder)
       return null;
+    // Another symbol opened meanwhile (or this one reloaded): the page is not
+    // a continuation of the history now shown.
+    const isCurrent = symbolGate.peek();
     setLoadingOlder(true);
     try {
       const page = await fetchSymbolHistory(symbol.symbolId, {
@@ -582,6 +605,7 @@ export function App(props) {
         limit: HISTORY_PAGE,
         order: "desc",
       });
+      if (!isCurrent()) return null;
       /** @type {any} */
       let merged = null;
       setHistory((/** @type {any} */ prev) => {
@@ -610,7 +634,7 @@ export function App(props) {
       });
       return merged;
     } catch (err) {
-      fail(err);
+      if (isCurrent()) fail(err);
       return null;
     } finally {
       setLoadingOlder(false);

@@ -26,6 +26,7 @@ import { StatusBadge } from "../src/components/StatusBadge.js";
 import { FileRail } from "../src/components/FileRail.js";
 import { CommandPalette } from "../src/components/CommandPalette.js";
 import { createLatestSearch } from "../src/search.js";
+import { createRequestGate } from "../src/latest.js";
 import { computeLineDiff } from "../src/diff.js";
 import {
   buildCochangeGraphElements,
@@ -620,6 +621,26 @@ describe("command palette search", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("request gate", () => {
+  it("keeps only the latest request current, and lets a continuation follow it", () => {
+    const gate = createRequestGate();
+    const first = gate.next();
+    expect(first()).toBe(true);
+    // A further page of the same history continues the current request.
+    const morePages = gate.peek();
+    expect(morePages()).toBe(true);
+    // Another symbol opens: the first answer and its pages are stale.
+    const second = gate.next();
+    expect(first()).toBe(false);
+    expect(morePages()).toBe(false);
+    expect(second()).toBe(true);
+    // Back to the overview: nothing outstanding is current.
+    gate.invalidate();
+    expect(second()).toBe(false);
+    expect(gate.peek()()).toBe(true);
   });
 });
 
