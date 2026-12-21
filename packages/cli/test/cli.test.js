@@ -1,10 +1,36 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
-import { createCli, EXIT_CODES } from "../src/index.js";
+import { createCli, EXIT_CODES, exposureWarning } from "../src/index.js";
+
+const BIN = fileURLToPath(new URL("../src/bin.js", import.meta.url));
+
+/**
+ * Run bin.js in a child process, as a user would.
+ * @param {string[]} args
+ * @param {Record<string, string>} [env]
+ */
+function runBin(args, env = {}) {
+  const result = spawnSync(process.execPath, [BIN, ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      STRATA_DEBUG: "",
+      STRATA_HOME: makeTempDir("strata-bin-home-"),
+      ...env,
+    },
+    timeout: 30_000,
+  });
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+}
 
 /** @type {string[]} */
 const tempDirs = [];
@@ -508,5 +534,46 @@ describe("CLI paths, history order and status (Phase E)", () => {
       if (previous === undefined) delete process.env.STRATA_HOME;
       else process.env.STRATA_HOME = previous;
     }
+  });
+});
+
+describe("bin.js", () => {
+  it("reports an unreadable index in one line, as text or JSON", () => {
+    const repoDir = makeTempDir("strata-bin-corrupt-");
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
+    mkdirSync(join(repoDir, ".strata"));
+    writeFileSync(join(repoDir, ".strata", "index.db"), "not a database\n");
+
+    for (const command of ["index", "status"]) {
+      const text = runBin([command, repoDir]);
+      expect(text.status).toBe(EXIT_CODES.ERROR);
+      expect(text.stderr).toMatch(/^Error: .*not a database/m);
+      expect(text.stderr).not.toMatch(/\n\s+at /);
+    }
+    const json = runBin(["index", repoDir, "--json"]);
+    expect(json.status).toBe(EXIT_CODES.ERROR);
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      error: expect.stringMatching(/Could not open the index.*not a database/),
+      exitCode: EXIT_CODES.ERROR,
+    });
+  });
+
+  it("relaunches under a larger heap and passes the exit status through", () => {
+    // Above any default limit, so the relaunch always happens.
+    const env = { STRATA_HEAP_MB: "65536", STRATA_HEAP_RELAUNCHED: "" };
+    const version = runBin(["--version"], env);
+    expect(version.status).toBe(0);
+    expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+$/);
+    const unknown = runBin(["no-such-command"], env);
+    expect(unknown.status).toBe(1);
+    expect(unknown.stderr).toMatch(/unknown command/);
+  });
+
+  it("warns when serve is reachable from other machines", () => {
+    expect(exposureWarning("127.0.0.1")).toBeNull();
+    expect(exposureWarning("localhost")).toBeNull();
+    expect(exposureWarning("::1")).toBeNull();
+    expect(exposureWarning("0.0.0.0")).toMatch(/no authentication/);
+    expect(exposureWarning("192.168.1.20")).toMatch(/other machines/);
   });
 });

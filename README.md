@@ -163,6 +163,13 @@ opened read-only, so you can keep the server running and re-run
 `strata serve` is still running), it says so and exits; stop the other one or
 pass `--port`.
 
+The server has no authentication: anyone who can reach it can read the source
+of every served repository. It answers only requests addressed to an IP
+address, `localhost` or the `--host` name, so a web page that points its own
+domain at your machine (DNS rebinding) is refused. To reach it by another name,
+pass `--allow-host <name>` (repeatable). A `--host` other machines can reach,
+such as `0.0.0.0`, prints a warning.
+
 The UI needs `pnpm build` once; without it, only the API is served.
 
 ### `strata repos`
@@ -307,7 +314,12 @@ re-parsing); changing history settings asks for `--reindex`.
 - **`szz_git_error` issues:** usually old submodule paths that `git blame`
   cannot read; harmless.
 - **Slow or memory-heavy run:** use `--log-level info` to watch progress and
-  memory per stage; reduce `--workers` or `limits.memoryBudgetMb`.
+  memory per stage; reduce `--workers` or `limits.memoryBudgetMb`. `strata`
+  runs Node with a 4096 MiB heap (set `STRATA_HEAP_MB` to change it, or pass
+  `--max-old-space-size` in `NODE_OPTIONS`).
+- **An error with no detail:** set `STRATA_DEBUG=1` to print the stack trace.
+- **`serve` answers 403 "Host not allowed":** open it by IP address or
+  `localhost`, or start it with `--allow-host <name>`.
 
 ## Development
 

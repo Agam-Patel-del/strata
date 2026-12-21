@@ -40,7 +40,7 @@ import {
   getSuspectsForSymbol,
   runBisect,
 } from "@strata/analysis";
-import { startServer } from "@strata/server";
+import { isLoopbackHost, startServer } from "@strata/server";
 
 export const EXIT_CODES = {
   OK: 0,
@@ -48,6 +48,17 @@ export const EXIT_CODES = {
   INVALID_ARGS: 2,
   NOT_FOUND: 3,
 };
+
+/**
+ * The warning `strata serve` prints when bound to an address other machines can
+ * reach, or null for a loopback address.
+ * @param {string} host
+ * @returns {string|null}
+ */
+export function exposureWarning(host) {
+  if (isLoopbackHost(host)) return null;
+  return `Warning: --host ${host} makes Strata reachable from other machines. It has no authentication, so anyone who can reach it can read the source code of every served repository.`;
+}
 
 /**
  * Resolve default database path `<repo>/.strata/index.db` or explicit `--db`.
@@ -277,8 +288,19 @@ export function createCli(io = {}) {
         return;
       }
 
-      mkdirSync(dirname(dbPath), { recursive: true });
-      const db = openDatabase(dbPath);
+      /** @type {import("better-sqlite3").Database} */
+      let db;
+      try {
+        mkdirSync(dirname(dbPath), { recursive: true });
+        db = openDatabase(dbPath);
+      } catch (err) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          `Could not open the index at ${dbPath}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return;
+      }
       const logger = createLogger({
         // Off unless asked for: the run summary already reports issues.
         level: opts.logLevel ?? process.env.LOG_LEVEL ?? "silent",
@@ -808,6 +830,15 @@ export function createCli(io = {}) {
     .option("--db <path>", "SQLite index database path for <repo>")
     .option("--port <n>", "HTTP port", "3141")
     .option("--host <host>", "HTTP host", "127.0.0.1")
+    .option(
+      "--allow-host <name>",
+      "Also accept requests addressed to this host name (repeatable)",
+      (/** @type {string} */ value, /** @type {string[]} */ previous) => [
+        ...previous,
+        value,
+      ],
+      /** @type {string[]} */ ([]),
+    )
     .option("--json", "Emit JSON startup info")
     .action(async (repo, opts) => {
       const port = Number.parseInt(opts.port, 10);
@@ -882,11 +913,14 @@ export function createCli(io = {}) {
             "Warning: the web UI is not built (packages/web/dist is missing); serving the API only. Run `pnpm build` to build it.",
           );
         }
+        const exposure = exposureWarning(opts.host);
+        if (exposure) writeErr(exposure);
         const handle = await startServer({
           repos,
           defaultRepoId: defaultRepoId ?? repos[0].id,
           port,
           host: opts.host,
+          allowedHosts: opts.allowHost,
           staticDir,
         });
         const url = `http://${opts.host}:${handle.port}`;
