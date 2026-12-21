@@ -441,6 +441,57 @@ describe("SZZ through filtered commits", () => {
   });
 });
 
+describe("SZZ on history that starts at history.since", () => {
+  it("links lines to indexed commits and records older lines as not indexed", async () => {
+    const repo = makeRepo();
+    const t = 1_702_400_000;
+    const src = (/** @type {number} */ a, /** @type {number} */ b) =>
+      `export function f(x) {\n  const a = x + ${a};\n  return a * ${b};\n}\n`;
+    commitFiles(repo, { "f.js": src(1, 1) }, "feat: f", t);
+    commitFiles(repo, { "f.js": src(9, 1) }, "feat: tweak a", t + 60);
+    const since = commitFiles(
+      repo,
+      { "g.js": "export const g = 1;\n" },
+      "feat: g",
+      t + 120,
+    );
+    const late = commitFiles(
+      repo,
+      { "f.js": src(9, 7) },
+      "feat: tweak b",
+      t + 180,
+    );
+    const fix = commitFiles(
+      repo,
+      { "f.js": src(2, 2) },
+      "fix: both values",
+      t + 240,
+    );
+    const db = memoryDb();
+    await fullPipeline(db, repo, parseConfig({ history: { since } }));
+
+    const links = /** @type {Array<{ suspect: string }>} */ (
+      db
+        .prepare(
+          "SELECT DISTINCT suspect_commit_oid AS suspect FROM szz_links WHERE fix_commit_oid = ?",
+        )
+        .all(fix)
+    );
+    // "tweak a" predates the indexed history: only "tweak b" can be linked.
+    expect(links.map((l) => l.suspect)).toEqual([late]);
+    const dropped = /** @type {Array<{ detail: string }>} */ (
+      db
+        .prepare(
+          "SELECT detail FROM index_issues WHERE kind = 'szz_blame_lines_dropped'",
+        )
+        .all()
+    );
+    expect(dropped.map((d) => d.detail)).toEqual([
+      expect.stringMatching(/not_indexed=1/),
+    ]);
+  });
+});
+
 describe("SZZ per-run budget", () => {
   it("reports unanalysed commits and resumes from the checkpoint", async () => {
     const repo = makeRepo();

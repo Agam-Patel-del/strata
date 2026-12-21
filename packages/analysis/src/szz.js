@@ -270,8 +270,17 @@ export function parsePorcelainBlame(blameText, fallbackPath) {
  * @param {string} targetPath
  * @param {boolean} firstParentOnly
  * @param {string[]} ignoreRevs
+ * @param {string|null} [boundaryOid] blame stops here (`<boundary>..<target>`):
+ *   lines older than the indexed history are not traced through it
  */
-function blameArgs(ranges, targetOid, targetPath, firstParentOnly, ignoreRevs) {
+function blameArgs(
+  ranges,
+  targetOid,
+  targetPath,
+  firstParentOnly,
+  ignoreRevs,
+  boundaryOid = null,
+) {
   return [
     "blame",
     "-w",
@@ -283,7 +292,7 @@ function blameArgs(ranges, targetOid, targetPath, firstParentOnly, ignoreRevs) {
     ...(firstParentOnly ? ["--first-parent"] : []),
     ...ignoreRevs.flatMap((rev) => ["--ignore-rev", rev]),
     ...ranges.map((r) => `-L${r.startLine},${r.endLine}`),
-    targetOid,
+    boundaryOid ? `${boundaryOid}..${targetOid}` : targetOid,
     "--",
     targetPath,
   ];
@@ -416,6 +425,23 @@ export async function runSzz(db, repoPath, config, options = {}) {
   let chunksStarted = 0;
   const maxBlameLines = config.analysis.szzMaxBlameLinesPerHunk;
   const firstParentOnly = config.history.mode === "first-parent";
+  // An index that starts at `history.since` cannot link a line to a commit before
+  // it, so blame stops at the oldest indexed commit's parent: neither it nor its
+  // ancestors are indexed. Blame then marks older lines as boundary lines instead
+  // of tracing them through the rest of the history (vscode, last 5,000 commits:
+  // SZZ 594 s -> 218 s, identical links and issues). Only with `since`: in a
+  // shallow clone that parent may be missing.
+  const boundaryOid = config.history.since
+    ? (/** @type {{ parent_oid: string }|undefined} */ (
+        db
+          .prepare(
+            `SELECT p.parent_oid FROM commits c
+               JOIN commit_parents p ON p.commit_oid = c.oid AND p.ord = 0
+               ORDER BY c.seq ASC LIMIT 1`,
+          )
+          .get()
+      )?.parent_oid ?? null)
+    : null;
 
   const selectCommits = db.prepare(`
     SELECT oid, seq, message, file_count, skipped_reason
@@ -629,6 +655,7 @@ export async function runSzz(db, repoPath, config, options = {}) {
                 targetPath,
                 firstParentOnly,
                 ignoreRevs,
+                boundaryOid,
               ),
             ).then(
               (res) => ({ res, error: null }),
