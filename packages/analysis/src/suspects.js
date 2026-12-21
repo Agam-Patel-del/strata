@@ -7,7 +7,7 @@ const SYMBOL_CHUNK_SIZE = 500;
 
 /**
  * @typedef {object} SuspectEvidence
- * @property {'behavior_change'|'signature_change'|'symbol_added'|'refactor_change'|'szz_link'|'fix_proximity'|'author_churn'|'cochange_spike'|'recent_change'} kind
+ * @property {'behavior_change'|'signature_change'|'symbol_added'|'refactor_change'|'szz_link'|'fix_proximity'|'author_churn'|'cochange_spike'|'recent_change'|'same_file_change'} kind
  * @property {number} weight
  * @property {string} detail
  */
@@ -106,6 +106,18 @@ const REGRESSION_CLASSES = new Set(["behavior", "signature", "add"]);
  * in any one of them.
  */
 const LARGE_COMMIT_RECENCY = 0.5;
+/**
+ * Commits that changed the symbol's file but not the symbol are suspects too: a
+ * regression in a function can come from a helper or a shared object next to it
+ * (zod: size caps and object parsing changed in schemas.ts broke other functions
+ * there). They weigh a fifth of a change to the symbol, so they rank after its
+ * recent behavior changes, and fade by the same rule as the file keeps changing.
+ * Read at query time from `file_changes`, at most SAME_FILE_SUSPECTS per symbol.
+ */
+const SAME_FILE_WEIGHT = 0.2;
+const SAME_FILE_SUSPECTS = 10;
+/** Default of `limits.maxFilesPerCommitForCochange`, for an index scored before v5. */
+const DEFAULT_LARGE_COMMIT_FILES = 30;
 
 /**
  * Inputs a suspect ranking depends on beyond per-symbol rows: if the co-change or
@@ -557,6 +569,11 @@ export function computeSuspects(db, config, options = {}) {
     db.exec("DELETE FROM temp.suspects_dirty");
     setMeta.run("analysis_suspects_seq", String(maxSeq));
     setMeta.run("analysis_suspects_input_key", inputKey);
+    // Same-file suspects are scored at query time with the same limit.
+    setMeta.run(
+      "analysis_suspects_large_commit_files",
+      String(largeCommitFiles),
+    );
   });
   // One transaction for the whole pass: rows are written per chunk of symbols (memory
   // stays bounded by the chunk), but readers see the change only at commit.
@@ -565,8 +582,13 @@ export function computeSuspects(db, config, options = {}) {
   return { symbolsProcessed, suspectsWritten, incremental };
 }
 
+/** @param {number} n */
+const fade = (n) => 1 / (1 + Math.log1p(n));
+
 /**
  * Retrieve ranked regression suspects for a symbol, each with its evidence and "suspect" label.
+ * Commits that changed the symbol's file but not the symbol follow its own changes
+ * (evidence `same_file_change`, `changeClass` null).
  * @param {import("better-sqlite3").Database} db
  * @param {number} symbolId
  * @param {{ sinceOid?: string, sinceSeq?: number, limit?: number, budget?: ReturnType<typeof createQueryBudget> }} [options]
@@ -594,6 +616,7 @@ export function getSuspectsForSymbol(db, symbolId, options = {}) {
     sinceSeq = Math.max(sinceSeq, commitRow.seq);
   }
 
+  const budget = options.budget ?? createQueryBudget(Infinity);
   const rows =
     /** @type {{ rows: Array<{ symbol_id: number, commit_oid: string, commit_seq: number, score: number, rank: number, label: string, evidence_json: string, author_name: string|null, author_email: string|null, authored_at: number, message: string|null, change_class: string|null }>, partial: boolean }} */ (
       collectWithBudget(
@@ -611,29 +634,129 @@ export function getSuspectsForSymbol(db, symbolId, options = {}) {
         `,
         ),
         [symbolId, sinceSeq, limit],
-        {
-          maxRows: limit,
-          budget: options.budget ?? createQueryBudget(Infinity),
-        },
+        { maxRows: limit, budget },
       )
     ).rows;
+
+  /** @type {Array<Omit<SuspectEntry, "rank">>} */
+  const entries = rows.map((row) => ({
+    symbolId: row.symbol_id,
+    commitOid: row.commit_oid,
+    commitSeq: row.commit_seq,
+    authorName: row.author_name,
+    authorEmail: row.author_email,
+    authoredAt: row.authored_at,
+    message: row.message,
+    changeClass: row.change_class,
+    score: row.score,
+    label: /** @type {'suspect'} */ ("suspect"),
+    evidence: JSON.parse(row.evidence_json),
+  }));
+  entries.push(...sameFileSuspects(db, symbolId, sinceSeq, budget));
+  // Same order as the stored ranks, which the symbol's own suspects keep.
+  entries.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.commitSeq - a.commitSeq ||
+      a.commitOid.localeCompare(b.commitOid),
+  );
 
   return {
     symbolId,
     label: "suspect",
-    suspects: rows.map((row, idx) => ({
-      symbolId: row.symbol_id,
-      commitOid: row.commit_oid,
-      commitSeq: row.commit_seq,
-      authorName: row.author_name,
-      authorEmail: row.author_email,
-      authoredAt: row.authored_at,
-      message: row.message,
-      changeClass: row.change_class,
-      score: row.score,
-      rank: sinceSeq > 0 ? idx + 1 : row.rank,
-      label: "suspect",
-      evidence: JSON.parse(row.evidence_json),
-    })),
+    suspects: entries
+      .slice(0, limit)
+      .map((entry, idx) => ({ ...entry, rank: idx + 1 })),
   };
+}
+
+/**
+ * The most recent commits that changed the symbol's current file but not the
+ * symbol, since the symbol is in that file.
+ * @param {import("better-sqlite3").Database} db
+ * @param {number} symbolId
+ * @param {number} sinceSeq
+ * @param {ReturnType<typeof createQueryBudget>} budget
+ * @returns {Array<Omit<SuspectEntry, "rank">>}
+ */
+function sameFileSuspects(db, symbolId, sinceSeq, budget) {
+  const latest = /** @type {{ path: string }|undefined} */ (
+    db
+      .prepare(
+        "SELECT path FROM symbol_versions WHERE symbol_id = ? ORDER BY commit_seq DESC, id DESC LIMIT 1",
+      )
+      .get(symbolId)
+  );
+  if (!latest) return [];
+  const largeCommitFiles = Number(
+    /** @type {{ value: string }|undefined} */ (
+      db
+        .prepare(
+          "SELECT value FROM meta WHERE key = 'analysis_suspects_large_commit_files'",
+        )
+        .get()
+    )?.value ?? DEFAULT_LARGE_COMMIT_FILES,
+  );
+  const found =
+    /** @type {Array<{ oid: string, seq: number, author_name: string|null, author_email: string|null, authored_at: number, message: string|null, file_count: number }>} */ (
+      collectWithBudget(
+        db.prepare(`
+          SELECT c.oid, c.seq, c.author_name, c.author_email, c.authored_at, c.message, c.file_count
+          FROM file_changes fc
+          JOIN commits c ON c.oid = fc.commit_oid
+          WHERE fc.path = ?
+            AND c.seq >= ?
+            AND c.seq >= (SELECT MIN(commit_seq) FROM symbol_versions WHERE symbol_id = ? AND path = ?)
+            AND fc.commit_oid NOT IN (SELECT commit_oid FROM symbol_versions WHERE symbol_id = ?)
+          ORDER BY c.seq DESC
+          LIMIT ?
+        `),
+        [
+          latest.path,
+          sinceSeq,
+          symbolId,
+          latest.path,
+          symbolId,
+          SAME_FILE_SUSPECTS,
+        ],
+        { maxRows: SAME_FILE_SUSPECTS, budget },
+      ).rows
+    );
+  return found.map((c, later) => {
+    const large = c.file_count > largeCommitFiles;
+    const weight = Number(
+      (
+        SAME_FILE_WEIGHT *
+        RECENCY_WEIGHT *
+        fade(later) *
+        (large ? LARGE_COMMIT_RECENCY : 1)
+      ).toFixed(4),
+    );
+    return {
+      symbolId,
+      commitOid: c.oid,
+      commitSeq: c.seq,
+      authorName: c.author_name,
+      authorEmail: c.author_email,
+      authoredAt: c.authored_at,
+      message: c.message,
+      changeClass: null,
+      score: weight,
+      label: /** @type {'suspect'} */ ("suspect"),
+      evidence: [
+        {
+          kind: /** @type {SuspectEvidence["kind"]} */ ("same_file_change"),
+          weight,
+          detail:
+            `Changed ${latest.path} but not this symbol; ` +
+            (later === 0
+              ? "the most recent such commit"
+              : `${later} later such commit(s)`) +
+            (large
+              ? ` (halved: the commit changed ${c.file_count} files, over the limit of ${largeCommitFiles})`
+              : ""),
+        },
+      ],
+    };
+  });
 }

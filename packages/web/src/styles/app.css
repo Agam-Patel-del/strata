@@ -1936,11 +1936,9 @@ html.is-resizing .body {
 
 /* A dragged timeline width always leaves the change at least 420px. */
 .history.has-timeline-w {
-  grid-template-columns: clamp(
-      300px,
-      var(--timeline-w),
-      calc(100% - 420px)
-    ) minmax(0, 1fr);
+  grid-template-columns:
+    clamp(300px, var(--timeline-w), calc(100% - 420px))
+    minmax(0, 1fr);
 }
 
 /* Placed explicitly: the resize handle shares the timeline's cell. */
@@ -3338,6 +3336,9 @@ html.is-resizing .body {
 }
 .ev-cochange_spike {
   background: var(--cls-move);
+}
+.ev-same_file_change {
+  background: var(--cls-unknown);
 }
 .suspect-score {
   font-size: 11.5px;

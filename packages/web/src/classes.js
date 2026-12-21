@@ -54,4 +54,5 @@ export const EVIDENCE_LABELS = /** @type {Record<string, string>} */ ({
   fix_proximity: "Close to a fix",
   author_churn: "Author churn",
   cochange_spike: "Co-change spike",
+  same_file_change: "Same file",
 });

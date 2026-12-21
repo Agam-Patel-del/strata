@@ -275,7 +275,7 @@ The file's place in the import graph at the selected version's commit: files tha
 
 "Suspects" with the count and "Ranked by evidence. Not proof of cause. Confirm with `strata bisect`." Each suspect is a card: a rank circle (the first solid `--danger`, its card outlined), commit subject, class, hash, date and author, the score, and a bar split by evidence kind in proportion to each kind's weight. "Why? · N signals" opens the evidence rows (kind, weight, detail). The first 12 show, then "Show all N". With none: "No suspects: no change to this symbol carries regression evidence." Below: **Structural events** (renames, moves, splits and merges from refactor attribution). Clicking either selects that commit's version.
 
-Evidence colors: recency `--accent`, behavior and signature their class colors, born `--cls-add`, refactor `--cls-refactor`, SZZ link `--danger`, fix proximity `--cls-rename`, author churn `--ink-3`, co-change spike `--cls-move`.
+Evidence colors: recency `--accent`, behavior and signature their class colors, born `--cls-add`, refactor `--cls-refactor`, SZZ link `--danger`, fix proximity `--cls-rename`, author churn `--ink-3`, co-change spike `--cls-move`, same file `--cls-unknown`. A same-file suspect (it changed the symbol's file, not the symbol) shows a "Same file" chip and opens its evidence when clicked, since it has no version in the timeline.
 
 ### 8.12 Index health
 

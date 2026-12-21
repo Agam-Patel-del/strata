@@ -16,6 +16,7 @@ import { analyzeRepository } from "../../analysis/src/index.js";
 import { startServer } from "@strata/server";
 import { App } from "../src/App.js";
 import { FileViewerPanel } from "../src/components/FileViewerPanel.js";
+import { EvidencePanel } from "../src/components/EvidencePanel.js";
 import {
   CochangeGraphPanel,
   loadCytoscape,
@@ -195,6 +196,34 @@ describe("web UI virtualization, graph caps, and diff", () => {
     expect(typeof lib).toBe("function");
     expect(await loadCytoscape()).toBe(lib);
     expect(render(partners)).not.toContain("Loading graph");
+  });
+
+  it("marks a suspect that changed the file but not the symbol", () => {
+    /** @param {string} oid @param {number} rank @param {string|null} cls @param {string} kind */
+    const suspect = (oid, rank, cls, kind) => ({
+      commitOid: oid,
+      commitSeq: 10 - rank,
+      authorName: "A",
+      authoredAt: 1_700_000_000,
+      message: `commit ${oid}`,
+      changeClass: cls,
+      score: 1 / rank,
+      rank,
+      evidence: [{ kind, weight: 1 / rank, detail: "d" }],
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(EvidencePanel, {
+        suspects: [
+          suspect("a".repeat(40), 1, "behavior", "behavior_change"),
+          suspect("b".repeat(40), 2, null, "same_file_change"),
+        ],
+      }),
+    );
+    expect(html).toContain("Same file");
+    expect(html).not.toContain("Unclassified");
+    expect(html).toContain("This commit changed the file, not this symbol");
+    expect(html).toContain("Show this version in the timeline");
+    expect(html).toContain("ev-same_file_change");
   });
 
   it("caps each side of a file's import neighborhood", () => {

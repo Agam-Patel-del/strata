@@ -136,7 +136,9 @@ symbol's commits that also changed the partner. `--limit <n>` (default 25).
 
 Commits ranked as likely sources of a regression in this symbol, each with the
 evidence behind its score (recent behavior change, SZZ links from later bug
-fixes, author churn, co-change activity). `--since <rev>` keeps suspects at or
+fixes, author churn, co-change activity). Recent commits that changed the
+symbol's file but not the symbol follow its own changes, marked "Same file", and
+a commit over the co-change file limit counts half as recent. `--since <rev>` keeps suspects at or
 after a revision (a commit, tag, branch or `HEAD~n`); one git cannot resolve
 exits 2, and one outside the indexed history exits 3. `--limit <n>` (default 20).
 

@@ -92,7 +92,14 @@ export function EvidencePanel({
             { className: "suspects" },
             list.map((s, idx) => {
               const open = expanded === s.commitOid;
-              const info = classInfo(s.changeClass);
+              // A commit that changed the symbol's file but not the symbol: it is
+              // not in the symbol's timeline, so it opens its evidence instead.
+              const sameFile = s.evidence.some(
+                (e) => e.kind === "same_file_change",
+              );
+              const info = sameFile
+                ? { id: "unknown", label: "Same file" }
+                : classInfo(s.changeClass);
               return h(
                 "li",
                 {
@@ -105,8 +112,13 @@ export function EvidencePanel({
                   {
                     type: "button",
                     className: "suspect-main",
-                    onClick: () => onSelectCommit?.(s.commitOid),
-                    title: "Show this version in the timeline",
+                    onClick: () =>
+                      sameFile
+                        ? setExpanded(open ? null : s.commitOid)
+                        : onSelectCommit?.(s.commitOid),
+                    title: sameFile
+                      ? "This commit changed the file, not this symbol"
+                      : "Show this version in the timeline",
                   },
                   h("span", { className: "suspect-rank mono" }, String(s.rank)),
                   h(

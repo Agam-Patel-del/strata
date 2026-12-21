@@ -682,6 +682,75 @@ describe("suspect ranking over time", () => {
   });
 });
 
+describe("same-file suspects", () => {
+  it("lists recent commits to the symbol's file after the symbol's own changes", async () => {
+    const repo = makeRepo();
+    const t = 1_702_300_000;
+    const src = (/** @type {number} */ f, /** @type {number} */ g) =>
+      `export function f(x) {\n  return x + ${f};\n}\n\nexport function g(x) {\n  return x * ${g};\n}\n`;
+    const born = commitFiles(repo, { "m.js": src(1, 1) }, "feat: m", t);
+    const changeF = commitFiles(
+      repo,
+      { "m.js": src(2, 1) },
+      "feat: f2",
+      t + 60,
+    );
+    const olderG = commitFiles(
+      repo,
+      { "m.js": src(2, 2) },
+      "feat: g2",
+      t + 120,
+    );
+    const newerG = commitFiles(
+      repo,
+      { "m.js": src(2, 3) },
+      "feat: g3",
+      t + 180,
+    );
+    commitFiles(
+      repo,
+      { "other.js": "export const o = 1;\n" },
+      "feat: o",
+      t + 240,
+    );
+    const db = memoryDb();
+    await fullPipeline(db, repo, parseConfig({}));
+
+    const sym = resolveSymbolAtLocation(db, { path: "m.js", line: 1 }).symbol;
+    const id = /** @type {any} */ (sym).symbolId;
+    const suspects = getSuspectsForSymbol(db, id).suspects;
+    expect(suspects.map((s) => s.commitOid)).toEqual([
+      changeF,
+      born,
+      newerG,
+      olderG,
+    ]);
+    expect(suspects.map((s) => s.rank)).toEqual([1, 2, 3, 4]);
+    const [, , newest, older] = suspects;
+    expect(newest.changeClass).toBeNull();
+    expect(newest.evidence).toEqual([
+      {
+        kind: "same_file_change",
+        weight: 0.3,
+        detail: "Changed m.js but not this symbol; the most recent such commit",
+      },
+    ]);
+    expect(newest.score).toBe(0.3);
+    expect(older.evidence[0].detail).toBe(
+      "Changed m.js but not this symbol; 1 later such commit(s)",
+    );
+    expect(older.score).toBeLessThan(newest.score);
+
+    // --since applies to them too, and ranks restart at 1.
+    const since = getSuspectsForSymbol(db, id, { sinceOid: olderG }).suspects;
+    expect(since.map((s) => [s.commitOid, s.rank])).toEqual([
+      [newerG, 1],
+      [olderG, 2],
+    ]);
+    expect(getSuspectsForSymbol(db, id, { limit: 3 }).suspects).toHaveLength(3);
+  });
+});
+
 describe("co-change evidence for suspects", () => {
   it("counts the co-change partners changed in the same commit, incrementally as in a full pass", async () => {
     const repo = makeRepo();
