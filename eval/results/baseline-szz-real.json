@@ -1,52 +1,52 @@
 {
   "overall": {
-    "cases": 40,
-    "reachable": 32,
-    "recognizedAsFix": 32,
+    "cases": 42,
+    "reachable": 33,
+    "recognizedAsFix": 34,
     "suspects": {
-      "top1": 0.55,
-      "top3": 0.75,
-      "top5": 0.8
+      "top1": 0.5238,
+      "top3": 0.7381,
+      "top5": 0.7857
     },
     "suspectsReachable": {
-      "top1": 0.6875,
-      "top3": 0.9375,
-      "top5": 0.9375
+      "top1": 0.6667,
+      "top3": 0.9394,
+      "top5": 0.9394
     },
     "recencyBaseline": {
-      "top1": 0.525,
-      "top3": 0.725,
-      "top5": 0.75
+      "top1": 0.5,
+      "top3": 0.7143,
+      "top5": 0.7381
     },
     "szz": {
-      "top1": 0.425,
-      "top3": 0.45,
-      "top5": 0.45
+      "top1": 0.4286,
+      "top3": 0.4524,
+      "top5": 0.4524
     }
   },
   "regression": {
-    "cases": 27,
-    "reachable": 19,
-    "recognizedAsFix": 27,
+    "cases": 29,
+    "reachable": 20,
+    "recognizedAsFix": 29,
     "suspects": {
-      "top1": 0.3704,
-      "top3": 0.6296,
-      "top5": 0.7037
+      "top1": 0.3448,
+      "top3": 0.6207,
+      "top5": 0.6897
     },
     "suspectsReachable": {
-      "top1": 0.5263,
-      "top3": 0.8947,
-      "top5": 0.8947
+      "top1": 0.5,
+      "top3": 0.9,
+      "top5": 0.9
     },
     "recencyBaseline": {
-      "top1": 0.3333,
-      "top3": 0.6296,
-      "top5": 0.6296
+      "top1": 0.3103,
+      "top3": 0.6207,
+      "top5": 0.6207
     },
     "szz": {
-      "top1": 0.4444,
-      "top3": 0.4815,
-      "top5": 0.4815
+      "top1": 0.4483,
+      "top3": 0.4828,
+      "top5": 0.4828
     }
   },
   "revert": {
@@ -258,6 +258,15 @@
     },
     {
       "repo": "zod",
+      "fix": "7f789defd7",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    },
+    {
+      "repo": "zod",
       "fix": "23edf4844b",
       "kind": "revert",
       "reachable": true,
@@ -299,6 +308,15 @@
       "reachable": true,
       "strataRank": 1,
       "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "zod",
+      "fix": "036b39f4d2",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 2,
+      "recencyRank": 3,
       "szzRank": 1
     },
     {

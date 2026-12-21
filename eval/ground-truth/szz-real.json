@@ -212,6 +212,20 @@
         "symbol": "packages/zod/src/v4/core/schemas.ts:3887",
         "kind": "regression",
         "evidence": "message: v4.4.0 tightened object parsing to reject absent keys, which broke .catch(); that change is #5661 (b6066b3e, in $ZodObject), the fix is in $ZodCatch"
+      },
+      {
+        "fix": "036b39f4d2aed770d894911299f249f06e1beed9",
+        "introducer": "6176dcb570186c4945223fa83bcf3221cbfa1af5",
+        "symbol": "packages/zod/src/v4/core/regexes.ts:129",
+        "kind": "regression",
+        "evidence": "message: \"z.iso.datetime() has accepted 2020-01-01T06:15Z since #4680 ... the refactor collapsed them onto a single seconds-optional source\"; #4680 (6176dcb5) changed datetime and timeSource"
+      },
+      {
+        "fix": "7f789defd73ee35f3099ab5c2091cb19bd2b3578",
+        "introducer": "767f320318986e422f524b939f1a7174544fda2e",
+        "symbol": "packages/zod/src/v4/core/schemas.ts:2757",
+        "kind": "regression",
+        "evidence": "message: z.record() rejected objects with \"the ~standard property added by z.toJSONSchema() since v4.2.0\"; #5477 (767f3203) added Object.defineProperty(finalized, \"~standard\") in to-json-schema.ts, the fix is in $ZodRecord's parse"
       }
     ],
     "react": [
