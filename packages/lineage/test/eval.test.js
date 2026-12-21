@@ -19,5 +19,5 @@ describe("lineage evaluation baseline", () => {
       first.baselines.gitLogL.renameMoveRecall,
     );
     expect(first.strata.nonLinkChecks.violations).toBe(0);
-  }, 30_000);
+  });
 });
