@@ -538,7 +538,7 @@ export function getSuspectsForSymbol(db, symbolId, options = {}) {
     if (!commitRow) {
       throw Object.assign(
         new Error(
-          `Commit ${options.sinceOid} is not in the index (it may predate history.since, or be on a branch first-parent history does not follow)`,
+          `Commit ${options.sinceOid} is not in the index: it may be newer than the last strata index run, predate history.since, or be on a branch first-parent history does not follow`,
         ),
         { code: "SINCE_NOT_INDEXED" },
       );
