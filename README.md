@@ -162,7 +162,9 @@ switch between them in the UI. With `<repo>`, the UI opens on that one.
 opened read-only, so you can keep the server running and re-run
 `strata index` in another terminal. If the port is taken (another
 `strata serve` is still running), it says so and exits; stop the other one or
-pass `--port`.
+pass `--port`. An index that cannot be read (corrupt, or not a Strata index)
+is reported at startup and listed as unavailable in the UI; if it is the
+`<repo>` you named, or none can be read, `serve` exits with an error.
 
 The server has no authentication: anyone who can reach it can read the source
 of every served repository. It answers only requests addressed to an IP
@@ -319,6 +321,8 @@ re-parsing); changing history settings asks for `--reindex`.
   runs Node with a 4096 MiB heap (set `STRATA_HEAP_MB` to change it, or pass
   `--max-old-space-size` in `NODE_OPTIONS`).
 - **An error with no detail:** set `STRATA_DEBUG=1` to print the stack trace.
+- **`serve` says it cannot read an index:** the file is damaged or is not a
+  Strata index. Delete it and run `strata index <repo>` to rebuild it.
 - **`serve` answers 403 "Host not allowed":** open it by IP address or
   `localhost`, or start it with `--allow-host <name>`.
 

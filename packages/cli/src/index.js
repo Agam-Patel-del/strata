@@ -40,7 +40,11 @@ import {
   getSuspectsForSymbol,
   runBisect,
 } from "@strata/analysis";
-import { isLoopbackHost, startServer } from "@strata/server";
+import {
+  checkIndexReadable,
+  isLoopbackHost,
+  startServer,
+} from "@strata/server";
 
 export const EXIT_CODES = {
   OK: 0,
@@ -902,6 +906,48 @@ export function createCli(io = {}) {
         (a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path),
       );
 
+      // An index that cannot be read would answer 500 on every request; say so
+      // now, and never open the UI on one.
+      /** @type {Map<string, string>} */
+      const unreadable = new Map();
+      for (const r of repos) {
+        const reason = checkIndexReadable(r.dbPath);
+        if (reason) unreadable.set(r.id, reason);
+      }
+      const fixHint = (/** @type {{ path: string, dbPath: string }} */ r) =>
+        `delete ${r.dbPath} and run \`strata index ${r.path}\` to rebuild it`;
+      if (defaultRepoId && unreadable.has(defaultRepoId)) {
+        const r = /** @type {(typeof repos)[number]} */ (
+          repos.find((x) => x.id === defaultRepoId)
+        );
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          `Cannot read the index for ${r.name} at ${r.dbPath}: ${unreadable.get(r.id)}. To fix it, ${fixHint(r)}.`,
+        );
+        return;
+      }
+      const readable = repos.filter((r) => !unreadable.has(r.id));
+      if (readable.length === 0) {
+        fail(
+          opts.json,
+          EXIT_CODES.ERROR,
+          `None of the ${repos.length} indexed repositories can be read (${repos
+            .map((r) => `${r.name}: ${unreadable.get(r.id)}`)
+            .join("; ")}).`,
+        );
+        return;
+      }
+      for (const r of repos) {
+        const reason = unreadable.get(r.id);
+        if (reason) {
+          writeErr(
+            `Warning: cannot read the index for ${r.name} (${reason}); it is listed as unavailable. To fix it, ${fixHint(r)}.`,
+          );
+        }
+      }
+      const openOn = defaultRepoId ?? readable[0].id;
+
       try {
         const webDistDir = resolve(
           dirname(fileURLToPath(import.meta.url)),
@@ -917,16 +963,14 @@ export function createCli(io = {}) {
         if (exposure) writeErr(exposure);
         const handle = await startServer({
           repos,
-          defaultRepoId: defaultRepoId ?? repos[0].id,
+          defaultRepoId: openOn,
           port,
           host: opts.host,
           allowedHosts: opts.allowHost,
           staticDir,
         });
         const url = `http://${opts.host}:${handle.port}`;
-        const opening =
-          repos.find((r) => r.id === (defaultRepoId ?? repos[0].id)) ??
-          repos[0];
+        const opening = repos.find((r) => r.id === openOn) ?? readable[0];
         emitResult(
           opts.json,
           {
@@ -938,6 +982,8 @@ export function createCli(io = {}) {
               name: r.name,
               path: r.path,
               dbPath: r.dbPath,
+              available: !unreadable.has(r.id),
+              error: unreadable.get(r.id) ?? null,
             })),
           },
           [

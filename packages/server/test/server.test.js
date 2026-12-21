@@ -14,6 +14,7 @@ import {
 import { buildLineage, resolveSymbolAtLocation } from "@strata/lineage";
 import { analyzeRepository } from "@strata/analysis";
 import {
+  checkIndexReadable,
   createApp,
   createHostCheck,
   isLoopbackHost,
@@ -587,6 +588,33 @@ describe("several repositories in one server", () => {
     } finally {
       await handle.close();
     }
+  });
+
+  it("tells a readable index from a missing, corrupt or empty one", async () => {
+    const one = await indexedRepo(
+      "strata-multi-readable-",
+      "export function one() {\n  return 1;\n}\n",
+    );
+    expect(checkIndexReadable(one.dbPath)).toBeNull();
+
+    const dir = makeTempDir("strata-unreadable-");
+    expect(checkIndexReadable(join(dir, "missing.db"))).toMatch(/not found/);
+    const corrupt = join(dir, "corrupt.db");
+    writeFileSync(corrupt, "not a database, just text\n".repeat(200));
+    expect(checkIndexReadable(corrupt)).toMatch(/not a database/);
+    const empty = join(dir, "empty.db");
+    openDatabase(empty).close();
+    // Migrated but never indexed has the tables: readable.
+    expect(checkIndexReadable(empty)).toBeNull();
+    // A valid SQLite file that is not a Strata index.
+    const scratch = openDatabase(join(dir, "scratch.db"));
+    const Database = /** @type {any} */ (scratch).constructor;
+    scratch.close();
+    const foreign = join(dir, "foreign.db");
+    const other = new Database(foreign);
+    other.exec("CREATE TABLE t (x)");
+    other.close();
+    expect(checkIndexReadable(foreign)).toMatch(/no such table/);
   });
 
   it("checks Host headers by name, port and binding", () => {

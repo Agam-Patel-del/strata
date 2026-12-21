@@ -1173,6 +1173,29 @@ export function createApp(options) {
  */
 
 /**
+ * Whether an index can be served: it opens read-only and has the tables the API
+ * reads. Cheap (a page read per table), so `strata serve` can check every
+ * repository before it starts.
+ * @param {string} dbPath
+ * @returns {string|null} null when readable, otherwise the reason
+ */
+export function checkIndexReadable(dbPath) {
+  if (!existsSync(dbPath)) return "Index file not found";
+  /** @type {import("better-sqlite3").Database|null} */
+  let db = null;
+  try {
+    db = openReadOnlyDatabase(dbPath);
+    db.prepare("SELECT 1 FROM commits LIMIT 1").get();
+    db.prepare("SELECT 1 FROM symbols LIMIT 1").get();
+    return null;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  } finally {
+    db?.close();
+  }
+}
+
+/**
  * Express app serving several indexed repositories, each with its own read-only
  * database opened on first use:
  *

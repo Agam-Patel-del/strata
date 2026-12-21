@@ -1,5 +1,11 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -567,6 +573,97 @@ describe("bin.js", () => {
     const unknown = runBin(["no-such-command"], env);
     expect(unknown.status).toBe(1);
     expect(unknown.stderr).toMatch(/unknown command/);
+  });
+
+  it("serve refuses an unreadable index it was asked for, and opens on a readable one", async () => {
+    const home = makeTempDir("strata-bin-serve-home-");
+    const good = makeTempDir("strata-bin-good-");
+    execFileSync("git", ["init", "-b", "main"], { cwd: good });
+    execFileSync("git", ["config", "user.name", "CLI Test"], { cwd: good });
+    execFileSync("git", ["config", "user.email", "cli@example.com"], {
+      cwd: good,
+    });
+    commitFiles(
+      good,
+      { "a.js": "export function a() {\n  return 1;\n}\n" },
+      "init",
+      1_730_000_000,
+    );
+    expect(
+      runBin(["index", good, "--json"], { STRATA_HOME: home }).status,
+    ).toBe(0);
+    // "aaa" sorts first, so without the check the UI would open on it.
+    const bad = makeTempDir("strata-bin-bad-");
+    mkdirSync(join(bad, ".strata"));
+    const badDb = join(bad, ".strata", "index.db");
+    writeFileSync(badDb, "not a database\n");
+    const registry = join(home, "repos.json");
+    const reg = JSON.parse(readFileSync(registry, "utf8"));
+    reg.repos.push({
+      id: "aaa000000000",
+      name: "aaa",
+      path: bad,
+      dbPath: badDb,
+      indexedAt: "2026-01-01T00:00:00.000Z",
+    });
+    writeFileSync(registry, JSON.stringify(reg));
+
+    const named = runBin(["serve", bad, "--port", "0"], { STRATA_HOME: home });
+    expect(named.status).toBe(EXIT_CODES.ERROR);
+    expect(named.stderr).toMatch(/Cannot read the index for .*not a database/);
+    expect(named.stderr).toContain(`strata index ${bad}`);
+
+    const child = spawn(
+      process.execPath,
+      [BIN, "serve", "--port", "0", "--json"],
+      { env: { ...process.env, STRATA_HOME: home } },
+    );
+    let out = "";
+    let err = "";
+    child.stderr.on("data", (c) => {
+      err += c;
+    });
+    try {
+      const started = await new Promise((resolveStart, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error(`serve did not start: ${err}`)),
+          20_000,
+        );
+        child.stdout.on("data", (c) => {
+          out += c;
+          try {
+            const parsed = JSON.parse(out);
+            clearTimeout(timer);
+            resolveStart(parsed);
+          } catch {
+            // not the whole object yet
+          }
+        });
+        child.on("exit", () => reject(new Error(`serve exited: ${err}`)));
+      });
+      const info = /** @type {any} */ (started);
+      expect(info.defaultRepoId).not.toBe("aaa000000000");
+      expect(
+        info.repos.map((/** @type {any} */ r) => [r.name, r.available]),
+      ).toEqual([
+        ["aaa", false],
+        [expect.any(String), true],
+      ]);
+      expect(err).toMatch(/Warning: cannot read the index for aaa/);
+    } finally {
+      child.kill("SIGINT");
+    }
+
+    // Nothing readable: an error, not a server full of 500s.
+    writeFileSync(
+      registry,
+      JSON.stringify({
+        repos: reg.repos.filter((/** @type {any} */ r) => r.name === "aaa"),
+      }),
+    );
+    const none = runBin(["serve", "--port", "0"], { STRATA_HOME: home });
+    expect(none.status).toBe(EXIT_CODES.ERROR);
+    expect(none.stderr).toMatch(/None of the 1 indexed repositories/);
   });
 
   it("warns when serve is reachable from other machines", () => {

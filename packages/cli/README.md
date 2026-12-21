@@ -8,7 +8,7 @@ Commander-based CLI for Strata (`strata`):
 - `strata cochange <repo> <path>:<line> [--db path] [--limit N]`
 - `strata suspects <repo> <path>:<line> [--db path] [--since rev] [--limit N]`
 - `strata bisect <repo> --good <rev> --bad <rev> --cmd "<test command>"`
-- `strata serve [repo] [--db path] [--port N] [--host addr] [--allow-host name]...`: serves every repository in the registry (plus `<repo>`, which the UI opens on), with the web UI when it is built (`pnpm build`), otherwise the API only, with a warning; exits with an error when the port is in use. Answers only requests whose `Host` is an IP address, `localhost`, the `--host` name or an `--allow-host` name (DNS-rebinding guard), and warns when `--host` is reachable from other machines
+- `strata serve [repo] [--db path] [--port N] [--host addr] [--allow-host name]...`: serves every repository in the registry (plus `<repo>`, which the UI opens on), with the web UI when it is built (`pnpm build`), otherwise the API only, with a warning; exits with an error when the port is in use. Checks that each index can be read first: an unreadable one is listed as unavailable with a warning and never opened on, and `serve` fails when it is the named `<repo>` or none can be read. Answers only requests whose `Host` is an IP address, `localhost`, the `--host` name or an `--allow-host` name (DNS-rebinding guard), and warns when `--host` is reachable from other machines
 - `strata repos [--json]` / `strata repos remove <repo>`: the registry of indexed repositories (`$STRATA_HOME/repos.json`, default `~/.strata`), written by every successful `strata index`
 - `strata eval [--write-result]`
 

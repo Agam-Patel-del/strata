@@ -2,7 +2,7 @@
 
 Express + Zod HTTP query API for Strata:
 
-- Opens the SQLite index in **read-only** mode (`openReadOnlyDatabase`).
+- Opens the SQLite index in **read-only** mode (`openReadOnlyDatabase`). `checkIndexReadable(dbPath)` reports whether an index opens and has the tables the API reads, without scanning it.
 - `startServer` refuses (`403`) requests whose `Host` header is not an IP address, `localhost`/`*.localhost`, the bound host, this machine's name when bound to every interface, or one of `allowedHosts` (`createHostCheck`), so a DNS-rebinding page cannot read the API.
 - Validates all path and query parameters with `zod`, returning HTTP `400` on invalid input and `404` on missing entities.
 - Enforces cursor pagination (`cursor`, `limit`, `nextCursor`, `hasMore`), a hard response size cap (`maxResponseBytes`), and a per-query time budget (`queryBudgetMs`, setting `partial: true` if exceeded or when index issues exist).
