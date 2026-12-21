@@ -2,7 +2,7 @@
 
 // Scale benchmark on pinned public repositories.
 //
-//   node bench/real.js [name ...] [--write]
+//   node bench/real.js [name ...] [--write] [--last=<n>]
 //
 // Clones each repo in bench/repos.json as a bare repository under .cache/bench-repos
 // (once), pins HEAD to the listed SHA, and measures: full index time per stage,
@@ -12,6 +12,9 @@
 // The incremental index runs in a fresh process, as a later `strata index` does;
 // peak RSS is the larger of the two processes'.
 // --write stores the report in bench/results/<name>.json as the baseline.
+// --last=<n> indexes only the last n first-parent commits (`history.since`), to see
+// how time and memory grow with history on a repository too large to index whole;
+// only files changed in those commits are indexed. Reports are then never written.
 
 import { spawnSync } from "node:child_process";
 import {
@@ -53,11 +56,11 @@ const rootDir = join(benchDir, "..");
 const resultsDir = join(benchDir, "results");
 
 /**
- * This process's peak RSS in MB. On Linux, VmHWM: getrusage's maxrss survives
- * fork and exec, so a child spawned by a large process would report its parent's
- * RSS at spawn time.
+ * Peak RSS of this process since the last `resetPeakRss()`, in MB. On Linux,
+ * VmHWM: getrusage's maxrss survives fork and exec, so a child spawned by a large
+ * process would report its parent's RSS at spawn time.
  */
-function peakRssMb() {
+function stagePeakRssMb() {
   try {
     const status = readFileSync("/proc/self/status", "utf8");
     const match = /^VmHWM:\s+(\d+) kB/m.exec(status);
@@ -66,6 +69,29 @@ function peakRssMb() {
     // Not Linux.
   }
   return process.resourceUsage().maxRSS / 1024;
+}
+
+/** Highest peak of the stages measured so far, which reset the kernel's mark. */
+let earlierPeakMb = 0;
+
+/**
+ * Start a new peak, so each stage reports its own. Linux resets VmHWM to the
+ * current RSS on writing 5 to clear_refs; elsewhere the peak stays cumulative.
+ * @returns {boolean} whether the peak was reset
+ */
+function resetPeakRss() {
+  earlierPeakMb = Math.max(earlierPeakMb, stagePeakRssMb());
+  try {
+    writeFileSync("/proc/self/clear_refs", "5");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** This process's peak RSS in MB, over every stage. */
+function peakRssMb() {
+  return Math.max(earlierPeakMb, stagePeakRssMb());
 }
 
 /** @param {string} dir */
@@ -98,8 +124,13 @@ function latency(values) {
   };
 }
 
+/** Peak RSS of each stage of the last pipeline run, in MB (Linux only). */
+/** @type {Record<string, number>} */
+let stagePeaks = {};
+
 /**
- * Time a synchronous or async step and record it.
+ * Time a synchronous or async step and record it, with its own peak RSS (the
+ * stage's high-water mark, which includes memory left over from earlier stages).
  * @template T
  * @param {Record<string, number>} timings
  * @param {string} name
@@ -107,10 +138,16 @@ function latency(values) {
  * @returns {Promise<T>}
  */
 async function timed(timings, name, fn) {
+  const reset = resetPeakRss();
   const start = performance.now();
   const result = await fn();
   timings[name] = Number((performance.now() - start).toFixed(1));
-  console.error(`  ${name}: ${(timings[name] / 1000).toFixed(1)} s`);
+  const peak = reset ? Number(stagePeakRssMb().toFixed(1)) : null;
+  if (peak !== null) stagePeaks[name] = peak;
+  console.error(
+    `  ${name}: ${(timings[name] / 1000).toFixed(1)} s` +
+      (peak !== null ? `, peak ${peak.toFixed(0)} MB` : ""),
+  );
   return result;
 }
 
@@ -122,6 +159,7 @@ async function timed(timings, name, fn) {
 async function fullPipeline(db, repoDir, config) {
   /** @type {Record<string, number>} */
   const timings = {};
+  stagePeaks = {};
   const history = await timed(timings, "historyAndSymbols", () =>
     indexRepository(db, repoDir, config),
   );
@@ -158,11 +196,39 @@ async function fullPipeline(db, repoDir, config) {
   });
   return {
     timings,
+    stagePeakRssMb: { ...stagePeaks },
     history,
     szz,
     lineageBlobCache: lineage.blobCache,
     lineageMemoryReliefs: lineage.memoryReliefs,
   };
+}
+
+/** Commits to index with --last, or 0 for the whole history. */
+const lastCommits = Number(
+  process.env.STRATA_BENCH_LAST ??
+    process.argv.find((a) => a.startsWith("--last="))?.slice(7) ??
+    0,
+);
+if (
+  !Number.isInteger(lastCommits) ||
+  lastCommits < 0 ||
+  (lastCommits > 0 && lastCommits <= 100)
+) {
+  console.error("--last must be a whole number of commits above 100");
+  process.exit(2);
+}
+
+/**
+ * The benchmark's config: with --last, history starts n first-parent commits
+ * before the pinned SHA.
+ * @param {{ sha: string }} repo
+ * @param {string} repoDir
+ */
+function benchConfig(repo, repoDir) {
+  if (!lastCommits) return parseConfig({});
+  const since = git(["rev-parse", `${repo.sha}~${lastCommits}`], repoDir);
+  return parseConfig({ history: { since } });
 }
 
 /** @param {{ name: string, kind: string, url: string, sha: string }} repo */
@@ -172,14 +238,15 @@ async function benchRepo(repo) {
   rmSync(workDir, { recursive: true, force: true });
   mkdirSync(workDir, { recursive: true });
   const dbPath = join(workDir, "index.db");
-  const config = parseConfig({});
+  const config = benchConfig(repo, repoDir);
 
   const totalCommits = Number(git(["rev-list", "--count", "HEAD"], repoDir));
   const fpCommits = Number(
     git(["rev-list", "--count", "--first-parent", "HEAD"], repoDir),
   );
   console.error(
-    `[${repo.name}] ${fpCommits} first-parent commits (${totalCommits} total)`,
+    `[${repo.name}] ${fpCommits} first-parent commits (${totalCommits} total)` +
+      (lastCommits ? `; indexing the last ${lastCommits}` : ""),
   );
 
   // Full index up to 100 first-parent commits before the pinned SHA.
@@ -211,7 +278,7 @@ async function benchRepo(repo) {
   if (incChild.status !== 0) {
     throw new Error(`incremental run failed with status ${incChild.status}`);
   }
-  /** @type {{ ms: number, timings: Record<string, number>, history: Awaited<ReturnType<typeof indexRepository>>, maxRssMb: number }} */
+  /** @type {{ ms: number, timings: Record<string, number>, stagePeakRssMb: Record<string, number>, history: Awaited<ReturnType<typeof indexRepository>>, maxRssMb: number }} */
   const inc = JSON.parse(incChild.stdout);
   const incMs = inc.ms;
   const reopened = openDatabase(dbPath);
@@ -317,7 +384,11 @@ async function benchRepo(repo) {
       node: process.version,
       platform: process.platform,
     },
-    history: { firstParentCommits: fpCommits, totalCommits },
+    history: {
+      firstParentCommits: fpCommits,
+      totalCommits,
+      lastCommits: lastCommits || null,
+    },
     full: {
       commits: full.history.commitCount,
       ms: Number(fullMs.toFixed(1)),
@@ -325,6 +396,7 @@ async function benchRepo(repo) {
         (full.history.commitCount / (fullMs / 1000)).toFixed(1),
       ),
       stagesMs: full.timings,
+      stagePeakRssMb: full.stagePeakRssMb,
       blobs: full.history.symbolIndex,
       szzFixCommits: full.szz.fixCommitsScanned,
       lineageBlobCache: full.lineageBlobCache,
@@ -334,6 +406,7 @@ async function benchRepo(repo) {
       commits: inc.history.commitCount,
       ms: Number(incMs.toFixed(1)),
       stagesMs: inc.timings,
+      stagePeakRssMb: inc.stagePeakRssMb,
       blobs: inc.history.symbolIndex,
     },
     peakRssMb: Number(maxRssMb.toFixed(1)),
@@ -372,13 +445,18 @@ if (incrementalDb && selected.length === 1) {
   const repoDir = prepareRepo(selected[0]);
   const db = openDatabase(incrementalDb);
   const start = performance.now();
-  const run = await fullPipeline(db, repoDir, parseConfig({}));
+  const run = await fullPipeline(
+    db,
+    repoDir,
+    benchConfig(selected[0], repoDir),
+  );
   const ms = Number((performance.now() - start).toFixed(1));
   db.close();
   console.log(
     JSON.stringify({
       ms,
       timings: run.timings,
+      stagePeakRssMb: run.stagePeakRssMb,
       history: run.history,
       maxRssMb: peakRssMb(),
     }),
@@ -397,7 +475,11 @@ if (selected.length > 1 || !process.env.STRATA_BENCH_CHILD) {
       ],
       {
         stdio: "inherit",
-        env: { ...process.env, STRATA_BENCH_CHILD: "1" },
+        env: {
+          ...process.env,
+          STRATA_BENCH_CHILD: "1",
+          STRATA_BENCH_LAST: String(lastCommits),
+        },
       },
     );
     if (child.status !== 0) process.exit(child.status ?? 1);
@@ -407,7 +489,7 @@ if (selected.length > 1 || !process.env.STRATA_BENCH_CHILD) {
 for (const repo of selected) {
   const report = await benchRepo(repo);
   console.log(JSON.stringify(report, null, 2));
-  if (write) {
+  if (write && !lastCommits) {
     mkdirSync(resultsDir, { recursive: true });
     writeFileSync(
       join(resultsDir, `${repo.name}.json`),
