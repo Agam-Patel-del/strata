@@ -1,7 +1,6 @@
 // @ts-check
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import cytoscape from "cytoscape";
 import {
   buildCochangeGraphElements,
   DEFAULT_GRAPH_NODE_CAP,
@@ -11,6 +10,30 @@ import { leafName, splitPath } from "../format.js";
 import { Icon } from "./Icon.js";
 
 const h = React.createElement;
+
+/** @typedef {typeof import("cytoscape")} Cytoscape */
+
+/**
+ * Cytoscape is most of the bundle and only this panel uses it, so it is loaded
+ * the first time the panel draws a graph, then kept.
+ * @type {Cytoscape|null}
+ */
+let loadedCytoscape = null;
+/** @type {Promise<Cytoscape>|null} */
+let loadingCytoscape = null;
+
+/** @returns {Promise<Cytoscape>} */
+export function loadCytoscape() {
+  loadingCytoscape ??= import("cytoscape").then(
+    (m) => (loadedCytoscape = m.default),
+    (err) => {
+      // Let a later attempt try again (for example after a rebuild).
+      loadingCytoscape = null;
+      throw err;
+    },
+  );
+  return loadingCytoscape;
+}
 
 /** Golden angle: spreads partners evenly around the root without clumping. */
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
@@ -48,7 +71,27 @@ export function CochangeGraphPanel({
   const [nodeCap, setNodeCap] = useState(DEFAULT_GRAPH_NODE_CAP);
   const [hovered, setHovered] = useState(/** @type {number|null} */ (null));
   const containerRef = useRef(/** @type {HTMLDivElement|null} */ (null));
-  const cyRef = useRef(/** @type {cytoscape.Core|null} */ (null));
+  const cyRef = useRef(/** @type {import("cytoscape").Core|null} */ (null));
+  const [graphReady, setGraphReady] = useState(loadedCytoscape !== null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const wantsGraph = rootSymbol !== null && partners.length > 0;
+
+  useEffect(() => {
+    if (graphReady || !wantsGraph) return undefined;
+    let alive = true;
+    setLoadFailed(false);
+    loadCytoscape().then(
+      () => {
+        if (alive) setGraphReady(true);
+      },
+      () => {
+        if (alive) setLoadFailed(true);
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [graphReady, wantsGraph]);
 
   const graphData = useMemo(
     () =>
@@ -61,7 +104,9 @@ export function CochangeGraphPanel({
   const maxSupport = Math.max(1, ...partners.map((p) => p.support));
 
   useEffect(() => {
-    if (!containerRef.current || !graphData || !rootSymbol) return undefined;
+    const cytoscape = loadedCytoscape;
+    if (!cytoscape || !containerRef.current || !graphData || !rootSymbol)
+      return undefined;
     const ink = cssVar("--ink", "#ede7dc");
     const ink3 = cssVar("--ink-3", "#807a6f");
     const line = cssVar("--line-strong", "#3d3a34");
@@ -246,7 +291,7 @@ export function CochangeGraphPanel({
       cy.destroy();
       cyRef.current = null;
     };
-  }, [graphData, resolvedTheme]);
+  }, [graphReady, graphData, resolvedTheme]);
 
   useEffect(() => {
     const cy = cyRef.current;
@@ -301,6 +346,15 @@ export function CochangeGraphPanel({
               role: "img",
               "aria-label": `Co-change constellation of ${rootSymbol.qualifiedName}`,
             }),
+            graphReady
+              ? null
+              : h(
+                  "p",
+                  { className: "cochange-loading", role: "status" },
+                  loadFailed
+                    ? "The graph could not be loaded. Reload the page to try again; the list beside it has every partner."
+                    : "Loading graph…",
+                ),
             h(
               "div",
               { className: "cochange-key" },

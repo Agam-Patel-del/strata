@@ -84,6 +84,9 @@ links and the browser's back button work.
   data without fetching (used by tests).
 - `src/components/`: one file per panel. `src/styles/tokens.css` holds the two
   themes (Graphite dark, Paper light) and the change-class colors.
+- Cytoscape (about 450 KB, more than half the code) is loaded with `import()`
+  the first time the co-change graph draws, so the first page load does not
+  carry it; keep it out of static imports.
 - `src/virtualize.js`, `src/graph.js` (graph node caps), `src/diff.js`,
   `src/fileTree.js` (the rail's folder tree), `src/layout.js` (pane widths),
   `src/highlight.js`, `src/search.js`: logic with unit tests in `test/`.

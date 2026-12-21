@@ -16,6 +16,10 @@ import { analyzeRepository } from "../../analysis/src/index.js";
 import { startServer } from "@strata/server";
 import { App } from "../src/App.js";
 import { FileViewerPanel } from "../src/components/FileViewerPanel.js";
+import {
+  CochangeGraphPanel,
+  loadCytoscape,
+} from "../src/components/CochangeGraphPanel.js";
 import { CoreSample, LAYER_HEIGHT } from "../src/components/CoreSample.js";
 import { DependencyExplorerPanel } from "../src/components/DependencyExplorerPanel.js";
 import { Overview } from "../src/components/Overview.js";
@@ -157,6 +161,40 @@ describe("web UI virtualization, graph caps, and diff", () => {
     const depGraph = buildDependencyGraphElements(nodes, edges);
     expect(depGraph.renderedNodes).toBe(DEFAULT_GRAPH_NODE_CAP);
     expect(depGraph.hasMore).toBe(true);
+  });
+
+  it("loads the graph library only when a co-change graph is drawn", async () => {
+    const root = { symbolId: 1, qualifiedName: "rootFn", path: "src/root.js" };
+    const partners = [
+      {
+        symbolId: 2,
+        path: "src/b.js",
+        qualifiedName: "partner",
+        kind: "function",
+        support: 4,
+        confidence: 0.8,
+        reverseConfidence: 0.6,
+        weight: 3,
+      },
+    ];
+    const render = (/** @type {typeof partners} */ list) =>
+      renderToStaticMarkup(
+        React.createElement(CochangeGraphPanel, {
+          rootSymbol: root,
+          partners: list,
+        }),
+      );
+    // Before the library has loaded, the stage says so; the list is there.
+    const before = render(partners);
+    expect(before).toContain("Loading graph");
+    expect(before).toContain("partner");
+    // No partners, no graph to wait for.
+    expect(render([])).not.toContain("Loading graph");
+
+    const lib = await loadCytoscape();
+    expect(typeof lib).toBe("function");
+    expect(await loadCytoscape()).toBe(lib);
+    expect(render(partners)).not.toContain("Loading graph");
   });
 
   it("caps each side of a file's import neighborhood", () => {
