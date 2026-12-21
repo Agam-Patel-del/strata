@@ -21,7 +21,7 @@
     },
     "byType": {
       "modified": {
-        "tp": 28,
+        "tp": 27,
         "fp": 0,
         "fn": 0,
         "precision": 1,
@@ -53,7 +53,7 @@
         "f1": 1
       },
       "merged": {
-        "tp": 13,
+        "tp": 14,
         "fp": 0,
         "fn": 0,
         "precision": 1,
