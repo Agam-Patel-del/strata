@@ -587,6 +587,99 @@ describe("suspect ranking over time", () => {
       /3 change\(s\) to this symbol since the fix/,
     );
   });
+
+  it("weighs a rewrite as a behavior change, but not a rename of locals", async () => {
+    const repo = makeRepo();
+    const t = 1_702_100_000;
+    /** @param {string} v @param {number} cases */
+    const src = (v, cases) =>
+      `export function f(${v}) {\n  const a = ${v} + 1;\n  const b = a * 2;\n` +
+      Array.from(
+        { length: cases },
+        (_, i) => `  if (${v} === ${i}) return lookup(${i}, b);\n`,
+      ).join("") +
+      "  return b;\n}\n";
+    commitFiles(repo, { "f.js": src("x", 0) }, "feat: f", t);
+    const rewrite = commitFiles(
+      repo,
+      { "f.js": src("x", 12) },
+      "refactor: table lookups",
+      t + 60,
+    );
+    const rename = commitFiles(
+      repo,
+      { "f.js": src("y", 12) },
+      "refactor: rename x",
+      t + 120,
+    );
+    const db = memoryDb();
+    const config = parseConfig({});
+    await fullPipeline(db, repo, config);
+    expect(
+      db
+        .prepare("SELECT change_class FROM symbol_versions ORDER BY commit_seq")
+        .all()
+        .map((/** @type {any} */ r) => r.change_class),
+    ).toEqual(["add", "refactor", "refactor"]);
+
+    const sym = resolveSymbolAtLocation(db, { path: "f.js", line: 1 }).symbol;
+    const suspects = getSuspectsForSymbol(
+      db,
+      /** @type {any} */ (sym).symbolId,
+    ).suspects;
+    // The rewrite changed the normalized AST: it is the newest change that can
+    // introduce a regression, weighed like a behavior change.
+    expect(suspects[0].commitOid).toBe(rewrite);
+    expect(suspects[0].evidence).toContainEqual(
+      expect.objectContaining({ kind: "refactor_change", weight: 0.3 }),
+    );
+    expect(suspects[0].evidence.map((e) => e.kind)).toContain("recent_change");
+    // The rename of locals kept it: a refactor weight and no recency.
+    const renamed = suspects.find((s) => s.commitOid === rename);
+    expect(renamed?.evidence).toContainEqual(
+      expect.objectContaining({ kind: "refactor_change", weight: 0.05 }),
+    );
+    expect(renamed?.evidence.map((e) => e.kind)).not.toContain("recent_change");
+  });
+
+  it("halves recency for a commit over the co-change file limit", async () => {
+    const repo = makeRepo();
+    const t = 1_702_200_000;
+    const body = (/** @type {number} */ k) =>
+      `export function f(x) {\n  return x + ${k};\n}\n`;
+    commitFiles(repo, { "f.js": body(1) }, "feat: f", t);
+    const focused = commitFiles(
+      repo,
+      { "f.js": body(2) },
+      "feat: start at 2",
+      t + 60,
+    );
+    /** @type {Record<string, string>} */
+    const codemod = { "f.js": body(3) };
+    for (let i = 0; i < 31; i++)
+      codemod[`other/${i}.js`] = `export const v = ${i};\n`;
+    const large = commitFiles(repo, codemod, "chore: codemod", t + 120);
+    const db = memoryDb();
+    const config = parseConfig({});
+    await fullPipeline(db, repo, config);
+
+    const sym = resolveSymbolAtLocation(db, { path: "f.js", line: 1 }).symbol;
+    const suspects = getSuspectsForSymbol(
+      db,
+      /** @type {any} */ (sym).symbolId,
+    ).suspects;
+    const recency = (/** @type {string} */ oid) =>
+      suspects
+        .find((s) => s.commitOid === oid)
+        ?.evidence.find((e) => e.kind === "recent_change");
+    expect(recency(large)?.weight).toBe(0.75);
+    expect(recency(large)?.detail).toMatch(
+      /halved: the commit changed 32 files, over the limit of 30/,
+    );
+    // The focused change, one change older, now leads the 32-file codemod.
+    expect(suspects[0].commitOid).toBe(focused);
+    expect(suspects[1].commitOid).toBe(large);
+  });
 });
 
 describe("co-change evidence for suspects", () => {

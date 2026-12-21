@@ -44,8 +44,10 @@ const CHANGE_CLASS_WEIGHTS = /** @type {Record<string, number>} */ ({
  *   2: recency of the change, and SZZ links fade as the symbol changes after their fix.
  *   3: every class weight has an evidence item (scores unchanged).
  *   4: recency leads (weight 1.5, half for a signature-only change).
+ *   5: a refactor that rewrote the symbol counts as a behavior change; recency is
+ *      halved for a commit over the co-change file limit.
  */
-const SCORING_VERSION = 4;
+const SCORING_VERSION = 5;
 
 /** Evidence for each change class that carries weight. */
 const CLASS_EVIDENCE =
@@ -70,6 +72,19 @@ const CLASS_EVIDENCE =
   });
 
 /**
+ * A refactor whose normalized AST changed: the symbol was rewritten, split or
+ * merged. Only a consistent rename of locals keeps the normalized AST, so a
+ * rewrite can change behavior and is weighed as a behavior change. On the
+ * real-repository corpus, "Refactored router" (express 80e9ffbf) introduced a
+ * regression and ranked last among ten suspects with the refactor weight.
+ */
+const REWRITE_EVIDENCE = {
+  kind: /** @type {SuspectEvidence["kind"]} */ ("refactor_change"),
+  detail:
+    "Commit rewrote, split or merged the symbol (normalized AST changed), which can change behavior",
+};
+
+/**
  * Weight of the most recent behavior or signature change to a symbol. Suspects
  * answer "what caused the regression I see now", before it is fixed: on real
  * repositories the most recent change is the best single predictor (eval/real/szz.js:
@@ -84,14 +99,22 @@ const RECENCY_WEIGHT = 1.5;
 const SIGNATURE_ONLY_RECENCY = 0.5;
 /** Change classes that can introduce a regression, for recency. */
 const REGRESSION_CLASSES = new Set(["behavior", "signature", "add"]);
+/**
+ * Share of the recency weight for a commit over the co-change file limit
+ * (`limits.maxFilesPerCommitForCochange`): a codemod, a dependency bump or a flag
+ * cleanup changes many symbols mechanically and rarely introduces the regression
+ * in any one of them.
+ */
+const LARGE_COMMIT_RECENCY = 0.5;
 
 /**
  * Inputs a suspect ranking depends on beyond per-symbol rows: if the co-change or
- * SZZ configuration or the scoring rules changed, every symbol's ranking may have
- * changed.
+ * SZZ configuration, the large-commit limit or the scoring rules changed, every
+ * symbol's ranking may have changed.
  * @param {import("better-sqlite3").Database} db
+ * @param {number} largeCommitFiles
  */
-function suspectsInputKey(db) {
+function suspectsInputKey(db, largeCommitFiles) {
   const get = db.prepare("SELECT value FROM meta WHERE key = ?");
   /** @param {string} key */
   const value = (key) =>
@@ -101,6 +124,7 @@ function suspectsInputKey(db) {
     CLASSIFIER_VERSION,
     value("analysis_cochange_config_hash"),
     value("analysis_szz_config_hash"),
+    largeCommitFiles,
   ]);
 }
 
@@ -117,11 +141,12 @@ function suspectsInputKey(db) {
  * Atomic: each pass runs in one transaction, so readers see either the old or the
  * new suspects, never a partial table.
  * @param {import("better-sqlite3").Database} db
- * @param {import("@strata/core/config").StrataConfig} _config
+ * @param {import("@strata/core/config").StrataConfig} config
  * @param {{ rebuild?: boolean }} [options]
  * @returns {{ symbolsProcessed: number, suspectsWritten: number, incremental: boolean }}
  */
-export function computeSuspects(db, _config, options = {}) {
+export function computeSuspects(db, config, options = {}) {
+  const largeCommitFiles = config.limits.maxFilesPerCommitForCochange;
   const getMeta = db.prepare("SELECT value FROM meta WHERE key = ?");
   const setMeta = db.prepare(
     "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -129,7 +154,7 @@ export function computeSuspects(db, _config, options = {}) {
   const doneSeqRaw = /** @type {{ value: string }|undefined} */ (
     getMeta.get("analysis_suspects_seq")
   )?.value;
-  const inputKey = suspectsInputKey(db);
+  const inputKey = suspectsInputKey(db, largeCommitFiles);
   const storedKey = /** @type {{ value: string }|undefined} */ (
     getMeta.get("analysis_suspects_input_key")
   )?.value;
@@ -164,8 +189,8 @@ export function computeSuspects(db, _config, options = {}) {
     "DELETE FROM suspects WHERE symbol_id = ?",
   );
   const selectSymbolVersions = db.prepare(`
-    SELECT sv.commit_oid, sv.commit_seq, sv.path, sv.change_class,
-           c.author_name, c.author_email, c.authored_at, c.message
+    SELECT sv.commit_oid, sv.commit_seq, sv.path, sv.change_class, sv.normalized_hash,
+           c.author_name, c.author_email, c.authored_at, c.message, c.file_count
     FROM symbol_versions sv
     JOIN commits c ON c.oid = sv.commit_oid
     WHERE sv.symbol_id = ?
@@ -264,10 +289,21 @@ export function computeSuspects(db, _config, options = {}) {
         if (incremental) deleteSuspectsForSymbol.run(sym.id);
 
         const versions =
-          /** @type {Array<{ commit_oid: string, commit_seq: number, path: string, change_class: string|null, author_name: string|null, author_email: string|null, authored_at: number, message: string|null }>} */ (
+          /** @type {Array<{ commit_oid: string, commit_seq: number, path: string, change_class: string|null, normalized_hash: string|null, author_name: string|null, author_email: string|null, authored_at: number, message: string|null, file_count: number }>} */ (
             selectSymbolVersions.all(sym.id)
           );
         if (versions.length === 0) continue;
+
+        // The class each version is scored as: a refactor that changed the
+        // normalized AST (a rewrite, split or merge) is scored as a behavior change.
+        const scoredClasses = versions.map((v, i) => {
+          const cls = v.change_class ?? "add";
+          if (cls !== "refactor") return cls;
+          const prev = i > 0 ? versions[i - 1] : null;
+          return prev && prev.normalized_hash === v.normalized_hash
+            ? "refactor"
+            : "rewrite";
+        });
 
         const szzRows =
           /** @type {Array<{ fix_commit_oid: string, fix_commit_seq: number, suspect_commit_oid: string, suspect_commit_seq: number, symbol_id: number|null, path: string, blamed_lines: number, evidence_json: string }>} */ (
@@ -301,7 +337,11 @@ export function computeSuspects(db, _config, options = {}) {
         // Time is measured per symbol, in its own later behavior/signature changes, so
         // it means the same in a busy and a quiet part of the code.
         const changeSeqs = versions
-          .filter((v) => REGRESSION_CLASSES.has(v.change_class ?? "add"))
+          .filter(
+            (_, i) =>
+              REGRESSION_CLASSES.has(scoredClasses[i]) ||
+              scoredClasses[i] === "rewrite",
+          )
           .map((v) => v.commit_seq)
           .sort((a, b) => a - b);
         /** @param {number} seq changes to the symbol strictly after `seq` */
@@ -343,8 +383,11 @@ export function computeSuspects(db, _config, options = {}) {
         /** @type {Array<{ commitOid: string, commitSeq: number, score: number, evidence: SuspectEvidence[] }>} */
         const candidates = [];
 
-        for (const v of versions) {
-          const cls = v.change_class ?? "add";
+        for (const [vi, v] of versions.entries()) {
+          const scored = scoredClasses[vi];
+          const rewrite = scored === "rewrite";
+          // A rewrite is weighed and timed as a behavior change.
+          const cls = rewrite ? "behavior" : scored;
           const classWeight = CHANGE_CLASS_WEIGHTS[cls] ?? 0;
           const directSzz = szzBySuspectOid.get(v.commit_oid) ?? [];
           const fallbackSzz =
@@ -366,7 +409,7 @@ export function computeSuspects(db, _config, options = {}) {
           if (classWeight > 0) {
             score += classWeight;
             // Every weighted class has an item, so evidence weights sum to the score.
-            const item = CLASS_EVIDENCE[cls];
+            const item = rewrite ? REWRITE_EVIDENCE : CLASS_EVIDENCE[cls];
             if (item) evidence.push({ ...item, weight: classWeight });
           }
 
@@ -375,18 +418,23 @@ export function computeSuspects(db, _config, options = {}) {
             // traced by SZZ yet, so without this the newest change ranks below old
             // commits whose bugs were fixed long ago.
             const later = changesAfter(v.commit_seq);
+            const large = v.file_count > largeCommitFiles;
             const recencyWeight =
               RECENCY_WEIGHT *
               decay(later) *
-              (cls === "signature" ? SIGNATURE_ONLY_RECENCY : 1);
+              (cls === "signature" ? SIGNATURE_ONLY_RECENCY : 1) *
+              (large ? LARGE_COMMIT_RECENCY : 1);
             score += recencyWeight;
             evidence.push({
               kind: "recent_change",
               weight: Number(recencyWeight.toFixed(4)),
               detail:
-                later === 0
+                (later === 0
                   ? "Most recent behavior or signature change to this symbol"
-                  : `${later} later behavior or signature change(s) to this symbol`,
+                  : `${later} later behavior or signature change(s) to this symbol`) +
+                (large
+                  ? ` (halved: the commit changed ${v.file_count} files, over the limit of ${largeCommitFiles})`
+                  : ""),
             });
           }
 
