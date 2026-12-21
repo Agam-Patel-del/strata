@@ -1,6 +1,9 @@
 {
   "version": 1,
   "labeledBy": "Claude (Strata maintainer session), from commit messages and diffs; to be spot-checked",
+  "historySince": {
+    "react": "48274a43aa708f63a7580142a4c1c1a47f31c1ac"
+  },
   "repos": {
     "express": [
       {
@@ -93,6 +96,20 @@
         "symbol": "lib/express/server.js:114",
         "kind": "revert",
         "evidence": "reverts 45590415"
+      },
+      {
+        "fix": "a25ef01da32a090b7cf7d3159cb6b283e62d89c5",
+        "introducer": "ca75492512dcb8d504b820cb07d84fa19cedced2",
+        "symbol": "lib/router/index.js:193",
+        "kind": "regression",
+        "evidence": "message: \"Fixed multiple param callback regression\"; ca754925 (multiple app.param() callbacks, 11 days earlier) added paramIndex but never reset it per param"
+      },
+      {
+        "fix": "9c87eed60eca5a489c83fdbe8e8ad431f2974931",
+        "introducer": "80e9ffbf5d23bfd5cf4f3c0ac3e8e230afac8c2d",
+        "symbol": "lib/router/index.js:180",
+        "kind": "regression",
+        "evidence": "message: \"Fixed OPTIONS regression preventing custom routing for this method\"; the router refactor 80e9ffbf (the day before) added the unconditional implied-OPTIONS return"
       }
     ],
     "ky": [
@@ -181,6 +198,99 @@
         "symbol": "src/types.ts:1598",
         "kind": "revert",
         "evidence": "reverts af57098d"
+      },
+      {
+        "fix": "84e416fbf4740527bbc8f319634f4e1b065bb42c",
+        "introducer": "942bf8cb9a4085e66f785c04b5a9a3ed6877709c",
+        "symbol": "packages/zod/src/v4/core/memoizer.ts:38",
+        "kind": "regression",
+        "evidence": "message: \"Regressed in #6387\"; #6387 (942bf8cb) wrote the for...in def walk in isRecursive that ran default getters"
+      },
+      {
+        "fix": "1cab69383fcdeae2a366d5e2a2fc4d8fc765d168",
+        "introducer": "b6066b3e4730fc8b966d13974b4abae8dce25df4",
+        "symbol": "packages/zod/src/v4/core/schemas.ts:3887",
+        "kind": "regression",
+        "evidence": "message: v4.4.0 tightened object parsing to reject absent keys, which broke .catch(); that change is #5661 (b6066b3e, in $ZodObject), the fix is in $ZodCatch"
+      }
+    ],
+    "react": [
+      {
+        "fix": "2dd9b7cf76c31df5d7e26e5199e3c362c3e94f95",
+        "introducer": "eb7f8b42c92ed804bbf7f700d2bdda276d591007",
+        "symbol": "packages/react-server-dom-esm/src/server/ReactFlightDOMServerNode.js:157",
+        "kind": "regression",
+        "evidence": "message: \"The bug was introduced in #33754\" (eb7f8b42, debugChannel check in renderToPipeableStream)"
+      },
+      {
+        "fix": "47905a79507f9ae5fc1bf633f7cbbd1894b9523b",
+        "introducer": "2805f0ed9e702454527839c0076a9979553c2fd7",
+        "symbol": "packages/react-reconciler/src/ReactFiberPerformanceTrack.js:210",
+        "kind": "regression",
+        "evidence": "message: \"Fixes a bug introduced in #34370\" (2805f0ed, logComponentRender missing else branch)"
+      },
+      {
+        "fix": "4b5d1c937e365ae4d4c27abd5e26f7467acb4fb0",
+        "introducer": "5a9921b839ad8e3cf0069f23c75045fa94373643",
+        "symbol": "packages/react-devtools-shared/src/utils.js:223",
+        "kind": "regression",
+        "evidence": "message: \"introduced in #34908\" (5a9921b8 added the activity slice operation that printOperationsArray decodes wrongly)"
+      },
+      {
+        "fix": "7f5d25e23e82adef262493794010385f1955f0b6",
+        "introducer": "e3ebcd54b98a4f8f5a9f7e63982fa75578b648ed",
+        "symbol": "packages/react/src/jsx/ReactJSXElement.js:848",
+        "kind": "regression",
+        "evidence": "message: \"Fix for an issue introduced in #28473\" (e3ebcd54, string ref coercion moved into cloneElement)"
+      },
+      {
+        "fix": "b8f50c93942929e0736941d2065bce5598d6484b",
+        "introducer": "85de6fde515148babd36eae2b7384ad8e62b732a",
+        "symbol": "packages/react-dom-bindings/src/client/ReactDOMComponent.js:387",
+        "kind": "regression",
+        "evidence": "message: \"We compared this previously but it regressed in #26501\" (85de6fde, setProp innerHTML)"
+      },
+      {
+        "fix": "b91823e21434ac665450e67ddc6f816710255938",
+        "introducer": "dd453071d976a2afc0c7fcd10f1821c621be61df",
+        "symbol": "packages/react-server-dom-esm/src/server/ReactFlightDOMServerNode.js:332",
+        "kind": "regression",
+        "evidence": "message: \"Fixes a regression from #36425\" (dd453071 changed ReactFlightReplyServer; the fix is in decodeReplyFromBusboy)"
+      },
+      {
+        "fix": "1cd5eb8e0edb0b3a1ba33de9c886d91627f8b5ac",
+        "introducer": "976e87ce22e417ae87395d4d0a5488eba3b07b02",
+        "symbol": "packages/react-reconciler/src/ReactFiberHooks.js:3079",
+        "kind": "regression",
+        "evidence": "message: \"Fix useDeferredValue regressions from #38266\" (976e87ce, updateDeferredValueImpl)"
+      },
+      {
+        "fix": "d85cf3e5ab6e049626a8bedddffbaec05c516195",
+        "introducer": "d6345482430952306fc83e62d4c14e2622fb1752",
+        "symbol": "packages/react-devtools-shared/src/devtools/views/Components/NativeStyleEditor/context.js:86",
+        "kind": "regression",
+        "evidence": "message: \"Looks like I've introduced a regression in #31956\" (d6345482, NativeStyleContextController)"
+      },
+      {
+        "fix": "377c5175f78e47a3f01d323ad6528a696c88b76e",
+        "introducer": "d962f35cac4e1b9e4c6d9320e60ca51037680296",
+        "symbol": "packages/react-devtools-extensions/src/backendManager.js:54",
+        "kind": "regression",
+        "evidence": "message: \"fixed backend manager logic (introduced in #26615)\" (d962f35c)"
+      },
+      {
+        "fix": "812075366552bb757aaa00ff55ecccd1e1e4c5fa",
+        "introducer": "14c50e344c2f639a9e08cc03b16cc7fc6c1d194a",
+        "symbol": "packages/react-devtools-extensions/src/background/messageHandlers.js:39",
+        "kind": "regression",
+        "evidence": "message: \"This regressed after #34185, where we added the Suspense boundary\" (14c50e34; the fix is in the extension message handler)"
+      },
+      {
+        "fix": "259980d2435e6cb70d1a13f5a121d8897d72188a",
+        "introducer": "3915aeb18cda79d2853c6f5360cf23b19456ea04",
+        "symbol": "packages/react-reconciler/src/ReactFiberThenable.js:122",
+        "kind": "regression",
+        "evidence": "message: \"Since #37772 landed the enableAsyncDebugInfo flag for OSS, this path runs for every use(thenable)\" (3915aeb1 removed the flag)"
       }
     ]
   }

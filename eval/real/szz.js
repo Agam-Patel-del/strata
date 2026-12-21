@@ -24,7 +24,9 @@
 // was introduced in a different function.
 //
 // Each repository is indexed into .cache/real-eval-szz/<repo>/index.db, from scratch on
-// every run, stopping at each case's checkpoint in history order.
+// every run, stopping at each case's checkpoint in history order. `historySince` in the
+// ground truth starts a large repository's history at a commit (`history.since`), so
+// the run indexes only the years its cases need; every introducer comes after it.
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -69,6 +71,20 @@ async function pipeline(db, repoDir, config) {
   await analyzeRepository(db, repoDir, config);
 }
 
+/**
+ * @param {string} repoDir
+ * @param {string} ancestor
+ * @param {string} oid
+ */
+function isAncestor(repoDir, ancestor, oid) {
+  try {
+    git(["merge-base", "--is-ancestor", ancestor, oid], repoDir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** @param {string[]} list @param {string} oid */
 function rankIn(list, oid) {
   const i = list.indexOf(oid);
@@ -78,9 +94,10 @@ function rankIn(list, oid) {
 /**
  * @param {string} name
  * @param {SzzCase[]} cases
+ * @param {string|null} since first commit of history to index, or null for all of it
  * @returns {Promise<{ results: CaseResult[], labelErrors: string[] }>}
  */
-async function evaluateRepo(name, cases) {
+async function evaluateRepo(name, cases, since) {
   const repo = pinnedRepos().find((r) => r.name === name);
   if (!repo)
     throw new Error(`no pinned repo named ${name} in bench/repos.json`);
@@ -90,7 +107,10 @@ async function evaluateRepo(name, cases) {
   mkdirSync(workDir, { recursive: true });
   const db = openDatabase(join(workDir, "index.db"));
   // One run must finish SZZ (the per-run budget would otherwise leave a backlog).
-  const config = parseConfig({ analysis: { szzMaxFixCommits: 1_000_000 } });
+  const config = parseConfig({
+    history: { since },
+    analysis: { szzMaxFixCommits: 1_000_000 },
+  });
   const resolver = makeResolver(db, repoDir);
 
   const order = new Map(
@@ -103,6 +123,10 @@ async function evaluateRepo(name, cases) {
   /** @type {CaseResult[]} */
   const results = [];
   for (const c of cases) {
+    if (since && !isAncestor(repoDir, since, c.introducer))
+      labelErrors.push(
+        `${name} ${c.introducer}: introducer predates historySince ${since}`,
+      );
     if (!order.has(c.fix))
       labelErrors.push(`${name} ${c.fix}: fix is not a first-parent commit`);
     if (!order.has(c.introducer))
@@ -271,9 +295,10 @@ const fmt = (h) => KS.map((k) => h[`top${k}`].toFixed(2)).join(" / ");
 
 async function main() {
   const args = new Set(process.argv.slice(2));
-  const gt = /** @type {{ repos: Record<string, SzzCase[]> }} */ (
-    JSON.parse(readFileSync(groundTruthPath, "utf8"))
-  );
+  const gt =
+    /** @type {{ repos: Record<string, SzzCase[]>, historySince?: Record<string, string> }} */ (
+      JSON.parse(readFileSync(groundTruthPath, "utf8"))
+    );
   /** @type {CaseResult[]} */
   const all = [];
   /** @type {string[]} */
@@ -282,7 +307,7 @@ async function main() {
   for (const [name, cases] of Object.entries(gt.repos)) {
     if (only && name !== only) continue;
     console.error(`[${name}] ${cases.length} cases`);
-    const r = await evaluateRepo(name, cases);
+    const r = await evaluateRepo(name, cases, gt.historySince?.[name] ?? null);
     all.push(...r.results);
     labelErrors.push(...r.labelErrors);
   }

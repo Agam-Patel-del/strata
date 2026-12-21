@@ -1,52 +1,52 @@
 {
   "overall": {
-    "cases": 25,
-    "reachable": 20,
-    "recognizedAsFix": 17,
+    "cases": 40,
+    "reachable": 32,
+    "recognizedAsFix": 32,
     "suspects": {
-      "top1": 0.68,
-      "top3": 0.8,
-      "top5": 0.8
+      "top1": 0.525,
+      "top3": 0.725,
+      "top5": 0.725
     },
     "suspectsReachable": {
-      "top1": 0.85,
-      "top3": 1,
-      "top5": 1
+      "top1": 0.6563,
+      "top3": 0.9063,
+      "top5": 0.9063
     },
     "recencyBaseline": {
-      "top1": 0.68,
-      "top3": 0.76,
-      "top5": 0.8
+      "top1": 0.525,
+      "top3": 0.725,
+      "top5": 0.75
     },
     "szz": {
-      "top1": 0.36,
-      "top3": 0.4,
-      "top5": 0.4
+      "top1": 0.425,
+      "top3": 0.45,
+      "top5": 0.45
     }
   },
   "regression": {
-    "cases": 12,
-    "reachable": 7,
-    "recognizedAsFix": 12,
+    "cases": 27,
+    "reachable": 19,
+    "recognizedAsFix": 27,
     "suspects": {
-      "top1": 0.4167,
-      "top3": 0.5833,
-      "top5": 0.5833
+      "top1": 0.3333,
+      "top3": 0.5926,
+      "top5": 0.5926
     },
     "suspectsReachable": {
-      "top1": 0.7143,
-      "top3": 1,
-      "top5": 1
+      "top1": 0.4737,
+      "top3": 0.8421,
+      "top5": 0.8421
     },
     "recencyBaseline": {
-      "top1": 0.4167,
-      "top3": 0.5833,
-      "top5": 0.5833
+      "top1": 0.3333,
+      "top3": 0.6296,
+      "top5": 0.6296
     },
     "szz": {
-      "top1": 0.3333,
-      "top3": 0.4167,
-      "top5": 0.4167
+      "top1": 0.4444,
+      "top3": 0.4815,
+      "top5": 0.4815
     }
   },
   "revert": {
@@ -96,11 +96,29 @@
     },
     {
       "repo": "express",
+      "fix": "9c87eed60e",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 10,
+      "recencyRank": 3,
+      "szzRank": 1
+    },
+    {
+      "repo": "express",
       "fix": "60d16eab77",
       "kind": "revert",
       "reachable": true,
       "strataRank": 1,
       "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "express",
+      "fix": "a25ef01da3",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 6,
+      "recencyRank": 6,
       "szzRank": null
     },
     {
@@ -249,6 +267,15 @@
     },
     {
       "repo": "zod",
+      "fix": "1cab69383f",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": 1
+    },
+    {
+      "repo": "zod",
       "fix": "c2be4f8190",
       "kind": "regression",
       "reachable": false,
@@ -272,6 +299,15 @@
       "reachable": true,
       "strataRank": 1,
       "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "zod",
+      "fix": "84e416fbf4",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 2,
+      "recencyRank": 2,
       "szzRank": 1
     },
     {
@@ -300,6 +336,105 @@
       "strataRank": null,
       "recencyRank": null,
       "szzRank": null
+    },
+    {
+      "repo": "react",
+      "fix": "377c5175f7",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "react",
+      "fix": "7f5d25e23e",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 2,
+      "recencyRank": 2,
+      "szzRank": null
+    },
+    {
+      "repo": "react",
+      "fix": "d85cf3e5ab",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 2,
+      "recencyRank": 2,
+      "szzRank": 1
+    },
+    {
+      "repo": "react",
+      "fix": "8120753665",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    },
+    {
+      "repo": "react",
+      "fix": "47905a7950",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": null
+    },
+    {
+      "repo": "react",
+      "fix": "2dd9b7cf76",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 3,
+      "recencyRank": 3,
+      "szzRank": null
+    },
+    {
+      "repo": "react",
+      "fix": "b91823e214",
+      "kind": "regression",
+      "reachable": false,
+      "strataRank": null,
+      "recencyRank": null,
+      "szzRank": null
+    },
+    {
+      "repo": "react",
+      "fix": "4b5d1c937e",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 3,
+      "recencyRank": 3,
+      "szzRank": 1
+    },
+    {
+      "repo": "react",
+      "fix": "b8f50c9394",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 22,
+      "recencyRank": 35,
+      "szzRank": null
+    },
+    {
+      "repo": "react",
+      "fix": "259980d243",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": 1
+    },
+    {
+      "repo": "react",
+      "fix": "1cd5eb8e0e",
+      "kind": "regression",
+      "reachable": true,
+      "strataRank": 1,
+      "recencyRank": 1,
+      "szzRank": 1
     }
   ]
 }
