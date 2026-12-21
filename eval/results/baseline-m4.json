@@ -7,9 +7,9 @@
     "top5": 1
   },
   "invariants": {
-    "totalSuspectRows": 10,
-    "suspectsWithEvidence": 10,
-    "suspectsLabeledSuspect": 10,
+    "totalSuspectRows": 7,
+    "suspectsWithEvidence": 7,
+    "suspectsLabeledSuspect": 7,
     "decoyRank1Violations": 0
   },
   "classification": {
