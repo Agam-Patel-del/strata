@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import http from "node:http";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -12,7 +13,12 @@ import {
 } from "@strata/core";
 import { buildLineage, resolveSymbolAtLocation } from "@strata/lineage";
 import { analyzeRepository } from "@strata/analysis";
-import { createApp, startServer } from "../src/index.js";
+import {
+  createApp,
+  createHostCheck,
+  isLoopbackHost,
+  startServer,
+} from "../src/index.js";
 
 /** @type {string[]} */
 const tempDirs = [];
@@ -540,6 +546,75 @@ describe("several repositories in one server", () => {
     } finally {
       await handle.close();
     }
+  });
+
+  it("serves only requests addressed to a name it is known by", async () => {
+    const one = await indexedRepo(
+      "strata-multi-host-",
+      "export function one() {\n  return 1;\n}\n",
+    );
+    const handle = await startServer({
+      dbPath: one.dbPath,
+      repoPath: one.repoDir,
+      port: 0,
+      allowedHosts: ["strata.test"],
+    });
+    /** @param {string} host */
+    const statusWithHost = (host) =>
+      new Promise((resolveStatus, reject) => {
+        const req = http.get(
+          {
+            host: "127.0.0.1",
+            port: handle.port,
+            path: "/api/status",
+            headers: { host },
+          },
+          (res) => {
+            res.resume();
+            resolveStatus(res.statusCode);
+          },
+        );
+        req.on("error", reject);
+      });
+    try {
+      expect(await statusWithHost(`127.0.0.1:${handle.port}`)).toBe(200);
+      expect(await statusWithHost(`localhost:${handle.port}`)).toBe(200);
+      expect(await statusWithHost(`[::1]:${handle.port}`)).toBe(200);
+      expect(await statusWithHost(`strata.test:${handle.port}`)).toBe(200);
+      // A rebinding page's own domain, resolved to 127.0.0.1.
+      expect(await statusWithHost(`attacker.example:${handle.port}`)).toBe(403);
+      expect(await statusWithHost("strata.test.attacker.example")).toBe(403);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("checks Host headers by name, port and binding", () => {
+    const loopback = createHostCheck("127.0.0.1");
+    expect(loopback("127.0.0.1:3141")).toBe(true);
+    expect(loopback("LOCALHOST")).toBe(true);
+    expect(loopback("app.localhost:3141")).toBe(true);
+    expect(loopback("192.168.1.20:3141")).toBe(true);
+    expect(loopback(undefined)).toBe(false);
+    expect(loopback("")).toBe(false);
+    expect(loopback("[::1")).toBe(false);
+    expect(loopback(`${hostname()}:3141`)).toBe(false);
+    expect(loopback("evil.example")).toBe(false);
+
+    const everywhere = createHostCheck("0.0.0.0", ["dev.box"]);
+    expect(everywhere(`${hostname()}:3141`)).toBe(true);
+    expect(everywhere(`${hostname()}.local`)).toBe(true);
+    expect(everywhere("dev.box:80")).toBe(true);
+    expect(everywhere("evil.example")).toBe(false);
+
+    expect(createHostCheck("studio.lan")("studio.lan:3141")).toBe(true);
+
+    expect(isLoopbackHost("127.0.0.1")).toBe(true);
+    expect(isLoopbackHost("127.8.9.10")).toBe(true);
+    expect(isLoopbackHost("[::1]")).toBe(true);
+    expect(isLoopbackHost("localhost")).toBe(true);
+    expect(isLoopbackHost("0.0.0.0")).toBe(false);
+    expect(isLoopbackHost("192.168.1.20")).toBe(false);
   });
 
   it("rejects with a clear error when the port is already in use", async () => {

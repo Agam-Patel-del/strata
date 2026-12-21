@@ -3,6 +3,8 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import http from "node:http";
+import { isIP } from "node:net";
+import { hostname as osHostname } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import express from "express";
 import { z } from "zod";
@@ -1329,10 +1331,72 @@ export function createMultiRepoApp(options) {
 }
 
 /**
+ * Whether `host` names this machine's loopback interface.
+ * @param {string} host
+ * @returns {boolean}
+ */
+export function isLoopbackHost(host) {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h === "::1" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
+  );
+}
+
+/**
+ * The host name in a `Host` header, without its port and brackets, lowercased;
+ * null when the header is missing or malformed.
+ * @param {string|undefined} header
+ * @returns {string|null}
+ */
+function hostNameOf(header) {
+  if (!header) return null;
+  const value = header.trim().toLowerCase();
+  if (value.startsWith("[")) {
+    const end = value.indexOf("]");
+    return end > 1 ? value.slice(1, end) : null;
+  }
+  const colon = value.indexOf(":");
+  const name = colon >= 0 ? value.slice(0, colon) : value;
+  return name.length > 0 ? name : null;
+}
+
+/**
+ * Build the `Host` header check that guards against DNS rebinding: a web page on
+ * another site that points its own domain at this machine reaches the server
+ * with that domain in `Host`, so only names the server is known by are served.
+ * Allowed: IP literals, `localhost` (and `*.localhost`), the host the server is
+ * bound to, this machine's name when bound to every interface, and `extraHosts`.
+ * @param {string} boundHost the address passed to `listen`
+ * @param {string[]} [extraHosts] further names to accept (`--allow-host`)
+ * @returns {(hostHeader: string|undefined) => boolean}
+ */
+export function createHostCheck(boundHost, extraHosts = []) {
+  const allowed = new Set(
+    extraHosts.map((h) => h.trim().toLowerCase()).filter(Boolean),
+  );
+  const bound = boundHost.toLowerCase().replace(/^\[|\]$/g, "");
+  allowed.add(bound);
+  if (bound === "0.0.0.0" || bound === "::" || bound === "") {
+    const name = osHostname().toLowerCase();
+    allowed.add(name);
+    allowed.add(`${name}.local`);
+  }
+  return (hostHeader) => {
+    const name = hostNameOf(hostHeader);
+    if (name === null) return false;
+    return isIP(name) !== 0 || isLoopbackHost(name) || allowed.has(name);
+  };
+}
+
+/**
  * Start the Strata HTTP server: one repository (`dbPath`, `repoPath`) or several
  * (`repos`, `defaultRepoId`), each index opened read-only. Rejects when the port
- * cannot be bound (for example, another server already uses it).
- * @param {{ dbPath?: string, repoPath?: string, repos?: ServedRepo[], defaultRepoId?: string|null, port?: number, host?: string, queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
+ * cannot be bound (for example, another server already uses it). Requests whose
+ * `Host` header fails `createHostCheck` get 403.
+ * @param {{ dbPath?: string, repoPath?: string, repos?: ServedRepo[], defaultRepoId?: string|null, port?: number, host?: string, allowedHosts?: string[], queryBudgetMs?: number, maxResponseBytes?: number, staticDir?: string }} options
  * @returns {Promise<{ server: import("node:http").Server, port: number, close: () => Promise<void> }>}
  */
 export async function startServer(options) {
@@ -1366,9 +1430,22 @@ export async function startServer(options) {
 
   const port = options.port ?? 3141;
   const host = options.host ?? "127.0.0.1";
+  const hostAllowed = createHostCheck(host, options.allowedHosts);
 
   return new Promise((resolvePromise, reject) => {
-    const server = http.createServer(multi.app);
+    const server = http.createServer((req, res) => {
+      if (!hostAllowed(req.headers.host)) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error:
+              "Host not allowed. Open Strata by IP address or localhost, or start it with --allow-host <name>.",
+          }),
+        );
+        return;
+      }
+      multi.app(req, res);
+    });
     server.once("error", (err) => {
       multi.close();
       /** @type {NodeJS.ErrnoException} */
