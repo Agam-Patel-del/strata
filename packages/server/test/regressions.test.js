@@ -255,6 +255,71 @@ describe("GET /api/overview off the main thread", () => {
   });
 });
 
+describe("source text read from git", () => {
+  it("says whether a file was read whole, cut by the byte cap, missing or too slow", async () => {
+    const { readFileLinesFromGit } = await import("../src/index.js");
+    const repo = mkdtempSync(join(tmpdir(), "strata-srv-read-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("a.js", "one\ntwo\nthree\n");
+    builder.write("big.js", "x".repeat(4_000_000));
+    const oid = builder.commit("c1");
+
+    expect(await readFileLinesFromGit(repo, oid, "a.js")).toEqual({
+      status: "complete",
+      lines: ["one", "two", "three", ""],
+    });
+    // The cap falls inside "two": that line is dropped, not returned cut.
+    expect(
+      await readFileLinesFromGit(repo, oid, "a.js", { maxBytes: 6 }),
+    ).toEqual({ status: "truncated", lines: ["one"] });
+    expect(await readFileLinesFromGit(repo, oid, "nope.js")).toEqual({
+      status: "missing",
+      lines: null,
+    });
+    expect(
+      await readFileLinesFromGit(repo, oid, "big.js", {
+        maxBytes: 8_000_000,
+        timeoutMs: 1,
+      }),
+    ).toEqual({ status: "timeout", lines: null });
+  });
+
+  it("marks /api/file partial when the file is over the read cap", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "strata-srv-bigfile-"));
+    const dbDir = mkdtempSync(join(tmpdir(), "strata-srv-bigfile-db-"));
+    cleanups.push(() => rmSync(repo, { recursive: true, force: true }));
+    cleanups.push(() => rmSync(dbDir, { recursive: true, force: true }));
+    const builder = new FixtureRepoBuilder(repo);
+    builder.write("small.js", "export function f() {\n  return 1;\n}\n");
+    builder.write("big.js", "// filler line\n".repeat(80_000)); // 1.2 MB
+    builder.commit("c1");
+    const dbPath = join(dbDir, "index.db");
+    const db = openDatabase(dbPath);
+    const config = parseConfig({});
+    await indexRepository(db, repo, config);
+    buildLineage(db, config);
+    db.close();
+
+    const handle = await startServer({ dbPath, repoPath: repo, port: 0 });
+    cleanups.push(() => handle.close());
+    const base = `http://127.0.0.1:${handle.port}`;
+
+    const big = await (await fetch(`${base}/api/file?path=big.js`)).json();
+    expect(big.partial).toBe(true);
+    expect(big.contentIncomplete).toBe(true);
+    const lines = big.content.split("\n");
+    expect(lines.length).toBeLessThan(80_000);
+    expect(
+      lines.every((/** @type {string} */ l) => l === "// filler line"),
+    ).toBe(true);
+
+    const small = await (await fetch(`${base}/api/file?path=small.js`)).json();
+    expect(small.partial).toBe(false);
+    expect(small.contentIncomplete).toBe(false);
+  });
+});
+
 describe("keyset pagination and literal search (M12)", () => {
   it("pages symbols, files and commits by key and matches % and _ literally", async () => {
     const repo = mkdtempSync(join(tmpdir(), "strata-srv-page-"));

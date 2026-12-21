@@ -16,6 +16,7 @@ const h = React.createElement;
  *     path: string,
  *     commitOid: string,
  *     content: string|null,
+ *     contentIncomplete?: boolean,
  *     symbols: Array<{ symbolId: number, qualifiedName: string, kind: string, startLine: number, endLine: number }>,
  *   }|null,
  *   selectedSymbolId: number|null,
@@ -108,6 +109,16 @@ export function FileViewerPanel({
         ),
       ),
     ),
+    fileData.contentIncomplete
+      ? h(
+          "p",
+          { className: "source-notice", role: "status" },
+          h(Icon, { name: "info", size: 14 }),
+          fileData.content === null
+            ? "The file's text could not be read in time (partial data)."
+            : `Showing the first ${lines.length} lines; the rest of the file is over the read limit (partial data).`,
+        )
+      : null,
     lineNotice
       ? h(
           "p",

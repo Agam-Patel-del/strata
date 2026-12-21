@@ -532,6 +532,27 @@ describe("web UI virtualization, graph caps, and diff", () => {
       expect(fileHtml).toContain("src/calc.js");
       expect(fileHtml).toContain("code-line-btn");
       expect(fileHtml).toContain("in-selected-symbol");
+      expect(fileHtml).not.toContain("partial data");
+
+      // Text cut by the server's read limit, or not read at all, says so.
+      /** @param {object} fileData */
+      const fileView = (fileData) =>
+        renderToStaticMarkup(
+          React.createElement(FileViewerPanel, {
+            fileData: { ...fileRes, ...fileData },
+            selectedSymbolId: null,
+            selectedLine: null,
+            lineNotice: null,
+            loading: false,
+            onSelectLine: () => {},
+          }),
+        );
+      expect(fileView({ content: "a\nb", contentIncomplete: true })).toContain(
+        "Showing the first 2 lines",
+      );
+      expect(fileView({ content: null, contentIncomplete: true })).toContain(
+        "could not be read in time",
+      );
     } finally {
       await handle.close();
     }

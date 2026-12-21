@@ -14,10 +14,10 @@ Express + Zod HTTP query API for Strata:
 - `GET /api/overview`: totals, symbol changes per month by class, most reworked live symbols, latest changes, top authors. Computed once per indexed HEAD on a worker thread (it reads every symbol version), so other requests are not held up; not ready within the query budget, it answers `202 { pending: true, partial: true }` and the client asks again
 - `GET /api/symbols?q=&cursor=&limit=`
 - `GET /api/files?q=&cursor=&limit=`
-- `GET /api/file?path=&commit=`
+- `GET /api/file?path=&commit=` (at most 1 MiB and 50,000 lines of text; `contentIncomplete` and `partial` are true when the text was cut or git did not answer in 3 s)
 - `GET /api/symbol?path=&line=&commit=`
 - `GET /api/symbol/:id/history?cursor=&limit=`
-- `GET /api/symbol/:id/diff?fromVersion=&toVersion=`
+- `GET /api/symbol/:id/diff?fromVersion=&toVersion=` (`partial` when either side's text could not be read whole)
 - `GET /api/symbol/:id/cochange?cursor=&limit=`
 - `GET /api/symbol/:id/suspects?since=&cursor=&limit=` (`since`: any revision git resolves; 400 if it names no commit, 404 if that commit is not indexed)
 - `GET /api/commit/:oid`

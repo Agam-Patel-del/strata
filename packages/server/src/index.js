@@ -140,22 +140,33 @@ const fileQuerySchema = z.object({
     .optional(),
 });
 
+/** Most bytes of one file the API reads from git. */
+const MAX_SOURCE_BYTES = 1_048_576;
+/** Most lines `/api/file` returns. */
+const MAX_FILE_LINES = 50_000;
+/** How long one `git show` may take. */
+const GIT_READ_TIMEOUT_MS = 3_000;
+
 /**
- * Read a bounded slice of lines for a symbol version from Git using `spawn` (never `exec`).
+ * Read a file at a commit from Git using `spawn` (never `exec`), at most `maxBytes`.
+ * Says what happened, so callers never present a cut-off or missing text as whole:
+ * `status` is `complete`, `truncated` (the byte cap stopped the read: `lines` holds
+ * the complete lines before it), `timeout` or `missing` (git could not show it:
+ * no such path at that commit, or no such commit).
  * @param {string} repoPath
  * @param {string} commitOid
  * @param {string} filePath
- * @param {number} startLine
- * @param {number} endLine
- * @returns {Promise<string|null>}
+ * @param {{ maxBytes?: number, timeoutMs?: number }} [options]
+ * @returns {Promise<{ status: "complete"|"truncated"|"timeout"|"missing", lines: string[]|null }>}
  */
-function readSymbolSliceFromGit(
+export function readFileLinesFromGit(
   repoPath,
   commitOid,
   filePath,
-  startLine,
-  endLine,
+  options = {},
 ) {
+  const maxBytes = options.maxBytes ?? MAX_SOURCE_BYTES;
+  const timeoutMs = options.timeoutMs ?? GIT_READ_TIMEOUT_MS;
   return new Promise((resolve) => {
     const child = spawn("git", ["show", `${commitOid}:${filePath}`], {
       cwd: repoPath,
@@ -163,37 +174,63 @@ function readSymbolSliceFromGit(
     });
     const chunks = /** @type {Buffer[]} */ ([]);
     let totalBytes = 0;
-    const maxBytes = 1_048_576;
+    let truncated = false;
+    let settled = false;
+    /** @param {{ status: "complete"|"truncated"|"timeout"|"missing", lines: string[]|null }} result */
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      resolve(null);
-    }, 3_000);
+      finish({ status: "timeout", lines: null });
+    }, timeoutMs);
 
-    child.stdout.on("data", (chunk) => {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (totalBytes < maxBytes) {
-        const remaining = maxBytes - totalBytes;
-        chunks.push(buf.length <= remaining ? buf : buf.subarray(0, remaining));
-        totalBytes += Math.min(buf.length, remaining);
-      }
-    });
-    child.on("error", () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      if (code !== 0) {
-        resolve(null);
+    child.stdout.on("data", (/** @type {Buffer} */ chunk) => {
+      if (truncated) return;
+      const remaining = maxBytes - totalBytes;
+      if (chunk.length <= remaining) {
+        chunks.push(chunk);
+        totalBytes += chunk.length;
         return;
       }
-      const text = Buffer.concat(chunks).toString("utf8");
-      const lines = text.split(/\r?\n/);
-      const from = Math.max(0, startLine - 1);
-      const to = Math.min(lines.length, endLine);
-      resolve(lines.slice(from, to).join("\n"));
+      // Over the cap: keep what fits and stop reading the rest.
+      chunks.push(chunk.subarray(0, remaining));
+      totalBytes = maxBytes;
+      truncated = true;
+      child.kill("SIGKILL");
+    });
+    child.on("error", () => finish({ status: "missing", lines: null }));
+    child.on("close", (code) => {
+      if (!truncated && code !== 0) {
+        finish({ status: "missing", lines: null });
+        return;
+      }
+      const lines = Buffer.concat(chunks).toString("utf8").split(/\r?\n/);
+      // The cap cut the last line (and maybe a character): drop it whole.
+      if (truncated) lines.pop();
+      finish({ status: truncated ? "truncated" : "complete", lines });
     });
   });
+}
+
+/**
+ * The text of lines `startLine`..`endLine` (1-based, inclusive) of a file read by
+ * `readFileLinesFromGit`, and whether all of them were read.
+ * @param {{ status: string, lines: string[]|null }} read
+ * @param {number} startLine
+ * @param {number} endLine
+ * @returns {{ text: string|null, complete: boolean }}
+ */
+function sliceLines(read, startLine, endLine) {
+  if (!read.lines) return { text: null, complete: read.status === "missing" };
+  const text = read.lines.slice(Math.max(0, startLine - 1), endLine).join("\n");
+  return {
+    text,
+    complete: read.status === "complete" || endLine <= read.lines.length,
+  };
 }
 
 /**
@@ -452,9 +489,19 @@ export function createApp(options) {
 
     const { path: filePath, commit } = parsed.data;
     const targetOid = commit ?? getIndexStatus(db).headOid ?? "HEAD";
-    const content = repoPath
-      ? await readSymbolSliceFromGit(repoPath, targetOid, filePath, 1, 50_000)
+    const read = repoPath
+      ? await readFileLinesFromGit(repoPath, targetOid, filePath)
       : null;
+    const content = read?.lines
+      ? read.lines.slice(0, MAX_FILE_LINES).join("\n")
+      : null;
+    // Content that is not the whole file: cut by the byte or line cap, or not read
+    // in time. (A path git does not have at that commit is simply absent.)
+    const contentIncomplete =
+      read !== null &&
+      (read.status === "timeout" ||
+        read.status === "truncated" ||
+        (read.lines?.length ?? 0) > MAX_FILE_LINES);
 
     const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
     // At an explicit commit, ranges must match that commit's file content, not HEAD.
@@ -494,19 +541,25 @@ export function createApp(options) {
           positionSource: "state",
         }));
 
-    // An empty answer is "not found" only if the lookup was not cut short.
-    if (content === null && symbols.length === 0 && !budget.exceeded) {
+    // An empty answer is "not found" only if neither lookup was cut short.
+    if (
+      content === null &&
+      symbols.length === 0 &&
+      !budget.exceeded &&
+      read?.status !== "timeout"
+    ) {
       res.status(404).json({ error: `File ${filePath} not found in index` });
       return;
     }
 
-    const partial = budget.exceeded;
+    const partial = budget.exceeded || contentIncomplete;
     sendBoundedJson(
       res,
       {
         path: filePath,
         commitOid: targetOid,
         content,
+        contentIncomplete,
         symbols,
         partial,
       },
@@ -1049,29 +1102,32 @@ export function createApp(options) {
 
     let beforeSource = null;
     let afterSource = null;
+    // Whether each side's text is whole: false when git timed out or the byte
+    // cap stopped the read before the symbol's last line.
+    let afterComplete = true;
+    let beforeComplete = true;
     if (repoPath) {
-      afterSource = await readSymbolSliceFromGit(
-        repoPath,
-        toRow.commit_oid,
-        toRow.path,
-        toRow.start_line,
-        toRow.end_line,
-      );
-      if (fromRow) {
-        beforeSource = await readSymbolSliceFromGit(
-          repoPath,
-          fromRow.commit_oid,
-          fromRow.path,
+      const [afterRead, beforeRead] = await Promise.all([
+        readFileLinesFromGit(repoPath, toRow.commit_oid, toRow.path),
+        fromRow
+          ? readFileLinesFromGit(repoPath, fromRow.commit_oid, fromRow.path)
+          : null,
+      ]);
+      const after = sliceLines(afterRead, toRow.start_line, toRow.end_line);
+      afterSource = after.text;
+      afterComplete = after.complete && after.text !== null;
+      if (fromRow && beforeRead) {
+        const before = sliceLines(
+          beforeRead,
           fromRow.start_line,
           fromRow.end_line,
         );
+        beforeSource = before.text;
+        beforeComplete = before.complete && before.text !== null;
       }
     }
 
-    // Source text is missing when git could not read a blob in time.
-    const partial =
-      Boolean(repoPath) &&
-      (afterSource === null || (fromRow !== null && beforeSource === null));
+    const partial = Boolean(repoPath) && !(afterComplete && beforeComplete);
     sendBoundedJson(
       res,
       {
