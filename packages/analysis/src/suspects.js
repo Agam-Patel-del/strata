@@ -522,7 +522,8 @@ export function computeSuspects(db, _config, options = {}) {
  * @param {import("better-sqlite3").Database} db
  * @param {number} symbolId
  * @param {{ sinceOid?: string, sinceSeq?: number, limit?: number, budget?: ReturnType<typeof createQueryBudget> }} [options]
- *   stops at the budget (`budget.exceeded` is then true) with the rows read so far
+ *   stops at the budget (`budget.exceeded` is then true) with the rows read so far.
+ *   `sinceOid` is a full OID; one that is not an indexed commit throws (code `SINCE_NOT_INDEXED`).
  * @returns {{ symbolId: number, label: 'suspect', suspects: SuspectEntry[] }}
  */
 export function getSuspectsForSymbol(db, symbolId, options = {}) {
@@ -533,9 +534,16 @@ export function getSuspectsForSymbol(db, symbolId, options = {}) {
     const commitRow = /** @type {{ seq: number }|undefined} */ (
       db.prepare("SELECT seq FROM commits WHERE oid = ?").get(options.sinceOid)
     );
-    if (commitRow) {
-      sinceSeq = Math.max(sinceSeq, commitRow.seq);
+    // Dropping the filter would answer a different question than the one asked.
+    if (!commitRow) {
+      throw Object.assign(
+        new Error(
+          `Commit ${options.sinceOid} is not in the index (it may predate history.since, or be on a branch first-parent history does not follow)`,
+        ),
+        { code: "SINCE_NOT_INDEXED" },
+      );
     }
+    sinceSeq = Math.max(sinceSeq, commitRow.seq);
   }
 
   const rows =

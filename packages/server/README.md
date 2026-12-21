@@ -19,7 +19,7 @@ Express + Zod HTTP query API for Strata:
 - `GET /api/symbol/:id/history?cursor=&limit=`
 - `GET /api/symbol/:id/diff?fromVersion=&toVersion=`
 - `GET /api/symbol/:id/cochange?cursor=&limit=`
-- `GET /api/symbol/:id/suspects?since=&cursor=&limit=`
+- `GET /api/symbol/:id/suspects?since=&cursor=&limit=` (`since`: any revision git resolves; 400 if it names no commit, 404 if that commit is not indexed)
 - `GET /api/commit/:oid`
 - `GET /api/commits?cursor=&limit=`
 - `GET /api/graph/dependencies?commit=&cursor=&limit=&path=` (with `path`: only the edges into and out of that file)

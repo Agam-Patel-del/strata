@@ -12,6 +12,7 @@ import {
   getIndexStatus,
   openReadOnlyDatabase,
   repoIdForPath,
+  resolveCommit,
 } from "@strata/core";
 import {
   getSymbolHistoryPage,
@@ -764,7 +765,7 @@ export function createApp(options) {
   });
 
   // GET /api/symbol/:id/suspects?since=&cursor=&limit=
-  app.get("/api/symbol/:id/suspects", (req, res) => {
+  app.get("/api/symbol/:id/suspects", async (req, res) => {
     const start = Date.now();
     const idParsed = symbolIdSchema.safeParse(req.params.id);
     const queryParsed = suspectsQuerySchema.safeParse(req.query);
@@ -789,12 +790,36 @@ export function createApp(options) {
     }
 
     const { cursor, limit, since } = queryParsed.data;
+    // `since` is any revision git can resolve; without a repository, a full OID.
+    /** @type {string|undefined} */
+    let sinceOid;
+    if (since !== undefined) {
+      sinceOid = repoPath
+        ? ((await resolveCommit(repoPath, since)) ?? undefined)
+        : /^[0-9a-f]{40}$/i.test(since)
+          ? since.toLowerCase()
+          : undefined;
+      if (!sinceOid) {
+        res
+          .status(400)
+          .json({ error: `since=${since} does not name a commit` });
+        return;
+      }
+    }
     const budget = createQueryBudget(queryBudgetMs - (Date.now() - start));
-    const result = getSuspectsForSymbol(db, symbolId, {
-      sinceOid: since,
-      limit: 100,
-      budget,
-    });
+    let result;
+    try {
+      result = getSuspectsForSymbol(db, symbolId, {
+        sinceOid,
+        limit: 100,
+        budget,
+      });
+    } catch (err) {
+      if (/** @type {{ code?: string }} */ (err).code !== "SINCE_NOT_INDEXED")
+        throw err;
+      res.status(404).json({ error: /** @type {Error} */ (err).message });
+      return;
+    }
     const slice = result.suspects.slice(cursor, cursor + limit);
     const hasMore = cursor + slice.length < result.suspects.length;
     const nextCursor = hasMore ? String(cursor + slice.length) : null;

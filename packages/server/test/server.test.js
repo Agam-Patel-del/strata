@@ -209,6 +209,26 @@ describe("HTTP query API server", () => {
       expect(susBody.suspects[0].label).toBe("suspect");
       expect(susBody.suspects[0].evidence.length).toBeGreaterThan(0);
 
+      // `since` is any revision; one git or the index does not know is an error.
+      /** @param {string} since */
+      const suspectsSince = (since) =>
+        fetch(
+          `${baseUrl}/api/symbol/${symbolId}/suspects?since=${encodeURIComponent(since)}`,
+        );
+      const sinceHead = await suspectsSince("HEAD");
+      expect(sinceHead.status).toBe(200);
+      const sinceHeadOids = (await sinceHead.json()).suspects.map(
+        (/** @type {any} */ s) => s.commitOid,
+      );
+      expect(sinceHeadOids).toEqual([c3]);
+      expect(
+        (await (await suspectsSince(c3.slice(0, 8))).json()).suspects.map(
+          (/** @type {any} */ s) => s.commitOid,
+        ),
+      ).toEqual([c3]);
+      expect((await suspectsSince("no-such-rev")).status).toBe(400);
+      expect((await suspectsSince("0".repeat(40))).status).toBe(400);
+
       // 6. Commit detail
       const commitRes = await fetch(`${baseUrl}/api/commit/${c1}`);
       expect(commitRes.status).toBe(200);

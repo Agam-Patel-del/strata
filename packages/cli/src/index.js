@@ -25,6 +25,7 @@ import {
   registerRepo,
   registryPath,
   repoIdForPath,
+  resolveCommit,
   unregisterRepo,
 } from "@strata/core";
 import {
@@ -652,10 +653,13 @@ export function createCli(io = {}) {
       "Show ranked regression suspects (with evidence) for symbol at <path>:<line>",
     )
     .option("--db <path>", "SQLite index database path")
-    .option("--since <rev>", "Filter suspects at or after commit OID")
+    .option(
+      "--since <rev>",
+      "Only suspects at or after this revision (commit, tag, branch, HEAD~n)",
+    )
     .option("--limit <n>", "Maximum suspects to display", "20")
     .option("--json", "Emit JSON output")
-    .action((repo, target, opts) => {
+    .action(async (repo, target, opts) => {
       let loc;
       try {
         loc = parsePathLine(target, repo);
@@ -682,6 +686,20 @@ export function createCli(io = {}) {
         fail(opts.json, EXIT_CODES.NOT_FOUND, `Index not found at ${dbPath}`);
         return;
       }
+      /** @type {string|undefined} */
+      let sinceOid;
+      if (opts.since !== undefined) {
+        const oid = await resolveCommit(resolve(repo), opts.since);
+        if (!oid) {
+          fail(
+            opts.json,
+            EXIT_CODES.INVALID_ARGS,
+            `--since ${opts.since} does not name a commit in ${resolve(repo)}`,
+          );
+          return;
+        }
+        sinceOid = oid;
+      }
       const db = openReadOnlyDatabase(dbPath);
       try {
         const resolved = resolveSymbolAtLocation(db, loc);
@@ -693,10 +711,24 @@ export function createCli(io = {}) {
           );
           return;
         }
-        const result = getSuspectsForSymbol(db, resolved.symbol.symbolId, {
-          sinceOid: opts.since,
-          limit,
-        });
+        let result;
+        try {
+          result = getSuspectsForSymbol(db, resolved.symbol.symbolId, {
+            sinceOid,
+            limit,
+          });
+        } catch (err) {
+          if (
+            /** @type {{ code?: string }} */ (err).code !== "SINCE_NOT_INDEXED"
+          )
+            throw err;
+          fail(
+            opts.json,
+            EXIT_CODES.NOT_FOUND,
+            `--since ${opts.since}: ${/** @type {Error} */ (err).message}`,
+          );
+          return;
+        }
         const payload = { symbol: resolved.symbol, ...result };
         const lines = result.suspects.map(
           (s) =>

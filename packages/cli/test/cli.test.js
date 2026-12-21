@@ -220,6 +220,93 @@ describe("Strata CLI", () => {
     ]);
     expect(missingSym.exitCode).toBe(EXIT_CODES.NOT_FOUND);
   });
+
+  it("resolves suspects --since as a revision, and fails on one it cannot use", async () => {
+    const previousHome = process.env.STRATA_HOME;
+    process.env.STRATA_HOME = makeTempDir("strata-cli-since-home-");
+    try {
+      const repoDir = makeTempDir("strata-cli-since-");
+      const dbPath = join(makeTempDir("strata-cli-since-db-"), "strata.db");
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.name", "T"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "t@example.com"], {
+        cwd: repoDir,
+      });
+      const t0 = 1_730_000_000;
+      /** @type {string[]} */
+      const oids = [];
+      for (let i = 1; i <= 4; i += 1) {
+        oids.push(
+          commitFiles(
+            repoDir,
+            {
+              "src/calc.js": `export function f(a) {\n  return a + ${i};\n}\n`,
+            },
+            `change f ${i}`,
+            t0 + i * 3600,
+          ),
+        );
+      }
+      expect(
+        (await runCli(["index", repoDir, "--db", dbPath, "--json"])).exitCode,
+      ).toBe(EXIT_CODES.OK);
+
+      /** @param {string[]} extra */
+      const suspects = async (extra) => {
+        const r = await runCli([
+          "suspects",
+          repoDir,
+          "src/calc.js:1",
+          "--db",
+          dbPath,
+          "--json",
+          ...extra,
+        ]);
+        const body = JSON.parse(r.stdout);
+        return {
+          exitCode: r.exitCode,
+          body,
+          oids: /** @type {string[]} */ (
+            (body.suspects ?? []).map(
+              (/** @type {{ commitOid: string }} */ s) => s.commitOid,
+            )
+          ),
+        };
+      };
+
+      const all = await suspects([]);
+      expect(all.exitCode).toBe(EXIT_CODES.OK);
+      expect(all.oids).toContain(oids[0]);
+
+      // HEAD~1 is the third commit: only suspects at or after it remain.
+      const byRef = await suspects(["--since", "HEAD~1"]);
+      expect(byRef.exitCode).toBe(EXIT_CODES.OK);
+      expect(byRef.oids.length).toBeGreaterThan(0);
+      expect(byRef.oids.every((o) => o === oids[2] || o === oids[3])).toBe(
+        true,
+      );
+      const byShort = await suspects(["--since", oids[2].slice(0, 7)]);
+      expect(byShort.oids).toEqual(byRef.oids);
+
+      const unknown = await suspects(["--since", "no-such-rev"]);
+      expect(unknown.exitCode).toBe(EXIT_CODES.INVALID_ARGS);
+      expect(unknown.body.error).toMatch(/does not name a commit/);
+
+      // A commit git knows but the index does not (made after indexing).
+      const later = commitFiles(
+        repoDir,
+        { "src/other.js": "export const x = 1;\n" },
+        "later",
+        t0 + 10 * 3600,
+      );
+      const notIndexed = await suspects(["--since", later]);
+      expect(notIndexed.exitCode).toBe(EXIT_CODES.NOT_FOUND);
+      expect(notIndexed.body.error).toMatch(/not in the index/);
+    } finally {
+      if (previousHome === undefined) delete process.env.STRATA_HOME;
+      else process.env.STRATA_HOME = previousHome;
+    }
+  });
 });
 
 describe("CLI paths, history order and status (Phase E)", () => {

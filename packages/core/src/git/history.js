@@ -69,6 +69,26 @@ function runGit(repoPath, args) {
 }
 
 /**
+ * Resolve a revision (`HEAD~3`, a tag, a branch, an abbreviated or full OID) to the
+ * full OID of the commit it names, or null when the repository has no such commit.
+ * `--end-of-options` keeps a revision starting with `-` from being read as an option.
+ * @param {string} repoPath
+ * @param {string} rev
+ * @returns {Promise<string|null>}
+ */
+export async function resolveCommit(repoPath, rev) {
+  const result = await runGit(repoPath, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    "--end-of-options",
+    `${rev}^{commit}`,
+  ]);
+  const oid = result.stdout.trim();
+  return result.exitCode === 0 && /^[0-9a-f]{40,64}$/.test(oid) ? oid : null;
+}
+
+/**
  * Parse `git --version` output such as `git version 2.39.3 (Apple Git-145)`.
  * @param {string} output
  * @returns {[number, number, number]|null}

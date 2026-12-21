@@ -9,7 +9,11 @@ export {
   resetHistoryIndex,
 } from "./db/index.js";
 export { createLogger } from "./logger.js";
-export { getIndexStatus, indexRepository } from "./git/history.js";
+export {
+  getIndexStatus,
+  indexRepository,
+  resolveCommit,
+} from "./git/history.js";
 export {
   createHeartbeatMonitor,
   createMemoryGuard,

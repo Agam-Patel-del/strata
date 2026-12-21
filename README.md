@@ -136,7 +136,8 @@ symbol's commits that also changed the partner. `--limit <n>` (default 25).
 Commits ranked as likely sources of a regression in this symbol, each with the
 evidence behind its score (recent behavior change, SZZ links from later bug
 fixes, author churn, co-change activity). `--since <rev>` keeps suspects at or
-after a commit; `--limit <n>` (default 20).
+after a revision (a commit, tag, branch or `HEAD~n`); one git cannot resolve
+exits 2, and one outside the indexed history exits 3. `--limit <n>` (default 20).
 
 Suspects are **correlations, not proof**: use them to decide where to look
 first, then confirm with `strata bisect`.
