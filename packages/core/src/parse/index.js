@@ -36,7 +36,15 @@ import { ResumablePipelineError } from "../pipeline/runtime.js";
  *    switch from an old name to a new one.
  */
 export const EXTRACTOR_VERSION = 10;
-const MAX_FILES_IN_FLIGHT_PER_WORKER = 4;
+/**
+ * Files submitted but not yet finished, per worker. The loop waits for the
+ * oldest one when the limit is reached, so a slow file stalls submission while
+ * the other workers empty the queue: at 4, workers on vscode's last 1,000
+ * commits were busy 62% of the time and the pass took 148 s; at 16, 90% and
+ * 115 s (8 workers, output identical). Each file in flight holds its content,
+ * at most `limits.maxBlobBytes`.
+ */
+const MAX_FILES_IN_FLIGHT_PER_WORKER = 16;
 /**
  * Young-generation cap per parse worker. V8 sizes it from machine memory (64 MB
  * per worker on a 16 GB machine), and limits.parseWorkerHeapMb caps only the old
