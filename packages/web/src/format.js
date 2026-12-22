@@ -128,14 +128,31 @@ export function splitPath(path) {
 }
 
 /**
- * The last segment of a qualified name, for compact labels:
- * `describe("x").it("y")` stays whole; `Foo.prototype.bar` becomes `bar`.
+ * The last segment of a qualified name, for compact labels. Only dots outside
+ * brackets and quotes separate segments, so an anonymous function's name
+ * (`<anon@parse.cb:1>`) stays whole. `Foo.prototype.bar` becomes `bar`, and
+ * `make("x").run` becomes `run`; a call-named last segment keeps the whole
+ * name, so `describe("x").it("y")` reads as the test it is.
  * @param {string} name
  */
 export function leafName(name) {
-  if (name.includes("(")) return name;
-  const i = name.lastIndexOf(".");
-  return i === -1 ? name : name.slice(i + 1);
+  let depth = 0;
+  /** @type {string|null} */
+  let quote = null;
+  let cut = -1;
+  for (let i = 0; i < name.length; i += 1) {
+    const ch = name[i];
+    if (quote) {
+      if (ch === "\\") i += 1;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if (ch === "(" || ch === "<" || ch === "[") depth += 1;
+    else if ((ch === ")" || ch === ">" || ch === "]") && depth > 0) depth -= 1;
+    else if (ch === "." && depth === 0) cut = i;
+  }
+  if (cut === -1) return name;
+  const leaf = name.slice(cut + 1);
+  return leaf.includes("(") ? name : leaf;
 }
 
 /**

@@ -1,6 +1,7 @@
 // @ts-check
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createLens, passesFilters, useLens } from "../lens.js";
 import { CHANGE_CLASSES, classInfo } from "../classes.js";
 import {
   formatDate,
@@ -42,6 +43,7 @@ const DEFAULT_VIEWPORT = 560;
  *   replaySpeed?: number,
  *   onToggleReplay?: () => void,
  *   onReplaySpeed?: (speed: number) => void,
+ *   lens?: import("../lens.js").Lens,
  * }} props
  */
 export function CoreSample({
@@ -58,11 +60,17 @@ export function CoreSample({
   replaySpeed = 1,
   onToggleReplay,
   onReplaySpeed,
+  lens: sharedLens,
 }) {
-  const [hiddenClasses, setHiddenClasses] = useState(
-    /** @type {Set<string>} */ (new Set()),
+  // Filters and the pointer are shared with the Life chart.
+  const ownLens = useMemo(createLens, []);
+  const lens = sharedLens ?? ownLens;
+  const hiddenClasses = useLens(lens, (st) => st.hidden);
+  const author = useLens(lens, (st) => st.author);
+  const linkedId = useLens(lens, (st) =>
+    st.hoverFrom === "chart" ? st.hoverId : null,
   );
-  const [author, setAuthor] = useState("");
+  const setAuthor = (/** @type {string} */ a) => lens.set({ author: a });
   const [scrollTop, setScrollTop] = useState(0);
   // Layers settle in when a symbol's history first appears (not while scrolling).
   const firstId = versions[0]?.id ?? null;
@@ -97,10 +105,8 @@ export function CoreSample({
   }, [versions]);
   const shown = useMemo(
     () =>
-      newestFirst.filter(
-        (v) =>
-          !hiddenClasses.has(v.change_class ?? "unknown") &&
-          (!author || (v.author_name ?? "unknown") === author),
+      newestFirst.filter((v) =>
+        passesFilters({ hidden: hiddenClasses, author }, v),
       ),
     [newestFirst, hiddenClasses, author],
   );
@@ -164,13 +170,12 @@ export function CoreSample({
     onSelectVersion(shown[next].id);
   };
 
-  const toggleClass = (/** @type {string} */ id) =>
-    setHiddenClasses((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+  const toggleClass = (/** @type {string} */ id) => {
+    const next = new Set(lens.get().hidden);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    lens.set({ hidden: next });
+  };
 
   const total = totalVersions ?? versions.length;
 
@@ -361,13 +366,19 @@ export function CoreSample({
                     id: `layer-${v.id}`,
                     role: "option",
                     "aria-selected": selected ? "true" : "false",
-                    className: `timeline-row layer cls-${cls}${selected ? " is-selected" : ""}${rank ? " is-suspect" : ""}${isFirst ? " is-first" : ""}${isLast ? " is-last" : ""}`,
+                    className: `timeline-row layer cls-${cls}${selected ? " is-selected" : ""}${rank ? " is-suspect" : ""}${isFirst ? " is-first" : ""}${isLast ? " is-last" : ""}${linkedId === v.id ? " is-linked" : ""}`,
                     style: {
                       height: `${LAYER_HEIGHT}px`,
                       "--i": String(Math.min(i, 30)),
                     },
                     title: `${info.label} · ${shortOid(v.commit_oid)} · ${formatDate(v.authored_at)} · ${v.author_name ?? ""}\n${subjectOf(v.message)}`,
                     onClick: () => onSelectVersion(v.id),
+                    onMouseEnter: () =>
+                      lens.set({ hoverId: v.id, hoverFrom: "timeline" }),
+                    onMouseLeave: () => {
+                      if (lens.get().hoverFrom === "timeline")
+                        lens.set({ hoverId: null, hoverFrom: null });
+                    },
                   },
                   h(
                     "span",

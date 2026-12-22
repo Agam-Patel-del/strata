@@ -1,5 +1,7 @@
 // @ts-check
 
+import { leafName } from "./format.js";
+
 /**
  * Geometry for the Life chart: a symbol's size over real time, one stepped
  * layer per version in its change class's color. Pure functions; the
@@ -7,23 +9,9 @@
  */
 
 const DAY = 86_400;
-const MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
 
 /**
- * @typedef {{ id: number, t: number, authoredAt: number, lines: number, cls: string, oid: string, message: string }} LifePoint
+ * @typedef {{ id: number, t: number, authoredAt: number, lines: number, cls: string, oid: string, message: string, path: string, name: string, author: string }} LifePoint
  * `t` is the plotted time: the author date, but never earlier than the
  * previous version's (author dates can run backwards after a rebase, while
  * versions are in commit order). `authoredAt` keeps the real date for labels.
@@ -31,7 +19,7 @@ const MONTHS = [
 
 /**
  * One point per version, oldest first.
- * @param {ReadonlyArray<{ id: number, authored_at?: number|null, start_line?: number|null, end_line?: number|null, change_class?: string|null, commit_oid?: string, message?: string|null }>} versions oldest first
+ * @param {ReadonlyArray<{ id: number, authored_at?: number|null, start_line?: number|null, end_line?: number|null, change_class?: string|null, commit_oid?: string, message?: string|null, path?: string, qualified_name?: string, author_name?: string|null }>} versions oldest first
  * @returns {LifePoint[]}
  */
 export function lifePoints(versions) {
@@ -54,6 +42,9 @@ export function lifePoints(versions) {
       cls: v.change_class ?? "unknown",
       oid: v.commit_oid ?? "",
       message: v.message ?? "",
+      path: v.path ?? "",
+      name: v.qualified_name ?? "",
+      author: v.author_name ?? "unknown",
     });
   }
   return points;
@@ -95,50 +86,6 @@ export function niceMax(n) {
     if (value >= target) return value;
   }
   return Math.ceil(10 * mag);
-}
-
-/**
- * Axis ticks between t0 and t1 (unix seconds, UTC): years for spans of three
- * years or more, quarters down to nine months, months below. At most
- * `maxTicks` labels; a tick whose label repeats the unit above is marked
- * `major` (a new year).
- * @param {number} t0
- * @param {number} t1
- * @param {number} [maxTicks]
- * @returns {Array<{ t: number, label: string, major: boolean }>}
- */
-export function timeTicks(t0, t1, maxTicks = 8) {
-  if (!(t1 > t0)) return [];
-  const span = t1 - t0;
-  const unitMonths = span >= 3 * 365 * DAY ? 12 : span >= 270 * DAY ? 3 : 1;
-  const start = new Date(t0 * 1000);
-  let y = start.getUTCFullYear();
-  let m = start.getUTCMonth();
-  // First boundary at or after t0 that falls on the unit.
-  m = Math.ceil(m / unitMonths) * unitMonths;
-  /** @type {Array<{ t: number, label: string, major: boolean }>} */
-  const all = [];
-  for (let guard = 0; guard < 2000; guard += 1) {
-    y += Math.floor(m / 12);
-    m %= 12;
-    const t = Date.UTC(y, m, 1) / 1000;
-    if (t > t1) break;
-    if (t >= t0) {
-      const major = m === 0;
-      all.push({
-        t,
-        label: unitMonths === 12 || major ? String(y) : MONTHS[m],
-        major,
-      });
-    }
-    m += unitMonths;
-  }
-  if (all.length <= maxTicks) return all;
-  const stride = Math.ceil(all.length / maxTicks);
-  // Keep the boundaries on a regular stride, preferring years.
-  const offset = all.findIndex((tick) => tick.major);
-  const base = offset >= 0 ? offset % stride : 0;
-  return all.filter((_, i) => (i - base) % stride === 0);
 }
 
 /**
@@ -230,4 +177,60 @@ export function spreadBadges(items, gap, minX, maxX) {
     floor = start + span + gap;
   }
   return placed;
+}
+
+/** Lineage edge types that change where or what a symbol is. */
+export const LINEAGE_EVENTS = new Set(["moved", "renamed", "split", "merged"]);
+
+/**
+ * What a version's lineage edge did, in a few words: "Moved from a/b.ts",
+ * "Renamed from parse". Null for an ordinary edit.
+ * @param {ReadonlyArray<LifePoint>} points
+ * @param {number} i
+ * @param {{ type: string }|null|undefined} edge the edge into points[i]
+ */
+export function lineageEvent(points, i, edge) {
+  if (!edge || !LINEAGE_EVENTS.has(edge.type)) return null;
+  const prev = i > 0 ? points[i - 1] : null;
+  if (edge.type === "moved") {
+    return prev && prev.path && prev.path !== points[i].path
+      ? `Moved from ${prev.path}`
+      : "Moved";
+  }
+  if (edge.type === "renamed") {
+    const before = prev ? leafName(prev.name) : "";
+    return before && before !== leafName(points[i].name)
+      ? `Renamed from ${before}`
+      : "Renamed";
+  }
+  return edge.type === "split"
+    ? "Split from a larger symbol"
+    : "Merged with another symbol";
+}
+
+/**
+ * The time window for a zoom onto [a, b]: the period with a margin of 6% on
+ * each side, at least two weeks wide, and never past the whole life.
+ * @param {number} a
+ * @param {number} b
+ * @param {{ t0: number, t1: number }} full
+ * @returns {{ t0: number, t1: number }}
+ */
+export function zoomWindow(a, b, full) {
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  const span = Math.max(hi - lo, 14 * DAY);
+  const mid = (lo + hi) / 2;
+  const half = (span * 1.12) / 2;
+  let t0 = mid - half;
+  let t1 = mid + half;
+  if (t0 < full.t0) {
+    t1 = Math.min(full.t1, t1 + (full.t0 - t0));
+    t0 = full.t0;
+  }
+  if (t1 > full.t1) {
+    t0 = Math.max(full.t0, t0 - (t1 - full.t1));
+    t1 = full.t1;
+  }
+  return { t0, t1 };
 }

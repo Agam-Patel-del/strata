@@ -15,7 +15,14 @@ Plain-ESM React + Vite UI for Strata, served by `strata serve`. Build it with
   the open file is revealed and expands to its symbols.
 - **Overview** (no symbol open): the repository's totals, its activity
   chart (symbol changes per month stacked by change class), the most reworked
-  live symbols, the latest changes and the most active authors.
+  live symbols, the latest changes grouped by commit, and the most active
+  authors. The two symbol lists leave out test code unless their Tests switch
+  is on.
+- **Life** (in every symbol's header): the symbol's size over real time, one
+  stepped layer per version in its change class's color, with the top five
+  suspects, moves and renames marked. Click to select a version, drag across a
+  period to diff it, zoom into that period; it shares the pointer and the
+  filters with the timeline, and grows as Replay plays.
 - **Symbol** views:
   - **History**: the _timeline_, one row per version, newest on top: the date,
     a node in the change class's color on one rail, the commit subject, class,
@@ -58,7 +65,8 @@ each version to finish typing before the next.
 **Replay** (the button in the timeline, or `p`) plays the symbol's history
 from its oldest loaded version to the newest at ½× to 4×: the selection climbs
 the timeline, the diff animates each step, and a header shows the date and
-progress; it scrolls the symbol header away while it plays. `?` lists every
+progress; it scrolls the name and statistics away while it plays, keeping
+the Life chart in view. `?` lists every
 shortcut. The overview's activity chart grows in when a repository opens.
 
 A symbol scrolls as one page: its header (name, path, vital statistics)

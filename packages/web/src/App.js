@@ -34,6 +34,7 @@ import { PanelStrip } from "./components/PanelStrip.js";
 import { ShortcutSheet } from "./components/ShortcutSheet.js";
 import { readPaneSizes, writePaneSizes } from "./layout.js";
 import { createRequestGate } from "./latest.js";
+import { createLens } from "./lens.js";
 import { Resizer } from "./components/Resizer.js";
 import { formatMonth, leafName, modKeyLabel } from "./format.js";
 import { Overview } from "./components/Overview.js";
@@ -214,6 +215,8 @@ export function App(props) {
   const [deps, setDeps] = useState(initialData?.deps ?? null);
   const [depsLoading, setDepsLoading] = useState(false);
 
+  // Shared by the timeline and the Life chart: pointer and filters.
+  const lens = useMemo(createLens, []);
   const [panels, setPanels] = useState(() => readPanels());
   const togglePanel = useCallback((/** @type {'rail'|'side'} */ which) => {
     setPanels((prev) => {
@@ -670,14 +673,21 @@ export function App(props) {
       return;
     }
     setView("history");
-    // Focus: scroll the symbol header away so the core and the diff fill the window.
+    // Focus: scroll the name and statistics away so the core and the diff
+    // fill the window, but keep the Life chart, which grows as it plays.
     if (typeof document !== "undefined") {
-      const head = /** @type {HTMLElement|null} */ (
-        document.querySelector(".sym-head")
-      );
-      document
-        .getElementById("stage")
-        ?.scrollTo({ top: head?.offsetHeight ?? 0, behavior: "smooth" });
+      const stage = document.getElementById("stage");
+      const life = document.querySelector(".sym-head .life");
+      const head = document.querySelector(".sym-head");
+      if (stage) {
+        const top = life
+          ? stage.scrollTop +
+            life.getBoundingClientRect().top -
+            stage.getBoundingClientRect().top -
+            12
+          : (/** @type {HTMLElement|null} */ (head)?.offsetHeight ?? 0);
+        stage.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+      }
     }
     // From the newest version, start again at the oldest.
     if (replayIndex < 0 || replayIndex === versions.length - 1) {
@@ -907,6 +917,7 @@ export function App(props) {
           replaySpeed: replay.speed,
           onToggleReplay: toggleReplay,
           onReplaySpeed: (speed) => setReplay((r) => ({ ...r, speed })),
+          lens,
         }),
         h(
           "div",
@@ -997,8 +1008,11 @@ export function App(props) {
           compareFromId,
           compareToId,
           suspectRanks,
+          edgesByTo,
           hasOlder: Boolean(history?.hasMore),
           endTs: currentRepo?.lastCommitAt ?? null,
+          replaying: replay.playing,
+          lens,
           // Imports follows the selected version through time, so it stays;
           // Source and Co-change show the indexed HEAD, so the version opens
           // in History.

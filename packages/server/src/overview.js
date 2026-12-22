@@ -29,7 +29,7 @@ export function computeOverview(db) {
       .prepare(
         `SELECT COUNT(*) AS commits, MIN(authored_at) AS firstAt,
                 MAX(authored_at) AS lastAt,
-                COUNT(DISTINCT COALESCE(author_email, author_name)) AS authors
+                COUNT(DISTINCT COALESCE(author_name, author_email)) AS authors
          FROM commits`,
       )
       .get();
@@ -79,12 +79,13 @@ export function computeOverview(db) {
       const m = months.get(row.month);
       if (m) m.changes[row.cls ?? "unclassified"] = row.n;
     }
+    // A pool for the UI, which shows the first 12 outside test code.
     const hotSymbols = db
       .prepare(
         `SELECT s.id AS symbolId, s.kind, hot.versions,
                 sv.path, sv.qualified_name AS qualifiedName,
                 sv.start_line AS startLine, sv.end_line AS endLine,
-                (SELECT COUNT(DISTINCT c.author_email)
+                (SELECT COUNT(DISTINCT COALESCE(c.author_name, c.author_email))
                  FROM symbol_versions x JOIN commits c ON c.oid = x.commit_oid
                  WHERE x.symbol_id = s.id) AS authors
          FROM (SELECT symbol_id, COUNT(*) AS versions FROM symbol_versions
@@ -92,27 +93,35 @@ export function computeOverview(db) {
          JOIN symbols s ON s.id = hot.symbol_id AND s.last_commit_seq IS NULL
          JOIN lineage_state sv ON sv.symbol_id = s.id
          ORDER BY hot.versions DESC, s.id ASC
-         LIMIT 12`,
+         LIMIT 36`,
       )
       .all();
+    // Enough rows for the UI to group into the latest few commits after it
+    // leaves out test code; one big commit can change hundreds of symbols.
     const recentChanges = db
       .prepare(
         `SELECT v.symbol_id AS symbolId, v.qualified_name AS qualifiedName,
                 v.kind, v.path, v.start_line AS startLine,
                 v.change_class AS changeClass, v.commit_oid AS commitOid,
                 c.authored_at AS authoredAt, c.author_name AS authorName,
-                c.message
+                -- The subject line only (the list shows nothing else), so
+                -- 300 rows stay small.
+                substr(CASE WHEN instr(c.message, char(10)) > 0
+                            THEN substr(c.message, 1, instr(c.message, char(10)) - 1)
+                            ELSE c.message END, 1, 200) AS message
          FROM symbol_versions v JOIN commits c ON c.oid = v.commit_oid
          JOIN symbols s ON s.id = v.symbol_id AND s.last_commit_seq IS NULL
          WHERE v.change_class IN ('behavior', 'signature', 'add', 'refactor')
          ORDER BY v.commit_seq DESC, v.id DESC
-         LIMIT 14`,
+         LIMIT 300`,
       )
       .all();
+    // People, not addresses: one author who committed from several emails is
+    // one row.
     const topAuthors = db
       .prepare(
         `SELECT author_name AS name, COUNT(*) AS commits FROM commits
-         GROUP BY COALESCE(author_email, author_name)
+         GROUP BY COALESCE(author_name, author_email)
          ORDER BY commits DESC, name ASC LIMIT 8`,
       )
       .all();

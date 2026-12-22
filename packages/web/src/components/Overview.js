@@ -9,12 +9,16 @@ import {
   formatYearMonth,
   leafName,
   modKeyLabel,
+  shortOid,
   splitPath,
   subjectOf,
 } from "../format.js";
 import { CountUp } from "./CountUp.js";
 import { KIND_GLYPH } from "./FileRail.js";
 import { Icon } from "./Icon.js";
+import { MONTHS, monthAxis } from "../timeaxis.js";
+import { withoutTests } from "../paths.js";
+import { groupRecent } from "../recent.js";
 
 const h = React.createElement;
 
@@ -35,21 +39,6 @@ const STACK = [
   "unclassified",
 ];
 
-const MONTH_SHORT = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec",
-];
-
 /**
  * Monthly symbol changes as stacked columns: the repository's activity, by kind.
  * @param {{ months: OverviewData["months"] }} props
@@ -64,7 +53,7 @@ function SedimentChart({ months }) {
   const scale = (/** @type {number} */ n) =>
     n === 0 ? 0 : Math.max(2, (Math.sqrt(n) / Math.sqrt(max)) * 100);
   const dense = months.length > 18;
-  const labelEvery = dense ? Math.max(1, Math.ceil(months.length / 14)) : 1;
+  const axis = monthAxis(months.map((m) => m.month));
   const hovered = hover === null ? null : months[hover];
   const present = new Set(
     months.flatMap((m) => Object.keys(m.changes).filter((k) => m.changes[k])),
@@ -161,18 +150,14 @@ function SedimentChart({ months }) {
     h(
       "div",
       { className: "sediment-axis mono", "aria-hidden": "true" },
-      months.map((m, i) => {
-        const [y, mo] = m.month.split("-");
-        const monthIdx = Number(mo) - 1;
-        const show = i % labelEvery === 0;
-        const yearMark = i === 0 || monthIdx === 0;
-        return h(
+      months.map((m, i) =>
+        h(
           "span",
           { key: m.month, className: hover === i ? "is-hover" : undefined },
-          show ? (dense && !yearMark ? "" : (MONTH_SHORT[monthIdx] ?? mo)) : "",
-          show && yearMark ? h("em", null, y) : null,
-        );
-      }),
+          axis[i].month ?? "",
+          axis[i].year ? h("em", null, axis[i].year) : null,
+        ),
+      ),
     ),
     h(
       "figcaption",
@@ -211,7 +196,7 @@ export function Overview({
     const years = (data.totals.lastAt - data.totals.firstAt) / (365.25 * 86400);
     const month = (/** @type {number} */ ts) => {
       const d = new Date(ts * 1000);
-      return `${MONTH_SHORT[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+      return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
     };
     return {
       from: month(data.totals.firstAt),
@@ -222,10 +207,49 @@ export function Overview({
           : `${Math.max(1, Math.round(years * 12))} months`,
     };
   }, [data]);
-  const maxHot = Math.max(
-    1,
-    ...(data?.hotSymbols ?? []).map((s) => s.versions),
+  // Tests churn because they are edited, not because they are risky: they
+  // are left out of the lists unless asked for (remembered per browser).
+  const [includeTests, setIncludeTests] = useState(() => {
+    try {
+      return window.localStorage.getItem("strata.overviewTests") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleTests = (/** @type {boolean} */ on) => {
+    setIncludeTests(on);
+    try {
+      window.localStorage.setItem("strata.overviewTests", on ? "1" : "0");
+    } catch {
+      // storage unavailable
+    }
+  };
+  const hot = withoutTests(data?.hotSymbols ?? [], includeTests, 12);
+  const recent = withoutTests(
+    data?.recentChanges ?? [],
+    includeTests,
+    Infinity,
   );
+  const recentCommits = groupRecent(recent.rows, 6, 6);
+  const testsSwitch = (/** @type {number} */ hidden) =>
+    h(
+      "label",
+      {
+        className: "switch ov-tests",
+        title: includeTests
+          ? "Test files are listed"
+          : `${hidden} test ${hidden === 1 ? "symbol" : "symbols"} left out`,
+      },
+      h("input", {
+        type: "checkbox",
+        role: "switch",
+        checked: includeTests,
+        onChange: (/** @type {any} */ e) => toggleTests(e.target.checked),
+      }),
+      h("span", { className: "switch-track", "aria-hidden": "true" }),
+      h("span", null, "Tests"),
+    );
+  const maxHot = Math.max(1, ...hot.rows.map((s) => s.versions));
   const maxAuthor = Math.max(
     1,
     ...(data?.topAuthors ?? []).map((a) => a.commits),
@@ -362,13 +386,16 @@ export function Overview({
               h(
                 "p",
                 { className: "ov-sub" },
-                "Live symbols with the most versions",
+                includeTests
+                  ? "Live symbols with the most versions"
+                  : "Live symbols with the most versions, outside tests",
               ),
+              testsSwitch(hot.hidden),
             ),
             h(
               "ol",
               { className: "hot" },
-              data.hotSymbols.map((s, i) => {
+              hot.rows.map((s, i) => {
                 const { dir, base } = splitPath(s.path);
                 return h(
                   "li",
@@ -453,54 +480,26 @@ export function Overview({
                 h(
                   "p",
                   { className: "ov-sub" },
-                  "Newest changes to live symbols",
+                  includeTests
+                    ? "Newest changes to live symbols"
+                    : "Newest changes to live symbols, outside tests",
                 ),
+                testsSwitch(recent.hidden),
               ),
               h(
                 "ul",
                 { className: "recent" },
-                data.recentChanges.map((c, i) => {
-                  const info = classInfo(c.changeClass);
-                  return h(
+                recentCommits.map((c) =>
+                  h(
                     "li",
-                    { key: `${c.symbolId}-${c.commitOid}-${i}` },
+                    { key: c.commitOid, className: "recent-commit" },
                     h(
-                      "button",
-                      {
-                        type: "button",
-                        className: "recent-item",
-                        onClick: () => onOpenSymbol(c.path, c.startLine),
-                      },
+                      "div",
+                      { className: "recent-top" },
                       h(
                         "span",
-                        {
-                          className: `recent-cls cls-${info.id}`,
-                          title: info.meaning,
-                        },
-                        h("span", { className: "recent-dot" }),
-                      ),
-                      h(
-                        "span",
-                        { className: "recent-body" },
-                        h(
-                          "span",
-                          { className: "recent-top" },
-                          h(
-                            "span",
-                            { className: "recent-name" },
-                            leafName(c.qualifiedName),
-                          ),
-                          h(
-                            "span",
-                            { className: `recent-label cls-${info.id}` },
-                            info.label,
-                          ),
-                        ),
-                        h(
-                          "span",
-                          { className: "recent-msg" },
-                          subjectOf(c.message),
-                        ),
+                        { className: "recent-msg", title: c.message ?? "" },
+                        subjectOf(c.message) || shortOid(c.commitOid),
                       ),
                       h(
                         "span",
@@ -508,8 +507,52 @@ export function Overview({
                         formatAge(c.authoredAt),
                       ),
                     ),
-                  );
-                }),
+                    h(
+                      "div",
+                      { className: "recent-meta mono" },
+                      shortOid(c.commitOid),
+                      c.authorName ? ` · ${c.authorName}` : "",
+                      ` · ${c.total} ${c.total === 1 ? "symbol" : "symbols"}`,
+                    ),
+                    h(
+                      "div",
+                      { className: "recent-chips" },
+                      c.symbols.map((sym) => {
+                        const info = classInfo(sym.changeClass);
+                        return h(
+                          "button",
+                          {
+                            key: `${sym.name}-${info.id}`,
+                            type: "button",
+                            className: `recent-chip cls-${info.id}`,
+                            title: `${info.label}: ${sym.name}${sym.count > 1 ? ` (${sym.count} symbols)` : ""} in ${sym.path}`,
+                            onClick: () =>
+                              onOpenSymbol(sym.path, sym.startLine),
+                          },
+                          h("span", {
+                            className: "recent-dot",
+                            "aria-hidden": "true",
+                          }),
+                          h("span", { className: "recent-name" }, sym.name),
+                          sym.count > 1
+                            ? h(
+                                "span",
+                                { className: "recent-count mono" },
+                                `×${sym.count}`,
+                              )
+                            : null,
+                        );
+                      }),
+                      c.more > 0
+                        ? h(
+                            "span",
+                            { className: "recent-more" },
+                            `+${c.more} more`,
+                          )
+                        : null,
+                    ),
+                  ),
+                ),
               ),
             ),
             h(

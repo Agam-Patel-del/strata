@@ -1318,7 +1318,14 @@ html.is-resizing .body {
   min-width: 0;
 }
 .ov-panel-head {
+  position: relative;
   margin-bottom: 12px;
+}
+/* The tests switch sits at the right of the panel title. */
+.ov-tests {
+  position: absolute;
+  top: -4px;
+  right: 0;
 }
 .ov-panel h2 {
   margin: 0;
@@ -1595,66 +1602,97 @@ html.is-resizing .body {
   background: linear-gradient(90deg, var(--cls-behavior), var(--accent));
 }
 
-.recent-item {
-  display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: start;
-  width: 100%;
-  padding: 9px 10px;
-  text-align: left;
+.recent-commit {
+  padding: 10px 10px 11px;
   border-radius: var(--radius-m);
-  transition: background 0.12s;
 }
-.recent-item:hover {
-  background: var(--bg-hover);
-}
-.recent-cls {
-  padding-top: 6px;
-}
-.recent-dot {
-  display: block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--c);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 18%, transparent);
-}
-.recent-body {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
+.recent-commit + .recent-commit {
+  border-top: 1px solid var(--line);
+  border-radius: 0;
 }
 .recent-top {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 12px;
   min-width: 0;
 }
-.recent-name {
-  font-weight: 550;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.recent-label {
-  flex: none;
-  font-size: 11px;
-  color: var(--c-text);
-}
 .recent-msg {
-  color: var(--ink-3);
-  font-size: 12px;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
+  font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .recent-age {
+  flex: none;
   font-size: 11.5px;
   color: var(--ink-3);
-  padding-top: 1px;
   white-space: nowrap;
+}
+.recent-meta {
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.recent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 9px 0 8px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  cursor: pointer;
+  transition:
+    border-color 0.12s,
+    background 0.12s;
+}
+.recent-chip:hover {
+  border-color: color-mix(in srgb, var(--c) 55%, var(--line));
+  background: color-mix(in srgb, var(--c) 8%, var(--bg-raised));
+}
+.recent-chip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.recent-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.recent-name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.recent-count {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 11px;
+}
+.recent-more {
+  color: var(--ink-3);
+  font-size: 11.5px;
 }
 .authors li {
   display: grid;
@@ -1931,6 +1969,11 @@ html.is-resizing .body {
 }
 .life-scale,
 .life-tick text {
+  /* A halo in the plot's color, so lines never run through a label. */
+  paint-order: stroke;
+  stroke: var(--bg-sunken);
+  stroke-width: 3px;
+  stroke-linejoin: round;
   fill: var(--ink-3);
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -1953,8 +1996,9 @@ html.is-resizing .body {
   fill: var(--c);
   opacity: 0.26;
 }
+/* `backwards`, not `both`: a held CSS clip-path would override the replay clip. */
 .life-layers {
-  animation: life-grow 0.8s var(--ease-out) both;
+  animation: life-grow 0.8s var(--ease-out) backwards;
 }
 @keyframes life-grow {
   from {
@@ -1987,6 +2031,68 @@ html.is-resizing .body {
 .life-hover {
   stroke: var(--ink-4);
   stroke-dasharray: 3 3;
+}
+/* Pointed at from the timeline: solid, so it reads as a link, not the pointer. */
+.life-hover.is-linked {
+  stroke: var(--ink-3);
+  stroke-dasharray: none;
+}
+.life-event {
+  fill: var(--t);
+  stroke: var(--bg-sunken);
+  stroke-width: 1.5;
+}
+.life-ghost {
+  fill: none;
+  stroke: var(--ink-4);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.life-grow-rect {
+  transition: width 0.32s var(--ease-out);
+}
+.life.is-filtering .life-node.is-filtered {
+  opacity: 0.18;
+}
+.life-readout-event {
+  flex: none;
+  max-width: 34ch;
+  overflow: hidden;
+  color: color-mix(in oklab, var(--t) 74%, var(--ink));
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.life-action {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 9px;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 11.5px;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: 99px;
+  cursor: pointer;
+  transition:
+    color 0.12s,
+    border-color 0.12s;
+}
+.life-action:hover {
+  color: var(--ink);
+  border-color: var(--accent-line);
+}
+.life-action:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.life-action-sub {
+  color: var(--accent-text);
+  font-weight: 600;
 }
 .life-cursor {
   transition: transform 0.32s var(--ease-out);
@@ -2276,8 +2382,12 @@ html.is-resizing .body {
   background: var(--row);
   transition: background 0.12s;
 }
-.layer:hover {
+.layer:hover,
+.layer.is-linked {
   --row: color-mix(in srgb, var(--ink) 4%, var(--bg));
+}
+.layer.is-linked .layer-node {
+  transform: scale(1.15);
 }
 .layer.is-selected {
   --row: color-mix(in srgb, var(--accent) 9%, var(--bg));

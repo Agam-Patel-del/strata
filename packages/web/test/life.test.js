@@ -5,14 +5,16 @@ import { describe, expect, it } from "vitest";
 import { LifeChart } from "../src/components/LifeChart.js";
 import {
   lifePoints,
+  lineageEvent,
   linesLabel,
   nearestIndex,
   niceMax,
   spreadBadges,
   stepLayers,
   timeDomain,
-  timeTicks,
+  zoomWindow,
 } from "../src/life.js";
+import { timeTicks } from "../src/timeaxis.js";
 
 const DAY = 86_400;
 const utc = (/** @type {number} */ y, /** @type {number} */ m, d = 1) =>
@@ -275,5 +277,67 @@ describe("LifeChart", () => {
   it("names a single line in the singular", () => {
     expect(linesLabel(1)).toBe("1 line");
     expect(linesLabel(2_000)).toBe("2,000 lines");
+  });
+});
+
+describe("lineageEvent", () => {
+  const points = lifePoints([
+    version({ id: 1, path: "src/a.ts", qualified_name: "Foo.parse" }),
+    version({ id: 2, path: "src/b.ts", qualified_name: "Foo.parse" }),
+    version({ id: 3, path: "src/b.ts", qualified_name: "Foo.parseAsync" }),
+  ]);
+
+  it("names moves and renames from the previous version", () => {
+    expect(lineageEvent(points, 1, { type: "moved" })).toBe(
+      "Moved from src/a.ts",
+    );
+    expect(lineageEvent(points, 2, { type: "renamed" })).toBe(
+      "Renamed from parse",
+    );
+    expect(lineageEvent(points, 2, { type: "split" })).toBe(
+      "Split from a larger symbol",
+    );
+  });
+
+  it("says nothing for an ordinary edit", () => {
+    expect(lineageEvent(points, 1, { type: "modified" })).toBeNull();
+    expect(lineageEvent(points, 1, null)).toBeNull();
+  });
+
+  it("falls back to the type when the previous version says no more", () => {
+    expect(lineageEvent(points, 0, { type: "moved" })).toBe("Moved");
+  });
+});
+
+describe("zoomWindow", () => {
+  const full = { t0: 0, t1: 1000 * DAY };
+
+  it("pads the period and stays inside the life", () => {
+    const w = zoomWindow(100 * DAY, 200 * DAY, full);
+    expect(w.t0).toBeLessThan(100 * DAY);
+    expect(w.t1).toBeGreaterThan(200 * DAY);
+    const edge = zoomWindow(0, 50 * DAY, full);
+    expect(edge.t0).toBe(0);
+  });
+
+  it("is at least two weeks wide", () => {
+    const w = zoomWindow(500 * DAY, 500 * DAY, full);
+    expect(w.t1 - w.t0).toBeGreaterThanOrEqual(14 * DAY);
+  });
+
+  it("always contains the period and never leaves the life", () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 0, max: 1000 * DAY }),
+        fc.integer({ min: 0, max: 1000 * DAY }),
+        (a, b) => {
+          const w = zoomWindow(a, b, full);
+          expect(w.t0).toBeGreaterThanOrEqual(full.t0);
+          expect(w.t1).toBeLessThanOrEqual(full.t1);
+          expect(w.t0).toBeLessThanOrEqual(Math.min(a, b));
+          expect(w.t1).toBeGreaterThanOrEqual(Math.max(a, b));
+        },
+      ),
+    );
   });
 });
