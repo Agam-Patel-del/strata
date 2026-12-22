@@ -2,6 +2,7 @@
 
 import { gunzipSync } from "node:zlib";
 import {
+  collectGarbage,
   EXTRACTOR_VERSION,
   resetDerivedData,
   runStepsCooperative,
@@ -323,7 +324,11 @@ function resetLineageTables(db) {
  * @returns {LineageResult}
  */
 export function buildLineage(db, config, options = {}) {
-  return runStepsSync(buildLineageSteps(db, config, options));
+  const result = runStepsSync(buildLineageSteps(db, config, options));
+  // The run's state is garbage now; collect it before later stages build on the
+  // heap limit it left (see collectGarbage).
+  collectGarbage();
+  return result;
 }
 
 /**
@@ -345,6 +350,7 @@ export async function buildLineageAsync(db, config, options = {}) {
       onHeartbeat: options.onHeartbeat,
     },
   );
+  collectGarbage();
   if (run.interrupted) {
     const lastSeq = Number(getMeta(db, "lineage_last_seq") ?? "0");
     return {

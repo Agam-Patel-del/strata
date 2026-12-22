@@ -1,6 +1,43 @@
 // @ts-check
 
 import v8 from "node:v8";
+import vm from "node:vm";
+
+/** Heap in use above which `collectGarbage` runs a full GC. */
+export const COLLECT_GARBAGE_MIN_HEAP_BYTES = 256 * 1_048_576;
+
+/** @type {(() => void)|null} */
+let fullGc = null;
+
+/**
+ * Run a full garbage collection when the heap holds more than `minHeapBytes`;
+ * returns whether it ran. For the end of a stage that built a large heap.
+ *
+ * V8 collects when the heap reaches a limit it sets from the live size at the
+ * last collection. Lineage ends with a large heap (vscode, last 5,000 commits:
+ * 650 MB, all of it garbage once it returns), so the limit it leaves is high and
+ * the stages after it piled their garbage on top before V8 collected: heap use
+ * reached 1.7 GB and peak RSS 2.5 GB. One full collection when lineage returns
+ * resets the limit: the peak was then lineage's own, 1.6 GB.
+ *
+ * Uses `gc` when Node runs with `--expose-gc`, and otherwise exposes it at run
+ * time (the flag applies to contexts created after it is set).
+ * @param {number} [minHeapBytes]
+ */
+export function collectGarbage(minHeapBytes = COLLECT_GARBAGE_MIN_HEAP_BYTES) {
+  if (v8.getHeapStatistics().used_heap_size <= minHeapBytes) return false;
+  if (fullGc === null) {
+    const exposed = /** @type {{ gc?: unknown }} */ (globalThis).gc;
+    if (typeof exposed === "function") {
+      fullGc = /** @type {() => void} */ (exposed);
+    } else {
+      v8.setFlagsFromString("--expose-gc");
+      fullGc = /** @type {() => void} */ (vm.runInNewContext("gc"));
+    }
+  }
+  fullGc();
+  return true;
+}
 
 /**
  * Error thrown when heap usage remains above threshold after backpressure, flushing, and recycling,

@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  collectGarbage,
   createHeartbeatMonitor,
   createMemoryGuard,
   indexRepository,
@@ -296,5 +297,38 @@ describe("M7 reliability, fault injection, and input hazards", () => {
       });
     });
     expect(stuckErr).toBeInstanceOf(ResumablePipelineError);
+  });
+});
+
+describe("collectGarbage", () => {
+  it("runs only above the heap threshold", () => {
+    expect(collectGarbage(Number.MAX_SAFE_INTEGER)).toBe(false);
+    expect(collectGarbage(0)).toBe(true);
+  });
+
+  it("frees garbage in a process started without --expose-gc", () => {
+    const moduleUrl = new URL("../src/index.js", import.meta.url).href;
+    const run = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const { collectGarbage } = await import(${JSON.stringify(moduleUrl)});
+         let garbage = [];
+         for (let i = 0; i < 2_000_000; i += 1) garbage.push({ i, s: "x" + i });
+         const before = process.memoryUsage().heapUsed;
+         garbage = null;
+         const ran = collectGarbage(0);
+         const after = process.memoryUsage().heapUsed;
+         process.stdout.write(JSON.stringify({ ran, before, after }));`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+    const { ran, before, after } = JSON.parse(run.stdout);
+    expect(ran).toBe(true);
+    // 2 million objects are well over 100 MB; after the collection they are gone.
+    expect(before - after).toBeGreaterThan(100 * 1_048_576);
   });
 });

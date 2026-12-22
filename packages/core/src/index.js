@@ -15,6 +15,8 @@ export {
   resolveCommit,
 } from "./git/history.js";
 export {
+  collectGarbage,
+  COLLECT_GARBAGE_MIN_HEAP_BYTES,
   createHeartbeatMonitor,
   createMemoryGuard,
   createSignalCoordinator,
