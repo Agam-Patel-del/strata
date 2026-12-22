@@ -88,6 +88,8 @@ Worker memory (Phase F): each worker's young generation is capped at 16 MB (V8 g
 
 **Verification:** `pnpm --filter @strata/web build` produces the Vite bundle cleanly. `pnpm run check` passes (JSDoc typecheck, ESLint, Prettier, and all Vitest tests including 10,000-commit timeline virtualization, graph node-cap enforcement, symbol-only line diff, partial-data badge rendering, and end-to-end rendering against live query API data). `pnpm eval` passes with no regressions.
 
+Life chart and overview lists (2026-12-22). Each symbol's header has a Life chart: the symbol's size over real time, one stepped layer per version in its change class's color, with the top five suspects, lineage events, the selected version and the compared range marked. Click selects, dragging compares a period, the compared period can be zoomed into, and arrow keys step. It shares hover and the class and author filters with the timeline through a small store (`web/src/lens.js`), so pointing does not re-render the diff, and it grows as Replay plays. The overview's activity axis labels every year of a long history; Most reworked and Latest changes leave out test code unless their Tests switch is on; latest changes are grouped by commit; authors are grouped by name. The server sends the latest changes as at most 16 rows for each of the 12 newest commits, with each commit's details once (zod overview 53 KB). Checked in headless Chrome in both themes, at 1100 and 1600 px, with reduced motion, on zod and React; real mouse and keyboard input still needs a manual check. Spec in DESIGN.md sections 8.3 and 8.4.
+
 ## Stage 8 — Reliability, incremental operation, and scale (M7)
 
 **Status: Reliability complete; scale targets not met**
