@@ -23,7 +23,7 @@ import { groupRecent } from "../recent.js";
 const h = React.createElement;
 
 /**
- * @typedef {{ totals: { commits: number, firstAt: number|null, lastAt: number|null, authors: number, liveSymbols: number, files: number }, months: Array<{ month: string, commits: number, changes: Record<string, number> }>, hotSymbols: Array<{ symbolId: number, kind: string, versions: number, path: string, qualifiedName: string, startLine: number, endLine: number, authors: number }>, recentChanges: Array<{ symbolId: number, qualifiedName: string, kind: string, path: string, startLine: number, changeClass: string|null, commitOid: string, authoredAt: number, authorName: string|null, message: string|null }>, topAuthors: Array<{ name: string, commits: number }> }} OverviewData
+ * @typedef {{ totals: { commits: number, firstAt: number|null, lastAt: number|null, authors: number, liveSymbols: number, files: number }, months: Array<{ month: string, commits: number, changes: Record<string, number> }>, hotSymbols: Array<{ symbolId: number, kind: string, versions: number, path: string, qualifiedName: string, startLine: number, endLine: number, authors: number }>, recentChanges: Array<{ symbolId: number, qualifiedName: string, kind: string, path: string, startLine: number, changeClass: string|null, commitOid: string }>, recentCommits?: Record<string, { authoredAt: number, authorName: string|null, message: string|null, total: number }>, topAuthors: Array<{ name: string, commits: number }> }} OverviewData
  */
 
 /** Order of classes from the bottom of a column up. */
@@ -230,7 +230,12 @@ export function Overview({
     includeTests,
     Infinity,
   );
-  const recentCommits = groupRecent(recent.rows, 6, 6);
+  const recentCommits = groupRecent(
+    recent.rows,
+    data?.recentCommits ?? {},
+    6,
+    6,
+  );
   const testsSwitch = (/** @type {number} */ hidden) =>
     h(
       "label",

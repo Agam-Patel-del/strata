@@ -96,26 +96,61 @@ export function computeOverview(db) {
          LIMIT 36`,
       )
       .all();
-    // Enough rows for the UI to group into the latest few commits after it
-    // leaves out test code; one big commit can change hundreds of symbols.
-    const recentChanges = db
+    // The latest changes, for the UI to group by commit after it leaves out
+    // test code: the 12 newest commits with a qualifying change (found through
+    // the commit_seq index, so only their rows are read), at most 16 rows
+    // each, with each commit's full count. Each commit's date, author and
+    // subject are sent once, in `recentCommits`, instead of on each row.
+    const recentRows = db
       .prepare(
-        `SELECT v.symbol_id AS symbolId, v.qualified_name AS qualifiedName,
-                v.kind, v.path, v.start_line AS startLine,
-                v.change_class AS changeClass, v.commit_oid AS commitOid,
+        `WITH latest AS (
+           SELECT DISTINCT commit_seq FROM symbol_versions
+           WHERE change_class IN ('behavior', 'signature', 'add', 'refactor')
+           ORDER BY commit_seq DESC LIMIT 12
+         ),
+         ranked AS (
+           SELECT v.symbol_id, v.qualified_name, v.kind, v.path, v.start_line,
+                  v.change_class, v.commit_oid, v.commit_seq, v.id,
+                  -- Rows outside likely test code first, so the cap rarely leaves the UI
+                  -- (which applies the exact rule) only tests to show.
+                  ROW_NUMBER() OVER (
+                    PARTITION BY v.commit_seq
+                    ORDER BY (lower(v.path) LIKE '%test%' OR lower(v.path) LIKE '%spec%'
+                              OR lower(v.path) LIKE '%fixture%') ASC, v.id DESC
+                  ) AS rn,
+                  COUNT(*) OVER (PARTITION BY v.commit_seq) AS commitTotal
+           FROM symbol_versions v
+           JOIN symbols s ON s.id = v.symbol_id AND s.last_commit_seq IS NULL
+           WHERE v.commit_seq IN (SELECT commit_seq FROM latest)
+             AND v.change_class IN ('behavior', 'signature', 'add', 'refactor')
+         )
+         SELECT r.symbol_id AS symbolId, r.qualified_name AS qualifiedName,
+                r.kind, r.path, r.start_line AS startLine,
+                r.change_class AS changeClass, r.commit_oid AS commitOid,
+                r.commitTotal,
                 c.authored_at AS authoredAt, c.author_name AS authorName,
-                -- The subject line only (the list shows nothing else), so
-                -- 300 rows stay small.
+                -- The subject line only: the list shows nothing else.
                 substr(CASE WHEN instr(c.message, char(10)) > 0
                             THEN substr(c.message, 1, instr(c.message, char(10)) - 1)
                             ELSE c.message END, 1, 200) AS message
-         FROM symbol_versions v JOIN commits c ON c.oid = v.commit_oid
-         JOIN symbols s ON s.id = v.symbol_id AND s.last_commit_seq IS NULL
-         WHERE v.change_class IN ('behavior', 'signature', 'add', 'refactor')
-         ORDER BY v.commit_seq DESC, v.id DESC
-         LIMIT 300`,
+         FROM ranked r JOIN commits c ON c.oid = r.commit_oid
+         WHERE r.rn <= 16
+         ORDER BY r.commit_seq DESC, r.id DESC`,
       )
       .all();
+    /** @type {Record<string, { authoredAt: number, authorName: string|null, message: string|null, total: number }>} */
+    const recentCommits = {};
+    const recentChanges = recentRows.map((row) => {
+      const { authoredAt, authorName, message, commitTotal, ...change } =
+        /** @type {Record<string, any>} */ (row);
+      recentCommits[change.commitOid] ??= {
+        authoredAt,
+        authorName,
+        message,
+        total: commitTotal,
+      };
+      return change;
+    });
     // People, not addresses: one author who committed from several emails is
     // one row.
     const topAuthors = db
@@ -132,6 +167,7 @@ export function computeOverview(db) {
         months: [...months.values()],
         hotSymbols,
         recentChanges,
+        recentCommits,
         topAuthors,
       },
     };

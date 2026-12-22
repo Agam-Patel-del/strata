@@ -85,11 +85,12 @@ describe("groupRecent", () => {
     startLine: 1,
     changeClass: "behavior",
     commitOid: "c1",
-    authoredAt: 100,
-    authorName: "Ada",
-    message: "Fix",
     ...r,
   });
+  const info = {
+    c1: { authoredAt: 100, authorName: "Ada", message: "Fix" },
+    c2: { authoredAt: 90, authorName: "Bo", message: "Add", total: 40 },
+  };
 
   it("makes one entry per commit and merges repeated names", () => {
     const groups = groupRecent(
@@ -100,11 +101,16 @@ describe("groupRecent", () => {
         row({ symbolId: 4, qualifiedName: "run" }),
         row({ symbolId: 5, commitOid: "c2", qualifiedName: "g" }),
       ],
+      info,
       5,
       5,
     );
     expect(groups.map((g) => g.commitOid)).toEqual(["c1", "c2"]);
+    expect(groups[0]).toMatchObject({ message: "Fix", authorName: "Ada" });
     expect(groups[0].total).toBe(4);
+    // The server's count wins when it sent only some of a commit's rows.
+    expect(groups[1].total).toBe(40);
+    expect(groups[1].more).toBe(39);
     expect(groups[0].symbols.map((s) => [s.name, s.count])).toEqual([
       ["enable", 2],
       ["run", 1],
@@ -117,6 +123,7 @@ describe("groupRecent", () => {
   it("keeps a different change to the same name apart", () => {
     const [g] = groupRecent(
       [row({ changeClass: "add" }), row({ changeClass: "behavior" })],
+      info,
       5,
       5,
     );
@@ -130,7 +137,7 @@ describe("groupRecent", () => {
         rows.push(row({ commitOid: `c${c}`, qualifiedName: `f${s}` }));
       }
     }
-    const groups = groupRecent(rows, 3, 6);
+    const groups = groupRecent(rows, {}, 3, 6);
     expect(groups).toHaveLength(3);
     for (const g of groups) {
       expect(g.symbols).toHaveLength(6);
