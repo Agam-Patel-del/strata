@@ -1825,6 +1825,219 @@ html.is-resizing .body {
 .sym-vitals .is-hot dd {
   color: var(--danger-text);
 }
+
+/* ---------- Life: the symbol's size over real time ---------- */
+.life {
+  margin: 20px 0 0;
+}
+.life-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12px;
+}
+.life-title {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.life-sub {
+  flex: none;
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+.life-readout {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin-left: 6px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line-strong);
+  color: var(--ink-2);
+}
+.life-readout-dot {
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.life-readout-date,
+.life-readout-size {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.life-readout-cls {
+  flex: none;
+  color: var(--c-text);
+  font-weight: 600;
+}
+.life-readout-size .is-up {
+  color: var(--diff-add-ink);
+}
+.life-readout-size .is-down {
+  color: var(--diff-del-ink);
+}
+.life-readout-rank {
+  flex: none;
+  color: var(--danger-text);
+  font-weight: 600;
+}
+.life-readout-subject {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.life-hint {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+.life-plot {
+  position: relative;
+  height: 128px;
+  margin-top: 8px;
+  overflow: hidden;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+.life-plot.is-brushing {
+  cursor: ew-resize;
+}
+.life-plot:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.life-svg {
+  display: block;
+}
+.life-grid {
+  stroke: var(--line-strong);
+  stroke-dasharray: 2 4;
+}
+.life-base {
+  stroke: var(--line-strong);
+}
+.life-scale,
+.life-tick text {
+  fill: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.life-tick line {
+  stroke: var(--line-strong);
+}
+.life-tick.is-major text {
+  fill: var(--ink-2);
+}
+.life-hatch-line {
+  stroke: var(--ink-4);
+  stroke-width: 1.5;
+}
+.life-older {
+  opacity: 0.7;
+}
+.life-layer {
+  fill: var(--c);
+  opacity: 0.26;
+}
+.life-layers {
+  animation: life-grow 0.8s var(--ease-out) both;
+}
+@keyframes life-grow {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+.life-outline {
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+.life-band rect {
+  fill: var(--accent-soft);
+}
+.life-band text {
+  fill: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.life-brush {
+  fill: var(--accent-soft);
+  stroke: var(--accent-line);
+  stroke-dasharray: 4 3;
+}
+.life-hover {
+  stroke: var(--ink-4);
+  stroke-dasharray: 3 3;
+}
+.life-cursor {
+  transition: transform 0.32s var(--ease-out);
+}
+.life-cursor line {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+.life-node {
+  fill: var(--c);
+  stroke: var(--bg-sunken);
+  stroke-width: 1.5;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.2s var(--ease-spring);
+}
+.life-node.cls-format,
+.life-node.cls-unknown {
+  fill: var(--bg-sunken);
+  stroke: var(--c);
+}
+.life-node.is-hover {
+  transform: scale(1.5);
+}
+.life-node.is-selected {
+  stroke: var(--bg-sunken);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, var(--c) 70%, transparent));
+}
+.life-suspect-leader {
+  stroke: color-mix(in srgb, var(--danger) 45%, transparent);
+  stroke-width: 1;
+}
+.life-suspect circle {
+  fill: var(--bg-sunken);
+  stroke: color-mix(in srgb, var(--danger) 55%, transparent);
+  stroke-width: 1;
+}
+.life-suspect text {
+  fill: var(--danger-text);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.life-suspect.is-top circle {
+  fill: var(--danger);
+  stroke: none;
+}
+.life-suspect.is-top text {
+  fill: #fff;
+}
 .sym-bar {
   position: sticky;
   top: 0;
@@ -4298,4 +4511,9 @@ html.theme-fade * {
     color 0.4s ease,
     border-color 0.4s ease,
     fill 0.4s ease !important;
+}
+@media (max-width: 1000px) {
+  .life-hint {
+    display: none;
+  }
 }

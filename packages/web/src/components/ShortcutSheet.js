@@ -10,6 +10,7 @@ const h = React.createElement;
 const SHORTCUTS = [
   [["Ctrl", "K"], "Find a function, class or file"],
   [["↑", "↓"], "Previous / next version (also j and k)"],
+  [["←", "→"], "Step through versions on the Life chart"],
   [["p"], "Replay the symbol's history, or pause"],
   [["["], "Show or hide the files"],
   [["]"], "Show or hide the suspects"],

@@ -992,6 +992,27 @@ export function App(props) {
         view,
         onView: changeView,
         onBack: backToOverview,
+        life: {
+          selectedVersionId,
+          compareFromId,
+          compareToId,
+          suspectRanks,
+          hasOlder: Boolean(history?.hasMore),
+          endTs: currentRepo?.lastCommitAt ?? null,
+          // Imports follows the selected version through time, so it stays;
+          // Source and Co-change show the indexed HEAD, so the version opens
+          // in History.
+          onSelect: (id) => {
+            setReplay((r) => (r.playing ? { ...r, playing: false } : r));
+            if (view === "source" || view === "cochange") changeView("history");
+            selectVersion(id);
+          },
+          onRange: (fromId, toId) => {
+            setReplay((r) => (r.playing ? { ...r, playing: false } : r));
+            if (view !== "history") changeView("history");
+            void showDiff(symbol.symbolId, toId, fromId);
+          },
+        },
       }),
       body,
     );

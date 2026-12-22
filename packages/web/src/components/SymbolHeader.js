@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { formatAge, formatDate, leafName } from "../format.js";
 import { KIND_GLYPH } from "./FileRail.js";
 import { Icon } from "./Icon.js";
+import { LifeChart } from "./LifeChart.js";
 
 const h = React.createElement;
 
@@ -21,6 +22,7 @@ const h = React.createElement;
  *   view: SymbolView,
  *   onView: (view: SymbolView) => void,
  *   onBack: () => void,
+ *   life: Omit<Parameters<typeof LifeChart>[0], "versions">,
  * }} props
  */
 export function SymbolHeader({
@@ -32,6 +34,7 @@ export function SymbolHeader({
   view,
   onView,
   onBack,
+  life,
 }) {
   const leaf = leafName(symbol.qualifiedName);
   const parent =
@@ -147,6 +150,7 @@ export function SymbolHeader({
           ),
         ),
       ),
+      h(LifeChart, { key: symbol.symbolId, versions, ...life }),
     ),
     h(
       "div",
