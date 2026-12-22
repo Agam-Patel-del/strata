@@ -34,7 +34,7 @@ export const configSchema = z
         // its memory: the pool starts with the workers it fits and grows while
         // RSS leaves room (see parse/worker-budget.js). Other stages are not
         // governed by it. With one worker the pass still needs ~350-600 MB.
-        memoryBudgetMb: positiveInteger.default(1024),
+        memoryBudgetMb: positiveInteger.default(1536),
         gitInactivityTimeoutMs: positiveInteger.default(60_000),
         maxCandidatePairsPerFile: positiveInteger.default(200_000),
       })

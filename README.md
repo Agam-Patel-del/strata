@@ -255,7 +255,7 @@ Optional `<repo>/strata.config.json`; every value has a default. Common ones:
   "limits": {
     "maxBlobBytes": 1048576,
     "maxFilesPerCommitForSymbols": 5000,
-    "memoryBudgetMb": 1024
+    "memoryBudgetMb": 1536
   },
   "analysis": {
     "bugFixKeywords": [

@@ -28,7 +28,7 @@ const DROP_RISE_FRACTION = 0.05;
  * (V8 keeps freed pages pooled, and glibc keeps the arenas of V8's background
  * threads), so shrinking a pool that went over budget recovers little. The pool
  * therefore starts with the workers the budget fits at `PARSE_WORKER_ESTIMATE_MB`
- * each (at least one; four under the default budget, so short incremental runs
+ * each (at least one; six under the default budget, so short incremental runs
  * start in parallel) and grows from there: after each window of `windowTasks`
  * finished parses, it adds as many workers as the window's peak RSS plus their
  * cost leaves room for under the budget less `GROWTH_HEADROOM`, but at most
